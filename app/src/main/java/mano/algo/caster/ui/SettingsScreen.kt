@@ -96,8 +96,6 @@ fun SettingsScreen(
     onStopOnWifiLost: (Boolean) -> Unit,
     password: String,
     onSetPassword: (String) -> Unit,
-    allowDownload: Boolean = true,
-    onAllowDownload: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val focus = LocalFocusManager.current
@@ -120,15 +118,6 @@ fun SettingsScreen(
                 subtitle = "Share phone photos and music alongside videos",
                 checked = shareExtras,
                 onChange = onShareExtras,
-            )
-
-            SettingsDivider()
-
-            SettingsSwitchRow(
-                title = "Allow Downloads",
-                subtitle = "Permit connected screens and browsers to download media files",
-                checked = allowDownload,
-                onChange = onAllowDownload,
             )
 
             SettingsDivider()

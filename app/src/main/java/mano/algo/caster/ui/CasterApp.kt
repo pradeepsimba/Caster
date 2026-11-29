@@ -744,8 +744,6 @@ fun CasterApp() {
                     },
                     password = selection.password,
                     onSetPassword = ShareSettings::setPassword,
-                    allowDownload = selection.allowDownload,
-                    onAllowDownload = ShareSettings::setAllowDownload,
                     modifier = Modifier.weight(1f).imePadding(),
                 )
             }

@@ -46,7 +46,7 @@ class MediaNotificationTargetTest {
     fun `ignores stale web remote`() {
         val now = 100_000L
         val remotes = listOf(
-            RemoteState("d1", "Kitchen", "Song.mp3", playing = true, positionSec = 5, durationSec = 120, reportedAt = now - RemoteControl.FRESH_MS * 2 - 1, kind = "a"),
+            RemoteState("d1", "Kitchen", "Song.mp3", playing = true, positionSec = 5, durationSec = 120, reportedAt = now - MEDIA_STALE_MS - 1, kind = "a"),
         )
         assertNull(activeMediaTarget(CastController.State(), remotes, now))
     }

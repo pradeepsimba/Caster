@@ -19,6 +19,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
@@ -68,10 +69,12 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -79,6 +82,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -88,7 +93,14 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.addPathNodes
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -110,6 +122,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -484,7 +497,7 @@ private fun capabilitiesFor(
     is RemoteTarget.Web -> {
         val hasVideo = target.remote.title.isNotBlank()
         RemoteCapabilities(
-            dpad = true,
+            dpad = !hasVideo,
             back = hasVideo,
             playPause = hasVideo,
             seekButtons = hasVideo,
@@ -548,6 +561,7 @@ fun RemoteScreen(
     val foregroundAppId by TvRemote.foregroundAppId.collectAsStateWithLifecycle()
     val tvKeyboard by TvRemote.tvKeyboard.collectAsStateWithLifecycle()
     val installedApps by TvRemote.installedApps.collectAsStateWithLifecycle()
+    val hasCustomAppOrder by TvRemote.hasCustomAppOrder.collectAsStateWithLifecycle()
 
     LaunchedEffect(savedHost) {
         if (state is TvRemote.State.Idle && savedHost.isNotBlank()) onConnect(savedHost)
@@ -661,6 +675,7 @@ fun RemoteScreen(
                     volume = volume,
                     lowerMode = effectiveLowerMode,
                     installedApps = installedApps,
+                    hasCustomAppOrder = hasCustomAppOrder,
                     shareUrl = shareUrl,
                     voiceError = voiceError,
                     onEnableVolume = onEnableVolume,
@@ -836,6 +851,7 @@ private fun UnifiedRemoteBody(
     volume: TvRemote.VolumeState,
     lowerMode: LowerMode,
     installedApps: List<InstalledTvApp>,
+    hasCustomAppOrder: Boolean = false,
     shareUrl: String?,
     voiceError: String?,
     onEnableVolume: () -> Unit,
@@ -888,6 +904,22 @@ private fun UnifiedRemoteBody(
     val pagerState = rememberPagerState(pageCount = { pages.size.coerceAtLeast(1) })
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
+    val tvHost = (target as? RemoteTarget.Tv)?.host.orEmpty()
+    var tvTypedText by rememberSaveable(tvHost) { mutableStateOf("") }
+    var lastHandledKbSeq by rememberSaveable(tvHost) { mutableStateOf(-1) }
+    var wasTvKbFocused by rememberSaveable(tvHost) { mutableStateOf(false) }
+
+    LaunchedEffect(tvKeyboard.focused, tvKeyboard.seq) {
+        if (tvKeyboard.focused && tvKeyboard.seq != lastHandledKbSeq) {
+            lastHandledKbSeq = tvKeyboard.seq
+            wasTvKbFocused = true
+            tvTypedText = ""
+        } else if (!tvKeyboard.focused && wasTvKbFocused) {
+            wasTvKbFocused = false
+            tvTypedText = ""
+        }
+    }
+
     LaunchedEffect(pagerState.currentPage, pages) {
         if (pages.getOrNull(pagerState.currentPage) != UpperPage.EXTRA) {
             focusManager.clearFocus(force = true)
@@ -936,18 +968,23 @@ private fun UnifiedRemoteBody(
                     )
                     UpperPage.APPS -> AppsUpperPage(
                         apps = installedApps,
+                        hasCustomOrder = hasCustomAppOrder,
                         showVolume = !caps.playPause && !caps.seekButtons && !caps.channels && (caps.volumeButtons || caps.volumeSetup),
                         caps = caps,
                         volume = volume,
                         onEnableVolume = onEnableVolume,
                         onKey = onKey,
                         onLaunch = { app -> TvRemote.launchAppById(app.id, app.fallbackApp) },
+                        onReorder = TvRemote::setAppsOrder,
+                        onResetOrder = TvRemote::resetAppsOrder,
                     )
                     UpperPage.EXTRA -> ExtraUpperPage(
                         target = target,
                         caps = caps,
                         shareUrl = shareUrl,
                         tvKeyboard = tvKeyboard,
+                        typed = tvTypedText,
+                        onTypedChange = { new -> tvTypedText = new },
                         onTyped = onTyped,
                         onKey = onKey,
                         onOpenCaster = onOpenCaster,
@@ -1245,43 +1282,142 @@ private fun MediaUpperPage(
 @Composable
 private fun AppsUpperPage(
     apps: List<InstalledTvApp>,
+    hasCustomOrder: Boolean,
     showVolume: Boolean,
     caps: RemoteCapabilities,
     volume: TvRemote.VolumeState,
     onEnableVolume: () -> Unit,
     onKey: (Int, Boolean) -> Unit,
     onLaunch: (InstalledTvApp) -> Unit,
+    onReorder: (List<String>) -> Unit,
+    onResetOrder: () -> Unit,
 ) {
     val haptic = LocalHapticFeedback.current
     var showAllDialog by rememberSaveable { mutableStateOf(false) }
 
     if (showAllDialog) {
+        val currentApps by rememberUpdatedState(apps)
+        val currentOnReorder by rememberUpdatedState(onReorder)
+        val itemBounds = remember { mutableStateMapOf<String, Rect>() }
+        var gridTopLeft by remember { mutableStateOf(Offset.Zero) }
+        var draggedId by remember { mutableStateOf<String?>(null) }
+        var pointerRoot by remember { mutableStateOf<Offset?>(null) }
+        var touchOffsetInTile by remember { mutableStateOf(Offset.Zero) }
+        val gridCols = 3
+
         AlertDialog(
             onDismissRequest = { showAllDialog = false },
-            title = { Text("Installed Apps") },
+            title = {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text("Installed Apps")
+                    if (apps.size > 1) {
+                        Text(
+                            "Tap to open · Hold & drag to reorder",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            },
             text = {
                 Column(
-                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 360.dp)
+                        .verticalScroll(rememberScrollState())
+                        .onGloballyPositioned { coords -> gridTopLeft = coords.boundsInRoot().topLeft }
+                        .pointerInput(Unit) {
+                            detectDragGesturesAfterLongPress(
+                                onDragStart = { localOffset ->
+                                    val startRoot = gridTopLeft + localOffset
+                                    val hit = itemBounds.entries.firstOrNull { it.value.contains(startRoot) }
+                                    if (hit != null) {
+                                        draggedId = hit.key
+                                        touchOffsetInTile = startRoot - hit.value.topLeft
+                                        pointerRoot = startRoot
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    }
+                                },
+                                onDrag = { change, dragAmount ->
+                                    val activeId = draggedId ?: return@detectDragGesturesAfterLongPress
+                                    change.consume()
+                                    val currentRoot = (pointerRoot ?: return@detectDragGesturesAfterLongPress) + dragAmount
+                                    pointerRoot = currentRoot
+                                    val targetId = itemBounds.entries
+                                        .firstOrNull { it.key != activeId && it.value.contains(currentRoot) }
+                                        ?.key
+                                    if (targetId != null) {
+                                        val ids = currentApps.map { it.id }.toMutableList()
+                                        val from = ids.indexOf(activeId)
+                                        val to = ids.indexOf(targetId)
+                                        if (from >= 0 && to >= 0 && from != to) {
+                                            val moved = ids.removeAt(from)
+                                            ids.add(to, moved)
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            currentOnReorder(ids)
+                                        }
+                                    }
+                                },
+                                onDragEnd = {
+                                    draggedId = null
+                                    pointerRoot = null
+                                },
+                                onDragCancel = {
+                                    draggedId = null
+                                    pointerRoot = null
+                                },
+                            )
+                        },
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    apps.forEach { app ->
-                        Surface(
-                            onClick = {
-                                onLaunch(app)
-                                showAllDialog = false
-                            },
-                            shape = RoundedCornerShape(12.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    apps.chunked(gridCols).forEach { rowApps ->
+                        Row(
                             modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Text(
-                                app.title,
-                                style = MaterialTheme.typography.bodyLarge,
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                            )
+                            rowApps.forEach { app ->
+                                val isDragged = draggedId == app.id
+                                AppTileButton(
+                                    app = app,
+                                    onClick = {
+                                        if (draggedId == null) {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            onLaunch(app)
+                                            showAllDialog = false
+                                        }
+                                    },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(68.dp)
+                                        .onGloballyPositioned { coords -> itemBounds[app.id] = coords.boundsInRoot() }
+                                        .zIndex(if (isDragged) 1f else 0f)
+                                        .graphicsLayer {
+                                            val ptr = pointerRoot
+                                            val bounds = itemBounds[app.id]
+                                            if (isDragged && ptr != null && bounds != null) {
+                                                val targetTopLeft = ptr - touchOffsetInTile
+                                                translationX = targetTopLeft.x - bounds.topLeft.x
+                                                translationY = targetTopLeft.y - bounds.topLeft.y
+                                                scaleX = 1.06f
+                                                scaleY = 1.06f
+                                                shadowElevation = 12f
+                                            }
+                                        },
+                                )
+                            }
+                            repeat(gridCols - rowApps.size) { Spacer(Modifier.weight(1f)) }
                         }
                     }
                 }
+            },
+            dismissButton = if (hasCustomOrder) {
+                {
+                    TextButton(onClick = onResetOrder) {
+                        Text("Reset A–Z")
+                    }
+                }
+            } else {
+                null
             },
             confirmButton = { TextButton(onClick = { showAllDialog = false }) { Text("Close") } },
         )
@@ -1315,8 +1451,7 @@ private fun AppsUpperPage(
             } else {
                 val cols = if (showVolume) 3 else 4
                 val maxTiles = cols * 2
-                val hasOverflow = apps.size > maxTiles
-                val shown = if (hasOverflow) apps.take(maxTiles - 1) else apps.take(maxTiles)
+                val shown = apps.take(maxTiles - 1)
                 Column(
                     modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -1353,19 +1488,17 @@ private fun AppsUpperPage(
                                 modifier = Modifier.weight(1f).fillMaxHeight(),
                             )
                         }
-                        if (hasOverflow) {
-                            Surface(
-                                onClick = { showAllDialog = true },
-                                modifier = Modifier.weight(1f).fillMaxHeight(),
-                                shape = RoundedCornerShape(14.dp),
-                                color = scheme.surfaceContainerHighest,
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Text("•••", color = scheme.onSurface, style = MaterialTheme.typography.titleMedium)
-                                }
+                        Surface(
+                            onClick = { showAllDialog = true },
+                            modifier = Modifier.weight(1f).fillMaxHeight(),
+                            shape = RoundedCornerShape(14.dp),
+                            color = scheme.surfaceContainerHighest,
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text("•••", color = scheme.onSurface, style = MaterialTheme.typography.titleMedium)
                             }
                         }
-                        val used = secondRow.size + if (hasOverflow) 1 else 0
+                        val used = secondRow.size + 1
                         repeat((cols - used).coerceAtLeast(0)) { Spacer(Modifier.weight(1f)) }
                     }
                 }
@@ -1426,6 +1559,8 @@ private fun ExtraUpperPage(
     caps: RemoteCapabilities,
     shareUrl: String?,
     tvKeyboard: TvRemote.KeyboardInputState = TvRemote.KeyboardInputState(),
+    typed: String = "",
+    onTypedChange: (String) -> Unit = {},
     onTyped: (String, String) -> Unit,
     onKey: (Int, Boolean) -> Unit,
     onOpenCaster: (String) -> Unit,
@@ -1486,33 +1621,27 @@ private fun ExtraUpperPage(
                 val fullRemote = target.link != TvRemote.Link.FireTv
                 val keyboardController = LocalSoftwareKeyboardController.current
                 val focusRequester = remember { FocusRequester() }
-                // Key on the connected host so the box clears when a different TV is connected,
-                // avoiding a state-desync where the phone thinks the TV has old text it no longer has.
-                var typed by rememberSaveable(target.host) { mutableStateOf("") }
-                var wasTvFocused by remember { mutableStateOf(false) }
+                var focusedForSeq by rememberSaveable(target.host) { mutableStateOf(-1) }
 
                 LaunchedEffect(tvKeyboard.focused, tvKeyboard.seq) {
-                    if (tvKeyboard.focused) {
-                        wasTvFocused = true
-                        typed = ""
+                    if (tvKeyboard.focused && tvKeyboard.seq != focusedForSeq) {
+                        focusedForSeq = tvKeyboard.seq
                         delay(150)
                         runCatching { focusRequester.requestFocus() }
                         keyboardController?.show()
-                    } else if (wasTvFocused) {
-                        wasTvFocused = false
-                        typed = ""
                     }
                 }
 
                 Column(
                     modifier = Modifier.fillMaxSize().padding(12.dp),
-                    verticalArrangement = Arrangement.SpaceBetween,
+                    verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterVertically),
                 ) {
                     OutlinedTextField(
                         value = typed,
                         onValueChange = { new ->
-                            onTyped(typed, new)
-                            typed = new
+                            val prev = typed
+                            onTypedChange(new)
+                            onTyped(prev, new)
                         },
                         placeholder = { Text("Type text for TV…") },
                         singleLine = true,
@@ -1525,48 +1654,48 @@ private fun ExtraUpperPage(
                             capitalization = KeyboardCapitalization.None,
                             autoCorrectEnabled = false,
                             keyboardType = if (tvKeyboard.focused && tvKeyboard.isPassword) KeyboardType.Password else KeyboardType.Text,
-                            imeAction = if (fullRemote) ImeAction.Send else ImeAction.Done,
+                            imeAction = ImeAction.Send,
                         ),
-                        keyboardActions = KeyboardActions(onSend = {
-                            onKey(TvKey.ENTER, false)
-                            typed = ""
-                        }),
-                        modifier = Modifier.fillMaxWidth().focusRequester(focusRequester),
+                        keyboardActions = KeyboardActions(
+                            onSend = {
+                                onKey(TvKey.ENTER, false)
+                                onTypedChange("")
+                            },
+                            onDone = {
+                                onKey(TvKey.ENTER, false)
+                                onTypedChange("")
+                            },
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .focusRequester(focusRequester)
+                            .onPreviewKeyEvent { event ->
+                                if (event.type == KeyEventType.KeyDown && event.key == Key.Backspace && typed.isEmpty()) {
+                                    onKey(TvKey.DELETE, false)
+                                    true
+                                } else {
+                                    false
+                                }
+                            },
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                        if (fullRemote) {
-                            OutlinedButton(
-                                onClick = {
-                                    if (typed.isEmpty()) onKey(TvKey.DELETE, false) else {
-                                        val shorter = typed.dropLast(1)
-                                        onTyped(typed, shorter)
-                                        typed = shorter
-                                    }
-                                },
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier.weight(1f),
-                            ) { Text("⌫") }
-                            Button(
-                                onClick = { onKey(TvKey.ENTER, false); typed = "" },
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier.weight(1f),
-                            ) { Text("Enter") }
-                        } else if (shareUrl != null) {
-                            Button(onClick = onOpenBrowser, modifier = Modifier.weight(1f), shape = RoundedCornerShape(12.dp)) {
-                                Text("Browser", maxLines = 1)
+                    if (shareUrl != null) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            if (fullRemote) {
+                                Button(
+                                    onClick = { onOpenCaster(shareUrl) },
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) { Text("Open Caster", maxLines = 1) }
+                            } else {
+                                Button(onClick = onOpenBrowser, modifier = Modifier.weight(1f), shape = RoundedCornerShape(12.dp)) {
+                                    Text("Browser", maxLines = 1)
+                                }
+                                OutlinedButton(
+                                    onClick = { onTyped("", shareUrl); onTypedChange("") },
+                                    modifier = Modifier.weight(1f),
+                                    shape = RoundedCornerShape(12.dp),
+                                ) { Text("Type URL", maxLines = 1) }
                             }
-                            OutlinedButton(
-                                onClick = { onTyped("", shareUrl); typed = "" },
-                                modifier = Modifier.weight(1f),
-                                shape = RoundedCornerShape(12.dp),
-                            ) { Text("Type URL", maxLines = 1) }
-                        }
-                        if (shareUrl != null && fullRemote) {
-                            Button(
-                                onClick = { onOpenCaster(shareUrl) },
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier.weight(1.4f),
-                            ) { Text("Open Caster", maxLines = 1) }
                         }
                     }
                 }
@@ -1828,30 +1957,32 @@ private fun CastOrWebLowerCard(
     if (target is RemoteTarget.Web) {
         val remote = target.remote
         val hasVideo = remote.title.isNotBlank()
-        Column(
-            modifier = Modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            // Compact title & seekbar when a video is open
-            if (hasVideo) {
-                Column(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    Text(
-                        remote.title,
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.Medium,
-                        color = scheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    if (caps.seekBar) {
-                        var dragging by remember(remote.deviceId) { mutableStateOf<Float?>(null) }
-                        var sent by remember(remote.deviceId) { mutableStateOf<Float?>(null) }
-                        LaunchedEffect(sent) { if (sent != null) { delay(2_500); sent = null } }
-                        val shown = dragging ?: sent ?: remote.positionSec.toFloat()
+        if (hasVideo) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(24.dp))
+                    .background(scheme.surfaceContainer)
+                    .border(1.dp, scheme.outlineVariant.copy(alpha = 0.5f), RoundedCornerShape(24.dp))
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Text(
+                    remote.title,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Medium,
+                    color = scheme.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center,
+                )
+                if (caps.seekBar) {
+                    var dragging by remember(remote.deviceId) { mutableStateOf<Float?>(null) }
+                    var sent by remember(remote.deviceId) { mutableStateOf<Float?>(null) }
+                    LaunchedEffect(sent) { if (sent != null) { delay(2_500); sent = null } }
+                    val shown = dragging ?: sent ?: remote.positionSec.toFloat()
+                    Column(modifier = Modifier.fillMaxWidth()) {
                         Slider(
                             value = shown.coerceIn(0f, remote.durationSec.toFloat()),
                             onValueChange = { dragging = it },
@@ -1868,49 +1999,109 @@ private fun CastOrWebLowerCard(
                         }
                     }
                 }
-            } else {
-                Text(
-                    "Browse index & select a video",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = scheme.onSurfaceVariant,
-                )
-            }
-
-            // D-pad (Up, Down, Left, Right, Click) + corner action buttons
-            val dpadSize = if (hasVideo) 182.dp else 216.dp
-            val okRingSize = if (hasVideo) 70.dp else 84.dp
-            val okInnerSize = if (hasVideo) 40.dp else 48.dp
-            Box(modifier = Modifier.fillMaxWidth().height(dpadSize + 8.dp)) {
-                if (caps.volumeButtons) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (caps.volumeButtons) {
+                        Surface(
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                if (isMuted) {
+                                    val restore = lastNonZeroWebVol.coerceIn(10, 100)
+                                    optimisticWebMuted = false
+                                    onRemote(remote.deviceId, "volume:${"%.2f".format(Locale.US, restore / 100f)}")
+                                } else {
+                                    if (webVol > 0) lastNonZeroWebVol = webVol
+                                    optimisticWebMuted = true
+                                    onRemote(remote.deviceId, "volume:0")
+                                }
+                            },
+                            modifier = Modifier.weight(1f).height(52.dp),
+                            shape = RoundedCornerShape(18.dp),
+                            color = if (isMuted) scheme.primary else scheme.surfaceContainerHigh,
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(
+                                    if (isMuted) VolumeOffIcon else VolumeUpIcon,
+                                    contentDescription = if (isMuted) "Unmute" else "Mute",
+                                    tint = if (isMuted) scheme.onPrimary else scheme.onSurface,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                                Text(
+                                    if (isMuted) "Unmute" else "Mute",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = if (isMuted) scheme.onPrimary else scheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
                     Surface(
                         onClick = {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            if (isMuted) {
-                                val restore = lastNonZeroWebVol.coerceIn(10, 100)
-                                optimisticWebMuted = false
-                                onRemote(remote.deviceId, "volume:${"%.2f".format(Locale.US, restore / 100f)}")
-                            } else {
-                                if (webVol > 0) lastNonZeroWebVol = webVol
-                                optimisticWebMuted = true
-                                onRemote(remote.deviceId, "volume:0")
-                            }
+                            onOpenPlaylist()
                         },
-                        modifier = Modifier.align(Alignment.TopStart).size(42.dp),
-                        shape = CircleShape,
-                        color = if (isMuted) scheme.primary else scheme.surfaceContainerHigh,
+                        modifier = Modifier.weight(1f).height(52.dp),
+                        shape = RoundedCornerShape(18.dp),
+                        color = scheme.surfaceContainerHigh,
                     ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                if (isMuted) VolumeOffIcon else VolumeUpIcon,
-                                contentDescription = if (isMuted) "Unmute" else "Mute",
-                                tint = if (isMuted) scheme.onPrimary else scheme.onSurface,
-                                modifier = Modifier.size(20.dp),
+                        Row(
+                            modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(PlaylistIcon, contentDescription = "Playlist", tint = scheme.onSurface, modifier = Modifier.size(20.dp))
+                            Text(
+                                "Playlist",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = scheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                     }
+                    Surface(
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onRemote(remote.deviceId, "fs")
+                        },
+                        modifier = Modifier.width(56.dp).height(52.dp),
+                        shape = RoundedCornerShape(18.dp),
+                        color = scheme.surfaceContainerHigh,
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(FullscreenIcon, contentDescription = "Fullscreen", tint = scheme.onSurface, modifier = Modifier.size(22.dp))
+                        }
+                    }
                 }
+            }
+            return
+        }
 
-                // Top-right: Playlist button (replaces CC subtitles)
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Text(
+                "Browse index & select a video",
+                style = MaterialTheme.typography.labelMedium,
+                color = scheme.onSurfaceVariant,
+            )
+
+            // D-pad (Up, Down, Left, Right, Click) + Playlist button for browsing the index page
+            val dpadSize = 216.dp
+            val okRingSize = 84.dp
+            val okInnerSize = 48.dp
+            Box(modifier = Modifier.fillMaxWidth().height(dpadSize + 8.dp)) {
+                // Top-right: Playlist button
                 Surface(
                     onClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -1925,23 +2116,7 @@ private fun CastOrWebLowerCard(
                     }
                 }
 
-                if (hasVideo) {
-                    Surface(
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onRemote(remote.deviceId, "fs")
-                        },
-                        modifier = Modifier.align(Alignment.BottomEnd).size(42.dp),
-                        shape = CircleShape,
-                        color = scheme.surfaceContainerHigh,
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(FullscreenIcon, contentDescription = "Fullscreen", tint = scheme.onSurface, modifier = Modifier.size(20.dp))
-                        }
-                    }
-                }
-
-                // Circular D-Pad for index page & player navigation
+                // Circular D-Pad for index page navigation
                 Box(
                     modifier = Modifier
                         .size(dpadSize)
@@ -3195,17 +3370,65 @@ private fun DevicesPanel(
     ) {
         Column(modifier = Modifier.fillMaxSize().padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             if (connecting) {
-                StatusPill("Connecting…", scheme.primary, pulsing = true)
-                Text(
-                    when {
-                        state.viaAdb -> "Look at the TV and choose Allow (tick \"Always allow\")."
-                        state.needsAllow -> "Look at the TV and choose Allow when it asks to connect."
-                        else -> "Connecting to the TV…"
-                    },
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = scheme.onSurface,
-                )
-                OutlinedButton(onClick = onDisconnect, shape = RoundedCornerShape(14.dp)) { Text("Cancel") }
+                Column(
+                    modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Box(
+                        modifier = Modifier.size(72.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.fillMaxSize(),
+                            strokeWidth = 3.dp,
+                            color = scheme.primary,
+                            trackColor = scheme.primaryContainer.copy(alpha = 0.4f),
+                        )
+                        Surface(
+                            modifier = Modifier.size(52.dp),
+                            shape = CircleShape,
+                            color = scheme.primaryContainer,
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    RemoteIcon,
+                                    contentDescription = null,
+                                    tint = scheme.onPrimaryContainer,
+                                    modifier = Modifier.size(24.dp),
+                                )
+                            }
+                        }
+                    }
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            if (state.viaAdb || state.needsAllow) "Waiting for TV approval" else "Connecting to TV…",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = scheme.onSurface,
+                            textAlign = TextAlign.Center,
+                        )
+                        Text(
+                            when {
+                                state.viaAdb -> "Look at the TV and choose Allow (tick \"Always allow\")."
+                                state.needsAllow -> "Look at the TV and choose Allow when it asks to connect."
+                                else -> "Establishing connection on Wi-Fi…"
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = scheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = onDisconnect,
+                        shape = RoundedCornerShape(14.dp),
+                    ) {
+                        Text("Cancel")
+                    }
+                }
             } else if (needsPin != null) {
                 StatusPill("Waiting for code", scheme.primary, pulsing = true)
                 Text(

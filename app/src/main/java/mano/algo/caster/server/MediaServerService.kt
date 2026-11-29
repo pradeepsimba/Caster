@@ -378,7 +378,7 @@ class MediaServerService : Service() {
                     refreshNotification()
                 }
                 if (target is MediaNotificationTarget.Web) {
-                    delay(RemoteControl.FRESH_MS * 2)
+                    delay(MEDIA_STALE_MS)
                     val current = activeMediaTarget(CastController.state.value, RemoteControl.all.value)
                     if (current != lastTarget) {
                         lastTarget = current
@@ -502,9 +502,10 @@ class MediaServerService : Service() {
                 lockscreenVisibility = Notification.VISIBILITY_PUBLIC
             },
         )
-        // Silent default-importance channel so active media controls appear on the lock screen without alerting.
+        // Silent high-importance channel so active media controls stay visible at the top of the lock screen
+        // even when other notifications arrive, without making sound or vibrating.
         manager.createNotificationChannel(
-            NotificationChannel(MEDIA_CHANNEL_ID, "Media playback controls", NotificationManager.IMPORTANCE_DEFAULT).apply {
+            NotificationChannel(MEDIA_CHANNEL_ID, "Media playback controls", NotificationManager.IMPORTANCE_HIGH).apply {
                 setSound(null, null)
                 enableVibration(false)
                 setShowBadge(true)
@@ -573,13 +574,20 @@ class MediaServerService : Service() {
         val stop = serviceAction(1, ACTION_STOP)
         val media = activeMediaTarget(CastController.state.value, RemoteControl.all.value)
         if (media == null) {
-            releaseMediaSession()
+            mediaSession?.isActive = false
+            val idleViews = RemoteViews(packageName, R.layout.notification_idle).apply {
+                setTextViewText(R.id.notif_idle_title, title)
+                setTextViewText(R.id.notif_idle_text, text)
+                setOnClickPendingIntent(R.id.notif_idle_stop, stop)
+            }
             return NotificationCompat.Builder(this, CHANNEL_ID)
                 .setSmallIcon(R.drawable.ic_tile)
                 .setContentTitle(title)
                 .setContentText(text)
                 .setContentIntent(openApp)
-                .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Stop", stop)
+                .setStyle(NotificationCompat.DecoratedCustomViewStyle())
+                .setCustomContentView(idleViews)
+                .setCustomBigContentView(idleViews)
                 .setCategory(NotificationCompat.CATEGORY_SERVICE)
                 .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
                 .setOngoing(true)
@@ -603,8 +611,11 @@ class MediaServerService : Service() {
             .setCustomBigContentView(expanded)
             .setCategory(Notification.CATEGORY_TRANSPORT)
             .setVisibility(Notification.VISIBILITY_PUBLIC)
+            .setSortKey("0")
             .setOngoing(true)
             .setOnlyAlertOnce(true)
+        @Suppress("DEPRECATION")
+        builder.setPriority(Notification.PRIORITY_HIGH)
 
         builder.style = Notification.DecoratedMediaCustomViewStyle()
             .setMediaSession(session.sessionToken)
@@ -671,6 +682,7 @@ class MediaServerService : Service() {
             created.isActive = true
             mediaSession = created
         }
+        if (!session.isActive) session.isActive = true
 
         session.setMetadata(
             MediaMetadata.Builder()
@@ -717,7 +729,7 @@ class MediaServerService : Service() {
     companion object {
         private const val TAG = "MediaServerService"
         private const val CHANNEL_ID = "media_server"
-        private const val MEDIA_CHANNEL_ID = "media_controls"
+        private const val MEDIA_CHANNEL_ID = "media_controls_v2"
         private const val NOTIFICATION_ID = 1001
         private const val PAIRING_CHANNEL_ID = "pairing"
         private const val PAIRING_NOTIFICATION_ID = 1002
@@ -785,6 +797,8 @@ internal sealed interface MediaNotificationTarget {
     ) : MediaNotificationTarget
 }
 
+internal const val MEDIA_STALE_MS = 30_000L
+
 internal fun activeMediaTarget(
     cast: CastController.State,
     remotes: List<RemoteState>,
@@ -800,7 +814,7 @@ internal fun activeMediaTarget(
             muted = cast.muted,
         )
     }
-    val web = remotes.firstOrNull { nowMs - it.reportedAt < RemoteControl.FRESH_MS * 2 && it.title.isNotBlank() }
+    val web = remotes.firstOrNull { nowMs - it.reportedAt < MEDIA_STALE_MS && it.title.isNotBlank() }
         ?: return null
     return MediaNotificationTarget.Web(
         deviceId = web.deviceId,

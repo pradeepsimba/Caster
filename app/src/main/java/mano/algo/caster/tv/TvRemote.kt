@@ -101,6 +101,7 @@ object TvRemote {
     private const val KEY_KIND_PREFIX = "kind_" // which kind of TV answered at an address last time
     private const val KEY_RECENT = "recent_tvs" // the addresses used before, the newest first
     private const val KEY_MAC_PREFIX = "mac_" // the MAC address of a TV, for switching it on
+    private const val KEY_APP_ORDER = "app_order"
     private const val RECENT_MAX = 6
 
     /** A held direction is released by itself after this long, so a lost "key up" can't leave the TV scrolling for ever. */
@@ -198,8 +199,12 @@ object TvRemote {
     private val _tvKeyboard = MutableStateFlow(KeyboardInputState())
     val tvKeyboard: StateFlow<KeyboardInputState> = _tvKeyboard.asStateFlow()
 
+    private var rawInstalledApps: List<InstalledTvApp> = emptyList()
     private val _installedApps = MutableStateFlow<List<InstalledTvApp>>(emptyList())
     val installedApps: StateFlow<List<InstalledTvApp>> = _installedApps.asStateFlow()
+
+    private val _hasCustomAppOrder = MutableStateFlow(false)
+    val hasCustomAppOrder: StateFlow<Boolean> = _hasCustomAppOrder.asStateFlow()
 
     private var volumeJob: Job? = null
 
@@ -573,7 +578,7 @@ object TvRemote {
                 atv = link
                 rememberKind(host, Kind.AndroidTv)
                 _inputs.value = defaultTvInputs()
-                _installedApps.value = defaultInstalledApps()
+                publishApps(defaultInstalledApps())
                 _state.value = State.Connected(host, Link.AndroidTv)
                 startSender(mine)
             }
@@ -602,7 +607,7 @@ object TvRemote {
             rememberKind(host, if (kind == Link.Samsung) Kind.Samsung else Kind.Lg)
             if (link is LgTvLink) {
                 link.onInputsLoaded = { list -> if (mine == generation) _inputs.value = list }
-                link.onAppsLoaded = { list -> if (mine == generation) _installedApps.value = list }
+                link.onAppsLoaded = { list -> if (mine == generation) publishApps(list) }
                 link.onForegroundApp = { appId ->
                     if (mine == generation) updateActiveInputForApp(appId)
                 }
@@ -612,7 +617,7 @@ object TvRemote {
             } else {
                 _inputs.value = defaultTvInputs()
             }
-            _installedApps.value = defaultInstalledApps()
+            publishApps(defaultInstalledApps())
             _state.value = State.Connected(host, kind)
             startSender(mine)
             if (link is LgTvLink) enqueue { link.refreshMetadata() }
@@ -781,7 +786,7 @@ object TvRemote {
                     opening = null
                     connection = opened
                     _inputs.value = defaultTvInputs()
-                    _installedApps.value = defaultInstalledApps()
+                    publishApps(defaultInstalledApps())
                     _state.value = State.Connected(host, Link.Adb)
                     startSender(mine)
                 }
@@ -1056,7 +1061,7 @@ object TvRemote {
                         openingSocket = null
                         runCatching { socketRemote?.close() }
                         newLink.onInputsLoaded = { list -> if (mine == generation) _inputs.value = list }
-                        newLink.onAppsLoaded = { list -> if (mine == generation) _installedApps.value = list }
+                        newLink.onAppsLoaded = { list -> if (mine == generation) publishApps(list) }
                         newLink.onForegroundApp = { appId ->
                             if (mine == generation) updateActiveInputForApp(appId)
                         }
@@ -1259,6 +1264,54 @@ object TvRemote {
 
     private fun defaultInstalledApps(): List<InstalledTvApp> =
         TvApp.entries.map { InstalledTvApp(id = it.androidPackage, title = it.title, fallbackApp = it) }
+
+    /** Saves a custom app order and re-sorts the current installed-apps list immediately. */
+    fun setAppsOrder(orderedIds: List<String>) {
+        appContext?.let { saveAppOrder(it, orderedIds) }
+        _hasCustomAppOrder.value = orderedIds.isNotEmpty()
+        val base = rawInstalledApps.ifEmpty { _installedApps.value }
+        _installedApps.value = sortInstalledApps(base, orderedIds)
+    }
+
+    /** Clears any saved custom app order and falls back to alphabetical sorting. */
+    fun resetAppsOrder() {
+        appContext?.let { prefs(it).edit().remove(KEY_APP_ORDER).apply() }
+        _hasCustomAppOrder.value = false
+        val base = rawInstalledApps.ifEmpty { _installedApps.value }
+        _installedApps.value = sortInstalledApps(base, emptyList())
+    }
+
+    private fun publishApps(apps: List<InstalledTvApp>) {
+        rawInstalledApps = apps
+        val order = appContext?.let(::loadAppOrder).orEmpty()
+        _hasCustomAppOrder.value = order.isNotEmpty()
+        _installedApps.value = sortInstalledApps(apps, order)
+    }
+
+    private fun sortInstalledApps(apps: List<InstalledTvApp>, orderIds: List<String>): List<InstalledTvApp> {
+        if (orderIds.isEmpty()) return apps.sortedBy { it.title.lowercase() }
+        val rank = HashMap<String, Int>(orderIds.size)
+        orderIds.forEachIndexed { index, id -> rank.putIfAbsent(id, index) }
+        return apps.sortedWith(
+            compareBy<InstalledTvApp> { rank[it.id] ?: Int.MAX_VALUE }
+                .thenBy { it.title.lowercase() },
+        )
+    }
+
+    private fun loadAppOrder(context: Context): List<String> {
+        val raw = prefs(context).getString(KEY_APP_ORDER, null).orEmpty()
+        if (raw.isBlank()) return emptyList()
+        return runCatching {
+            val arr = org.json.JSONArray(raw)
+            List(arr.length()) { i -> arr.optString(i) }.filter { it.isNotBlank() }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun saveAppOrder(context: Context, orderedIds: List<String>) {
+        val arr = org.json.JSONArray()
+        orderedIds.forEach { arr.put(it) }
+        prefs(context).edit().putString(KEY_APP_ORDER, arr.toString()).apply()
+    }
 
     /** One press of [code]. With [repeating] (a held button) a press is skipped while the TV is still catching up. */
     fun key(code: Int, repeating: Boolean = false) {
