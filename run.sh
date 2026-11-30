@@ -39,11 +39,19 @@ if [ -z "$ANDROID_HOME" ] && [ -d "/home/prasanth/android-sdk" ]; then
     export ANDROID_HOME="/home/prasanth/android-sdk"
 fi
 
+# Match build_apk.sh's JDK so both scripts share the same Gradle daemon and configuration cache.
+for jdk in "$HOME/.gradle/jdks/"*25*; do
+    if [ -x "$jdk/bin/java" ]; then
+        export JAVA_HOME="$jdk"
+        break
+    fi
+done
+
 chmod +x gradlew
 
 build_and_launch() {
     echo "Building debug APK..."
-    ./gradlew assembleDebug || return 1
+    ./gradlew :app:assembleDebug || return 1
 
     echo "Installing to device automatically..."
     APK_PATH="app/build/outputs/apk/debug/app-debug.apk"

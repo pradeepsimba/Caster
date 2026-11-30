@@ -456,16 +456,38 @@ private data class RemoteCapabilities(
     val apps: Boolean = false,
 )
 
-private fun isHomeAppId(appId: String?): Boolean =
-    appId == "com.webos.app.home" ||
-        appId == "com.webos.app.launcher" ||
-        appId == "com.palm.launcher"
+private fun isNonMediaAppId(appId: String?): Boolean {
+    val id = appId?.lowercase() ?: return false
+    if (id in NON_MEDIA_APP_IDS) return true
+    return "appstore" in id || ("store" in id && "media" !in id) || "settings" in id
+}
+
+private val NON_MEDIA_APP_IDS = setOf(
+    "com.webos.app.home",
+    "com.webos.app.launcher",
+    "com.palm.launcher",
+    "com.webos.app.homeconnect",
+    "com.webos.app.discovery", // LG Content Store / Apps
+    "com.webos.app.appstore",
+    "com.android.vending",
+    "com.palm.app.settings",
+    "com.webos.app.settings",
+    "com.webos.app.notificationcenter",
+    "com.webos.app.softwareupdate",
+    "com.webos.app.firstuse",
+    "com.webos.app.connectionwizard",
+    "com.webos.app.accessibility",
+    "com.webos.app.screensaver",
+    "com.webos.app.camera",
+    "com.webos.app.voice",
+    "com.webos.app.inputcommon",
+)
 
 private fun capabilitiesFor(
     target: RemoteTarget?,
     volume: TvRemote.VolumeState,
     activeTvInput: TvInput? = null,
-    isHomeScreen: Boolean = false,
+    isNonMediaApp: Boolean = false,
 ): RemoteCapabilities = when (target) {
     is RemoteTarget.Tv -> {
         val full = target.link != TvRemote.Link.FireTv
@@ -473,15 +495,15 @@ private fun capabilitiesFor(
         // When the TV is on a Set-top Box (DTH), Cable TV, or Live TV input, hide D-pad, touchpad,
         // and the Media tab (pause/seek) and focus on channel + numpad + guide controls.
         val isBroadcast = full && (activeTvInput?.kind == TvInput.InputKind.STB || activeTvInput?.kind == TvInput.InputKind.LIVE_TV)
-        // When on the TV's Home/Launcher screen, hide media playback buttons (Play/Pause, Rewind/Fast-Forward).
-        val isHome = full && !isBroadcast && isHomeScreen
+        // When on the TV's Home/Launcher, Apps Store, or Settings, hide media playback buttons (Play/Pause, Rewind/Fast-Forward).
+        val hideMediaControls = full && !isBroadcast && isNonMediaApp
         RemoteCapabilities(
             power = TvRemote.supportsKey(target.link, TvKey.POWER),
             dpad = !isBroadcast,
             back = true,
             home = true,
-            playPause = !isBroadcast && !isHome,
-            seekButtons = !isBroadcast && !isHome,
+            playPause = !isBroadcast && !hideMediaControls,
+            seekButtons = !isBroadcast && !hideMediaControls,
             volumeButtons = volReady,
             volumeSetup = !volReady && TvRemote.adbSupported,
             channels = isBroadcast,
@@ -598,8 +620,8 @@ fun RemoteScreen(
 
     val activeTarget = targets.firstOrNull { it.id == selectedTargetId } ?: targets.lastOrNull()
     val activeTvInput = if (activeTarget is RemoteTarget.Tv) tvInputs.firstOrNull { it.id == activeTvInputId } else null
-    val isHomeScreen = activeTarget is RemoteTarget.Tv && isHomeAppId(foregroundAppId)
-    val caps = capabilitiesFor(activeTarget, volume, activeTvInput, isHomeScreen)
+    val isNonMediaApp = activeTarget is RemoteTarget.Tv && isNonMediaAppId(foregroundAppId)
+    val caps = capabilitiesFor(activeTarget, volume, activeTvInput, isNonMediaApp)
 
     var lowerMode by rememberSaveable { mutableStateOf(LowerMode.DPAD) }
     var showDevicesPanel by rememberSaveable { mutableStateOf(false) }
@@ -3570,7 +3592,29 @@ private fun DevicesPanel(
                 }
             }
             (state as? TvRemote.State.Failed)?.let {
-                Text(it.message, style = MaterialTheme.typography.bodyMedium, color = RemotePowerRed)
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                    color = scheme.surfaceContainerHigh,
+                    border = BorderStroke(1.dp, scheme.outlineVariant.copy(alpha = 0.45f)),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .background(scheme.onSurfaceVariant.copy(alpha = 0.6f), CircleShape),
+                        )
+                        Text(
+                            it.message,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = scheme.onSurfaceVariant,
+                        )
+                    }
+                }
             }
         }
     }

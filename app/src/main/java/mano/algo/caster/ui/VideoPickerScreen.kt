@@ -57,7 +57,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
+import androidx.compose.material3.PrimaryTabRow
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import mano.algo.caster.cast.CastController
 import androidx.compose.runtime.mutableIntStateOf
@@ -329,7 +329,7 @@ fun CastPickerScreen(
         }
 
         if (tabs.size > 1) {
-            TabRow(selectedTabIndex = selectedTab.coerceIn(0, tabs.size - 1)) {
+            PrimaryTabRow(selectedTabIndex = selectedTab.coerceIn(0, tabs.size - 1)) {
                 tabs.forEachIndexed { index, title ->
                     Tab(
                         selected = selectedTab == index,

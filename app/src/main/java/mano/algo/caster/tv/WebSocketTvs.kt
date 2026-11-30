@@ -512,13 +512,11 @@ internal class LgTvLink private constructor(
     override fun longPress(code: Int) = press(code) // the TV's buttons have no "held"
 
     override fun typed(old: String, new: String) {
-        if (new.isEmpty() && old.isNotEmpty()) {
-            request(LgTvCommands.deleteCharacters(old.length))
-            return
-        }
-        // Use "replace":1 to replace all text in the field with the new value. This avoids
-        // cursor-position and delete-count mismatches: the TV always ends up with exactly [new].
-        request(LgTvCommands.insertText(new, replace = true))
+        var same = 0
+        while (same < old.length && same < new.length && old[same] == new[same]) same++
+        val removed = old.length - same
+        if (removed > 0) request(LgTvCommands.deleteCharacters(removed))
+        if (new.length > same) request(LgTvCommands.insertText(new.substring(same)))
     }
 
     override fun openUrl(url: String) = request(LgTvCommands.openUrl(url))
