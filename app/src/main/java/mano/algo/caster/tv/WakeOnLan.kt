@@ -59,13 +59,15 @@ object WakeOnLan {
         }
     }
 
+    private val WHITESPACE_REGEX = Regex("\\s+")
+
     /**
      * The MAC address of [host] from the phone's neighbour table, when Android lets an app read it (Android 9 and older do; newer
      * versions hide it, and the address is then typed once instead).
      */
     fun fromNeighbours(host: String): String? = runCatching {
         File("/proc/net/arp").readLines().drop(1).firstNotNullOfOrNull { line ->
-            val cols = line.trim().split(Regex("\\s+"))
+            val cols = line.trim().split(WHITESPACE_REGEX)
             if (cols.size >= 4 && cols[0] == host && cols[2] != "0x0") normalize(cols[3]) else null
         }
     }.getOrNull()

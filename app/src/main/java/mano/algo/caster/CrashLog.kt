@@ -118,9 +118,12 @@ object CrashLog {
         else -> "unknown ($reason)"
     }
 
-    private fun stampTime(ms: Long) = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date(ms))
+    private val timeFormat = ThreadLocal.withInitial { SimpleDateFormat("HH:mm:ss", Locale.US) }
+    private val dateTimeFormat = ThreadLocal.withInitial { SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US) }
 
-    private fun stamp(ms: Long) = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date(ms))
+    private fun stampTime(ms: Long) = timeFormat.get()!!.format(Date(ms))
+
+    private fun stamp(ms: Long) = dateTimeFormat.get()!!.format(Date(ms))
 
     private fun stackTrace(error: Throwable): String = StringWriter().also { error.printStackTrace(PrintWriter(it)) }.toString()
 }

@@ -107,8 +107,8 @@ fun VideoPickerScreen(
     initialSelection: Set<Long>,
     onCancel: () -> Unit,
     onDone: (Set<Long>) -> Unit,
-    onlyShared: Boolean = false,
     modifier: Modifier = Modifier,
+    onlyShared: Boolean = false,
 ) {
     val context = LocalContext.current
     val videos by produceState<List<PickerVideo>?>(initialValue = null, onlyShared) {
@@ -215,8 +215,10 @@ private val thumbnailCache = object : LruCache<Long, Bitmap>(8 * 1024 * 1024) {
 @Composable
 internal fun Thumbnail(id: Long, kind: String = "v") {
     val context = LocalContext.current
+    val cacheKey = if (kind == "i") id + (1L shl 61) else id
+    val cached = androidx.compose.runtime.remember(cacheKey) { thumbnailCache.get(cacheKey)?.asImageBitmap() }
     val table = if (kind == "i") MediaStore.Images.Media.EXTERNAL_CONTENT_URI else MediaStore.Video.Media.EXTERNAL_CONTENT_URI
-    val bitmap by produceState<ImageBitmap?>(initialValue = thumbnailCache.get(id)?.asImageBitmap(), id) {
+    val bitmap by produceState<ImageBitmap?>(initialValue = cached, cacheKey) {
         if (value == null) {
             value = withContext(Dispatchers.IO) {
                 runCatching {
@@ -228,7 +230,7 @@ internal fun Thumbnail(id: Long, kind: String = "v") {
                     } else {
                         MediaStore.Video.Thumbnails.getThumbnail(context.contentResolver, id, MediaStore.Video.Thumbnails.MINI_KIND, null)
                     }
-                    bitmap?.also { thumbnailCache.put(id, it) }?.asImageBitmap()
+                    bitmap?.also { thumbnailCache.put(cacheKey, it) }?.asImageBitmap()
                 }.getOrNull()
             }
         }
@@ -279,14 +281,14 @@ fun CastPickerScreen(
 
     val photos by produceState<List<PickerItem>?>(initialValue = null, selection.shareExtras) {
         value = if (!selection.shareExtras) emptyList() else withContext(Dispatchers.IO) {
-            queryPhotos(context).filter { mano.algo.caster.server.ShareSettings.isPhotoAllowed(it.id) }
+            queryPhotos(context).filter { mano.algo.caster.server.ShareSettings.isPhotoAllowed(it.id, it.bucketId) }
                 .map { PickerItem(it.id, it.name, formatSize(it.size), "i") }
         }
     }
 
     val music by produceState<List<PickerItem>?>(initialValue = null, selection.shareExtras) {
         value = if (!selection.shareExtras) emptyList() else withContext(Dispatchers.IO) {
-            queryMusic(context).filter { mano.algo.caster.server.ShareSettings.isMusicAllowed(it.id) }
+            queryMusic(context).filter { mano.algo.caster.server.ShareSettings.isMusicAllowed(it.id, it.albumId) }
                 .map { PickerItem(it.id, it.name, "${formatDuration(it.durationMs)} · ${formatSize(it.size)}", "a") }
         }
     }
@@ -458,8 +460,8 @@ fun PhotoPickerScreen(
     initialSelection: Set<Long>,
     onCancel: () -> Unit,
     onDone: (Set<Long>) -> Unit,
-    onlyShared: Boolean = false,
     modifier: Modifier = Modifier,
+    onlyShared: Boolean = false,
 ) {
     val context = LocalContext.current
     val photos by produceState<List<PickerPhoto>?>(initialValue = null, onlyShared) {
@@ -564,8 +566,8 @@ fun MusicPickerScreen(
     initialSelection: Set<Long>,
     onCancel: () -> Unit,
     onDone: (Set<Long>) -> Unit,
-    onlyShared: Boolean = false,
     modifier: Modifier = Modifier,
+    onlyShared: Boolean = false,
 ) {
     val context = LocalContext.current
     val music by produceState<List<PickerMusic>?>(initialValue = null, onlyShared) {

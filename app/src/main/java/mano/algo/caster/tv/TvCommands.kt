@@ -112,12 +112,15 @@ object TvCommands {
 
     const val DEFAULT_PORT = 5555
 
+    private val TARGET_REGEX = Regex("""(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?::(\d{1,5}))?""")
+    private val IPV4_REGEX = Regex("""(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})""")
+
     /**
      * Reads what the owner typed: an address like `192.168.0.50`, or `192.168.0.50:5555` for a TV that uses another port.
      * Returns null unless it is a home-network address, so Caster never sends commands to something on the internet.
      */
     fun parseTarget(input: String): Target? {
-        val match = Regex("""(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?::(\d{1,5}))?""").matchEntire(input.trim()) ?: return null
+        val match = TARGET_REGEX.matchEntire(input.trim()) ?: return null
         val octets = (1..4).map { match.groupValues[it].toInt() }
         if (octets.any { it > 255 }) return null
         // The plain a.b.c.d form (so 192.168.01.050 and 192.168.1.50 are the same TV, and are saved under one name).
@@ -132,7 +135,7 @@ object TvCommands {
      * ever talks to such addresses: it never sends commands to something on the internet.
      */
     fun isLocalIpv4(host: String): Boolean {
-        val match = Regex("""(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})""").matchEntire(host) ?: return false
+        val match = IPV4_REGEX.matchEntire(host) ?: return false
         val o = (1..4).map { match.groupValues[it].toInt() }
         if (o.any { it > 255 }) return false
         // Worked out from the numbers, never by asking the system to resolve it (that can look the text up as a name).

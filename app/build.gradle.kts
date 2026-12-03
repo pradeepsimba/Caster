@@ -63,6 +63,11 @@ android {
     buildFeatures {
         compose = true
     }
+    packaging {
+        jniLibs {
+            keepDebugSymbols += "**/libandroidx.graphics.path.so"
+        }
+    }
 }
 
 dependencies {
@@ -84,6 +89,7 @@ dependencies {
     implementation(libs.androidx.fragment)
     implementation(libs.androidx.appcompat)
     implementation(libs.dadb)
+    implementation(libs.jsch)
     testImplementation(libs.junit)
     androidTestImplementation(platform(libs.androidx.compose.bom))
     androidTestImplementation(libs.androidx.compose.ui.test.junit4)

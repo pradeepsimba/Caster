@@ -16,9 +16,13 @@ class CastOptionsProvider : OptionsProvider {
     override fun getCastOptions(context: Context): CastOptions {
         val own = context.getString(R.string.cast_receiver_app_id).trim()
         // An ID that isn't well formed would leave casting with nothing to start, so only a plausible one is used.
-        val id = if (Regex("[A-Za-z0-9]{8}").matches(own)) own else CastMediaControlIntent.DEFAULT_MEDIA_RECEIVER_APPLICATION_ID
+        val id = if (APP_ID_REGEX.matches(own)) own else CastMediaControlIntent.DEFAULT_MEDIA_RECEIVER_APPLICATION_ID
         return CastOptions.Builder().setReceiverApplicationId(id).build()
     }
 
     override fun getAdditionalSessionProviders(context: Context): List<SessionProvider>? = null
+
+    private companion object {
+        val APP_ID_REGEX = Regex("[A-Za-z0-9]{8}")
+    }
 }

@@ -73,16 +73,20 @@ internal val CastIcon: ImageVector by lazy {
 @Composable
 fun CastCard(onChooseVideo: () -> Unit, modifier: Modifier = Modifier) {
     val context = LocalContext.current
-    // Before the invisible button below is created, which needs the Cast library started. remember must not return Unit.
-    remember(context) { CastController.init(context); true }
+    // Defer Cast SDK initialization until after the first frame so it does not block startup.
+    var castReady by remember { mutableStateOf(false) }
+    LaunchedEffect(context) {
+        CastController.init(context)
+        castReady = true
+    }
     val cast by CastController.state.collectAsStateWithLifecycle()
     val recent by CastController.recent.collectAsStateWithLifecycle()
     val nearby by CastController.nearby.collectAsStateWithLifecycle()
     val directDevices by CastController.directDevices.collectAsStateWithLifecycle()
     val scanningDirect by CastController.scanningDirect.collectAsStateWithLifecycle()
     // Looking for Chromecasts only costs battery while this card is on screen.
-    DisposableEffect(cast.available) {
-        if (cast.available) CastController.startDiscovery(context)
+    DisposableEffect(castReady, cast.available) {
+        if (castReady && cast.available) CastController.startDiscovery(context)
         onDispose { CastController.stopDiscovery() }
     }
 
@@ -107,7 +111,7 @@ fun CastCard(onChooseVideo: () -> Unit, modifier: Modifier = Modifier) {
     // A Box, so the invisible button adds no spacing to the Home column.
     Box(modifier = modifier.fillMaxWidth()) {
         // Only when the Cast library started: without Google Play services, setting the button up throws.
-        if (cast.available) {
+        if (castReady && cast.available) {
             AndroidView(
                 factory = { ctx ->
                     MediaRouteButton(ctx).also {

@@ -98,6 +98,7 @@ object TvRemote {
     private const val KEY_SAMSUNG_PIN = "samsung_pin_" // the fingerprint of a Samsung TV's certificate
     private const val KEY_LG_KEY = "lg_key_"
     private const val KEY_LG_PIN = "lg_pin_"
+    private const val KEY_LG_SIGNED = "lg_signed_"
     private const val KEY_KIND_PREFIX = "kind_" // which kind of TV answered at an address last time
     private const val KEY_RECENT = "recent_tvs" // the addresses used before, the newest first
     private const val KEY_MAC_PREFIX = "mac_" // the MAC address of a TV, for switching it on
@@ -577,7 +578,7 @@ object TvRemote {
             val current = ifCurrent(mine) {
                 atv = link
                 rememberKind(host, Kind.AndroidTv)
-                _inputs.value = defaultTvInputs()
+                _inputs.value = emptyList()
                 publishApps(defaultInstalledApps())
                 _state.value = State.Connected(host, Link.AndroidTv)
                 startSender(mine)
@@ -606,7 +607,12 @@ object TvRemote {
             socketRemote = link
             rememberKind(host, if (kind == Link.Samsung) Kind.Samsung else Kind.Lg)
             if (link is LgTvLink) {
-                link.onInputsLoaded = { list -> if (mine == generation) _inputs.value = list }
+                link.onInputsLoaded = { list ->
+                    if (mine == generation) {
+                        _inputs.value = list
+                        _foregroundAppId.value?.let(::updateActiveInputForApp)
+                    }
+                }
                 link.onAppsLoaded = { list -> if (mine == generation) publishApps(list) }
                 link.onForegroundApp = { appId ->
                     if (mine == generation) updateActiveInputForApp(appId)
@@ -704,14 +710,16 @@ object TvRemote {
         for (attempt in 0..1) {
             val key = store.getString(KEY_LG_KEY + host, null)
             val pinned = store.getString(KEY_LG_PIN + host, null)
+            val preferSigned = store.getBoolean(KEY_LG_SIGNED + host, true)
             if (key == null) _state.value = State.Connecting(host, needsAllow = true)
             val hint = if (key != null) hintAllowSoon(host, mine) else null
             try {
                 note("LG: connecting to the TV")
-                val opened = LgTvLink.open(host, key, pinned, LgTvLink.ENDPOINTS, track(mine)) { e -> linkClosed(mine, e) }
+                val opened = LgTvLink.open(host, key, pinned, LgTvLink.ENDPOINTS, track(mine), { e -> linkClosed(mine, e) }, preferSigned)
                 note("LG: connected and registered")
                 store.edit().apply {
                     putString(KEY_LG_KEY + host, opened.clientKey)
+                    putBoolean(KEY_LG_SIGNED + host, opened.usedSigned)
                     opened.fingerprint?.let { putString(KEY_LG_PIN + host, it) }
                 }.apply()
                 becomeConnected(opened.link, host, Link.Lg, mine)
@@ -720,7 +728,7 @@ object TvRemote {
                 if (mine != generation) return
                 openingSocket = null
                 if (key != null && attempt == 0) { // the TV no longer knows this key: ask again
-                    store.edit().remove(KEY_LG_KEY + host).apply()
+                    store.edit().remove(KEY_LG_KEY + host).remove(KEY_LG_SIGNED + host).apply()
                     continue
                 }
                 note("LG: the TV did not accept this phone (${e.message ?: ""})")
@@ -730,7 +738,8 @@ object TvRemote {
                 if (mine != generation) return
                 openingSocket = null
                 if (isPinMismatch(e) && attempt == 0) {
-                    store.edit().remove(KEY_LG_KEY + host).remove(KEY_LG_PIN + host).apply()
+                    // Only the TLS cert pin changed (e.g. TV rebooted); keep the saved client-key so it doesn't re-prompt.
+                    store.edit().remove(KEY_LG_PIN + host).apply()
                     continue
                 }
                 note("LG: failed - ${e.message ?: e.javaClass.simpleName}")
@@ -785,7 +794,7 @@ object TvRemote {
                 val current = isActive && !gaveUp.get() && ifCurrent(mine) {
                     opening = null
                     connection = opened
-                    _inputs.value = defaultTvInputs()
+                    _inputs.value = emptyList()
                     publishApps(defaultInstalledApps())
                     _state.value = State.Connected(host, Link.Adb)
                     startSender(mine)
@@ -1051,7 +1060,8 @@ object TvRemote {
                 Link.Lg -> {
                     val key = store.getString(KEY_LG_KEY + host, null) ?: return false
                     val pinned = store.getString(KEY_LG_PIN + host, null)
-                    val opened = LgTvLink.open(host, key, pinned, LgTvLink.ENDPOINTS, track(mine)) { e -> linkClosed(mine, e) }
+                    val preferSigned = store.getBoolean(KEY_LG_SIGNED + host, true)
+                    val opened = LgTvLink.open(host, key, pinned, LgTvLink.ENDPOINTS, track(mine), { e -> linkClosed(mine, e) }, preferSigned)
                     val newLink = opened.link
                     synchronized(transition) {
                         if (mine != generation) {
@@ -1060,7 +1070,12 @@ object TvRemote {
                         }
                         openingSocket = null
                         runCatching { socketRemote?.close() }
-                        newLink.onInputsLoaded = { list -> if (mine == generation) _inputs.value = list }
+                        newLink.onInputsLoaded = { list ->
+                            if (mine == generation) {
+                                _inputs.value = list
+                                _foregroundAppId.value?.let(::updateActiveInputForApp)
+                            }
+                        }
                         newLink.onAppsLoaded = { list -> if (mine == generation) publishApps(list) }
                         newLink.onForegroundApp = { appId ->
                             if (mine == generation) updateActiveInputForApp(appId)
@@ -1070,6 +1085,7 @@ object TvRemote {
                         }
                         socketRemote = newLink
                     }
+                    enqueue { newLink.refreshMetadata() }
                     true
                 }
                 Link.AndroidTv -> {

@@ -253,7 +253,8 @@ class MediaServerService : Service() {
     private suspend fun reconcileOnce() = withContext(Dispatchers.IO) {
         serverLock.withLock {
             if (destroyed) return@withLock
-            val ip = NetworkUtils.resolveLocalIpv4(this@MediaServerService)
+            val lan = NetworkUtils.resolveLanInfo(this@MediaServerService)
+            val ip = lan?.address
             val host = ip?.hostAddress
 
             if (host == null) {
@@ -311,7 +312,7 @@ class MediaServerService : Service() {
                 publish(
                     ServerState.Running(
                         host, port, name, requestedPort = wanted, requestedName = wantedName,
-                        hotspot = NetworkUtils.isHotspot(this@MediaServerService),
+                        hotspot = lan.isHotspot,
                     ),
                     "Sharing your videos",
                 )

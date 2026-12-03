@@ -96,11 +96,14 @@ object FireTvCommands {
     /** Sends the code the TV shows. The answer carries the token. */
     fun verifyPin(pin: String) = Request("/v1/FireTV/pin/verify", """{"pin":${jsonString(pin)}}""")
 
-    fun isPin(input: String) = Regex("""\d{4}""").matches(input)
+    private val PIN_REGEX = Regex("""\d{4}""")
+    private val TOKEN_REGEX = Regex(""""description"\s*:\s*"([A-Za-z0-9._~+/=-]{1,200})"""")
+
+    fun isPin(input: String) = PIN_REGEX.matches(input)
 
     /** The token in the answer to [verifyPin] (`{"description":"..."}`), only if it is made of safe header characters. */
     fun tokenFrom(response: String): String? =
-        Regex(""""description"\s*:\s*"([A-Za-z0-9._~+/=-]{1,200})"""").find(response)?.groupValues?.get(1)
+        TOKEN_REGEX.find(response)?.groupValues?.get(1)
 
     /** [value] as a JSON string, escaped so it can't break out of the document. */
     fun jsonString(value: String): String = buildString {

@@ -4,9 +4,10 @@
 # For more details, see
 #   https://d.android.com/r/tools/r8/keep-rules
 
-# If your project uses WebView with JS, uncomment the following
-# and specify the fully qualified class name to the JavaScript interface
-# class:
-#-keepclassmembers class fqcn.of.javascript.interface.for.webview {
-#   public *;
-#}
+# JSch loads ciphers, MACs, key exchange, signatures, Random, and UserAuth classes via Class.forName().
+-keep class com.jcraft.jsch.jce.** { *; }
+-keep class com.jcraft.jsch.jcraft.** { *; }
+-keep class com.jcraft.jsch.* { *; }
+-dontwarn com.jcraft.jsch.**
+-dontwarn org.ietf.jgss.**
+-dontwarn org.bouncycastle.**

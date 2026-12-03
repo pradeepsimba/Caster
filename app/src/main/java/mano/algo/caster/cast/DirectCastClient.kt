@@ -226,8 +226,8 @@ internal object DirectCastDiscovery {
             connectTimeout = 1_500
             readTimeout = 1_500
             if (https && this is HttpsURLConnection) {
-                sslSocketFactory = trustAllSslContext().socketFactory
-                setHostnameVerifier { _, _ -> true }
+                sslSocketFactory = TRUST_ALL_SSL_CONTEXT.socketFactory
+                hostnameVerifier = TRUST_ALL_HOSTNAME_VERIFIER
             }
         }
         try {
@@ -238,7 +238,9 @@ internal object DirectCastDiscovery {
     }.getOrNull()
 }
 
-private fun trustAllSslContext(): SSLContext {
+private val TRUST_ALL_HOSTNAME_VERIFIER = javax.net.ssl.HostnameVerifier { _, _ -> true }
+
+private val TRUST_ALL_SSL_CONTEXT: SSLContext by lazy {
     val trustAll = arrayOf<TrustManager>(
         object : X509TrustManager {
             override fun checkClientTrusted(chain: Array<X509Certificate>, authType: String) {}
@@ -246,7 +248,7 @@ private fun trustAllSslContext(): SSLContext {
             override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
         },
     )
-    return SSLContext.getInstance("TLS").apply { init(null, trustAll, SecureRandom()) }
+    SSLContext.getInstance("TLS").apply { init(null, trustAll, SecureRandom()) }
 }
 
 /**
@@ -266,10 +268,11 @@ internal class DirectCastSession(
         private const val NS_RECEIVER = "urn:x-cast:com.google.cast.receiver"
         private const val NS_MEDIA = "urn:x-cast:com.google.cast.media"
         private const val CAST_PORT = 8009
+        private val APP_ID_REGEX = Regex("[A-Za-z0-9]{8}")
 
         fun receiverAppId(context: Context): String {
             val own = context.getString(R.string.cast_receiver_app_id).trim()
-            return if (Regex("[A-Za-z0-9]{8}").matches(own)) own else CastMediaControlIntent.DEFAULT_MEDIA_RECEIVER_APPLICATION_ID
+            return if (APP_ID_REGEX.matches(own)) own else CastMediaControlIntent.DEFAULT_MEDIA_RECEIVER_APPLICATION_ID
         }
     }
 
@@ -297,7 +300,7 @@ internal class DirectCastSession(
             val plain = Socket()
             LanNetwork.bind(plain)
             plain.connect(InetSocketAddress(device.host, CAST_PORT), 4_000)
-            val ssl = trustAllSslContext().socketFactory.createSocket(plain, device.host, CAST_PORT, true) as SSLSocket
+            val ssl = TRUST_ALL_SSL_CONTEXT.socketFactory.createSocket(plain, device.host, CAST_PORT, true) as SSLSocket
             ssl.soTimeout = 0
             ssl.startHandshake()
             socket = ssl

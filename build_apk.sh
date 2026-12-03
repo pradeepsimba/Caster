@@ -14,6 +14,7 @@ for jdk in "$HOME/.gradle/jdks/"*25*; do
 done
 
 chmod +x gradlew
+./gradlew --stop
 ./gradlew :app:assembleRelease
 APK=$(ls -t app/build/outputs/apk/release/*.apk 2>/dev/null | head -n 1)
 [ -n "$APK" ] && echo "Output APK: $PWD/$APK"

@@ -17,6 +17,7 @@
         <exclude domain="sharedpref" path="caster_history.xml" />
         <exclude domain="sharedpref" path="caster_resume.xml" />
         <exclude domain="sharedpref" path="caster_wifi.xml" />
+        <exclude domain="sharedpref" path="caster_remote.xml" />
         <exclude domain="file" path="crash.log" />
         <exclude domain="file" path="activity.log" />
     </cloud-backup>
@@ -34,6 +35,7 @@
         <exclude domain="sharedpref" path="caster_history.xml" />
         <exclude domain="sharedpref" path="caster_resume.xml" />
         <exclude domain="sharedpref" path="caster_wifi.xml" />
+        <exclude domain="sharedpref" path="caster_remote.xml" />
         <exclude domain="file" path="crash.log" />
         <exclude domain="file" path="activity.log" />
     </device-transfer>

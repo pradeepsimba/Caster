@@ -82,8 +82,10 @@ object AndroidTvCommands {
         return PairingReply(status, step)
     }
 
+    private val CODE_REGEX = Regex("[0-9A-Fa-f]{6}")
+
     /** The code the TV shows: 6 hexadecimal characters. */
-    fun isCode(code: String) = Regex("[0-9A-Fa-f]{6}").matches(code)
+    fun isCode(code: String) = CODE_REGEX.matches(code)
 
     /**
      * The proof that this phone saw the TV's code: a SHA-256 over both public keys and the last 4 characters of the code.

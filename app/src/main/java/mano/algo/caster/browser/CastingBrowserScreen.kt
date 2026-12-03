@@ -36,6 +36,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -73,11 +75,20 @@ fun CastingBrowserScreen(
 ) {
     val currentOnDetected by rememberUpdatedState(onMediaDetected)
     val detected = remember { mutableStateListOf<DetectedMedia>() }
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
     var addressText by rememberSaveable { mutableStateOf(initialUrl) }
     var progress by remember { mutableIntStateOf(100) }
     var canGoBack by remember { mutableStateOf(false) }
     var menuOpen by remember { mutableStateOf(false) }
     var webView by remember { mutableStateOf<WebView?>(null) }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            focusManager.clearFocus(force = true)
+            keyboardController?.hide()
+        }
+    }
 
     // The listener is delivered on the main thread (see the client), so mutating Compose state here is safe.
     val client = remember {
@@ -116,7 +127,11 @@ fun CastingBrowserScreen(
                 modifier = Modifier.weight(1f),
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go),
-                keyboardActions = KeyboardActions(onGo = { webView?.loadUrl(normalizeInput(addressText)) }),
+                keyboardActions = KeyboardActions(onGo = {
+                    focusManager.clearFocus()
+                    keyboardController?.hide()
+                    webView?.loadUrl(normalizeInput(addressText))
+                }),
             )
             Button(
                 onClick = { menuOpen = true },
@@ -145,6 +160,8 @@ fun CastingBrowserScreen(
             DEFAULT_BOOKMARKS.forEach { (title, url) ->
                 AssistChip(
                     onClick = {
+                        focusManager.clearFocus()
+                        keyboardController?.hide()
                         addressText = url
                         webView?.loadUrl(url)
                     },

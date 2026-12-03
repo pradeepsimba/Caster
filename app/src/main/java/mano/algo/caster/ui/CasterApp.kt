@@ -94,6 +94,12 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.TextButton
 import mano.algo.caster.cast.ShareIntake
 import mano.algo.caster.quick.QuickActionActivity
+import mano.algo.caster.remote.ConnectionStore
+import mano.algo.caster.remote.RdpSession
+import mano.algo.caster.remote.SshSession
+import androidx.compose.material3.FilledTonalButton
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 private const val LOCAL_NETWORK_PERMISSION = "android.permission.ACCESS_LOCAL_NETWORK"
 private const val LOCAL_NETWORK_SDK = 37 // Android 17
@@ -236,11 +242,17 @@ fun CasterApp() {
         }
         PinLock.leftAt = 0L
     }
-    // The Wi-Fi offer is a system callback; this keeps it in step with the settings whenever the app is opened.
-    remember(context) { WifiWatcher.refresh(context); true }
+    // Load encrypted remote profiles and sync the system Wi-Fi callback off the main thread.
+    LaunchedEffect(context) {
+        withContext(Dispatchers.IO) {
+            ConnectionStore.init(context)
+            WifiWatcher.refresh(context)
+        }
+    }
 
     var showRemote by rememberSaveable { mutableStateOf(false) } // the TV remote, as a page that floats over Home
     var showSettings by rememberSaveable { mutableStateOf(false) }
+    var showConnections by rememberSaveable { mutableStateOf(false) }
     var picking by rememberSaveable { mutableStateOf(false) }
     var photoPicking by rememberSaveable { mutableStateOf(false) }
     var musicPicking by rememberSaveable { mutableStateOf(false) }
@@ -383,7 +395,7 @@ fun CasterApp() {
         val id = request?.id
         if (id != null && id != seenRequest) {
             seenRequest = id
-            showSettings = false; showRemote = false; showHistory = false
+            showSettings = false; showRemote = false; showHistory = false; showConnections = false
             picking = false; castPicking = false; limitPickingKind = null; limitFor = null
         }
     }
@@ -675,6 +687,14 @@ fun CasterApp() {
         return
     }
 
+    if (showConnections) {
+        BackHandler { showConnections = false }
+        FullScreenPage {
+            ConnectionsScreen(onBack = { showConnections = false })
+        }
+        return
+    }
+
     if (showHistory) {
         BackHandler { showHistory = false }
         FullScreenPage {
@@ -758,27 +778,46 @@ fun CasterApp() {
             // the system navigation bar itself.)
             val haptic = LocalHapticFeedback.current
             val connected = tvState is TvRemote.State.Connected
-            Box(
+            val sshState by SshSession.state.collectAsStateWithLifecycle()
+            val rdpState by RdpSession.state.collectAsStateWithLifecycle()
+            val serverConnected = sshState is SshSession.State.Connected || rdpState is RdpSession.State.Connected
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(MaterialTheme.colorScheme.background)
                     .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)))
                     .padding(horizontal = 20.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Button(
                     onClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         showRemote = true
                     },
-                    modifier = Modifier.fillMaxWidth().height(42.dp),
+                    modifier = Modifier.weight(1f).height(42.dp),
                     shape = RoundedCornerShape(14.dp),
-                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp, vertical = 0.dp),
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 0.dp),
                 ) {
                     BadgedBox(badge = { if (connected) Badge(containerColor = LiveGreen) }) {
                         Icon(RemoteIcon, contentDescription = null, modifier = Modifier.size(20.dp))
                     }
-                    Spacer(Modifier.width(10.dp))
-                    Text(if (connected) "TV remote · connected" else "TV remote", style = MaterialTheme.typography.labelLarge)
+                    Spacer(Modifier.width(8.dp))
+                    Text(if (connected) "TV · live" else "TV remote", style = MaterialTheme.typography.labelLarge)
+                }
+                FilledTonalButton(
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        showConnections = true
+                    },
+                    modifier = Modifier.weight(1f).height(42.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                ) {
+                    BadgedBox(badge = { if (serverConnected) Badge(containerColor = LiveGreen) }) {
+                        Icon(Icons.AutoMirrored.Filled.List, contentDescription = null, modifier = Modifier.size(20.dp))
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Text(if (serverConnected) "Servers · live" else "Servers / PC", style = MaterialTheme.typography.labelLarge)
                 }
             }
         },

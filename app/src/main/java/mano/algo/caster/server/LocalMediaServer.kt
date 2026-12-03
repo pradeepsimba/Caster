@@ -20,7 +20,7 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
-import java.util.Collections
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 
 /**
@@ -210,7 +210,7 @@ class LocalMediaServer(
             return error(Response.Status.UNAUTHORIZED, "wrong_password")
         }
         // The page sends the random id it keeps for itself (letters and digits only), so screens with the same name stay apart.
-        val clientId = session.parameters["cid"]?.firstOrNull()?.takeIf { Regex("[A-Za-z0-9]{8,40}").matches(it) }.orEmpty()
+        val clientId = session.parameters["cid"]?.firstOrNull()?.takeIf { CLIENT_ID_REGEX.matches(it) }.orEmpty()
         return when (val result = PairingManager.request(describeClient(session.headers["user-agent"]), session.remoteIpAddress.orEmpty(), clientId)) {
             is RequestResult.Created -> json(
                 JSONObject()
@@ -269,11 +269,27 @@ class LocalMediaServer(
 
     // ---- speed test ----------------------------------------------------------------------------------
 
-    /** Serves 4 MB of zero bytes so the caller can measure the LAN throughput to this phone. */
-    private fun speedChunk(): Response {
-        val bytes = SPEED_BYTES
-        return newFixedLengthResponse(Response.Status.OK, "application/octet-stream", ByteArrayInputStream(bytes), bytes.size.toLong())
+    /** Serves 4 MB of zero bytes so the caller can measure the LAN throughput to this phone without holding a 4 MB buffer in RAM. */
+    private fun speedChunk(): Response =
+        newFixedLengthResponse(Response.Status.OK, "application/octet-stream", ZeroInputStream(SPEED_TEST_BYTES), SPEED_TEST_BYTES)
             .apply { addHeader("Cache-Control", "no-store") }
+
+    private class ZeroInputStream(private var remaining: Long) : InputStream() {
+        override fun read(): Int {
+            if (remaining <= 0L) return -1
+            remaining--
+            return 0
+        }
+
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            if (remaining <= 0L) return -1
+            val count = minOf(len.toLong(), remaining).toInt()
+            b.fill(0, off, off + count)
+            remaining -= count
+            return count
+        }
+
+        override fun available(): Int = remaining.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
     }
 
     // ---- gallery -------------------------------------------------------------------------------------
@@ -530,37 +546,36 @@ class LocalMediaServer(
     /** The page reports what it is playing; the reply carries whatever the phone owner pressed since the last report. */
     private fun remote(session: IHTTPSession): Response {
         val p = session.parameters
-        val (deviceId, label) = PairingManager.clientOf(p["t"]?.firstOrNull()) ?: return error(Response.Status.UNAUTHORIZED, "unauthorized")
-        if (p["s"]?.firstOrNull() == "idle") {
+        val token = p["t"]?.firstOrNull()
+        val (deviceId, label) = PairingManager.clientOf(token) ?: return error(Response.Status.UNAUTHORIZED, "unauthorized")
+        val stateParam = p["s"]?.firstOrNull()
+        val kindParam = p["k"]?.firstOrNull() ?: "v"
+        val posSec = p["p"]?.firstOrNull()?.toDoubleOrNull()?.toInt() ?: 0
+        val durSec = p["d"]?.firstOrNull()?.toDoubleOrNull()?.toInt() ?: 0
+        if (stateParam == "idle") {
             RemoteControl.idle(deviceId)
         } else {
             RemoteControl.report(
                 RemoteState(
                     deviceId, label,
                     title = (p["n"]?.firstOrNull() ?: "").take(120),
-                    playing = p["s"]?.firstOrNull() == "playing",
-                    positionSec = p["p"]?.firstOrNull()?.toDoubleOrNull()?.toInt() ?: 0,
-                    durationSec = p["d"]?.firstOrNull()?.toDoubleOrNull()?.toInt() ?: 0,
+                    playing = stateParam == "playing",
+                    positionSec = posSec,
+                    durationSec = durSec,
                     reportedAt = System.currentTimeMillis(),
                     volume = (p["vol"]?.firstOrNull()?.toIntOrNull() ?: -1).coerceIn(-1, 100),
-                    kind = p["k"]?.firstOrNull() ?: "v",
+                    kind = kindParam,
                 ),
             )
         }
         val videoId = p["v"]?.firstOrNull()?.toLongOrNull()
-        val token = p["t"]?.firstOrNull()
-        val reportedDuration = p["d"]?.firstOrNull()?.toDoubleOrNull()?.toInt() ?: 0
-        if (videoId != null && reportedDuration > 0 && (p["k"]?.firstOrNull() ?: "v") == "v" && p["s"]?.firstOrNull() != "idle" &&
+        if (videoId != null && durSec > 0 && kindParam == "v" && stateParam != "idle" &&
             isWebVideoAllowed(token, videoId)
         ) {
-            ResumeStore.record(
-                videoId,
-                p["p"]?.firstOrNull()?.toDoubleOrNull()?.toInt() ?: 0,
-                p["d"]?.firstOrNull()?.toDoubleOrNull()?.toInt() ?: 0,
-            )
+            ResumeStore.record(videoId, posSec, durSec)
         }
         val cmds = JSONArray()
-        val wait = p["wait"]?.firstOrNull() == "1" && p["s"]?.firstOrNull() != "idle"
+        val wait = p["wait"]?.firstOrNull() == "1" && stateParam != "idle"
         val list = if (wait) RemoteControl.drainOrWait(deviceId, 1_200L) else RemoteControl.drain(deviceId)
         list.forEach { cmds.put(it) }
         return json(JSONObject().put("cmds", cmds))
@@ -835,10 +850,10 @@ class LocalMediaServer(
     /** Hands each connection to a cached thread pool and remembers them so [closeAll] can stop everything. */
     private class PoolRunner : NanoHTTPD.AsyncRunner {
         private val pool = Executors.newCachedThreadPool { task -> Thread(task, "caster-http").apply { isDaemon = true } }
-        private val running = Collections.synchronizedSet(HashSet<NanoHTTPD.ClientHandler>())
+        private val running = ConcurrentHashMap.newKeySet<NanoHTTPD.ClientHandler>()
 
         override fun closeAll() {
-            synchronized(running) { running.toList() }.forEach { it.close() }
+            running.toList().forEach { it.close() }
             pool.shutdownNow()
         }
 
@@ -869,8 +884,8 @@ class LocalMediaServer(
         const val MAX_PAIR_BODY = 1024L
         /** UPnP control requests are small SOAP envelopes. */
         const val MAX_UNAUTH_BODY = 16 * 1024L
-        /** One zero-filled buffer shared by every speed-test request (it is only ever read). */
-        val SPEED_BYTES = ByteArray(4 * 1024 * 1024)
+        const val SPEED_TEST_BYTES = 4L * 1024 * 1024
+        val CLIENT_ID_REGEX = Regex("[A-Za-z0-9]{8,40}")
         const val MAX_CONNECTIONS = 128
         const val CHECK_EVERY_BYTES = 512L * 1024
         const val READ_AHEAD_BYTES = 256L * 1024
@@ -879,9 +894,6 @@ class LocalMediaServer(
             override fun getRequestStatus() = 413
             override fun getDescription() = "413 Payload Too Large"
         }
-        val SUBTITLE_EXTENSIONS = setOf("srt", "vtt")
-        const val MAX_SUBTITLE_BYTES = 2L * 1024 * 1024
-        val SRT_TIMESTAMP = Regex("""(\d{2}:\d{2}:\d{2}),(\d{3})""")
 
         /** Encoded JPEG thumbnails, capped by bytes (about 6 MB, a few hundred videos' worth). */
         val thumbCache = object : LruCache<Long, ByteArray>(6 * 1024 * 1024) {
@@ -1036,19 +1048,20 @@ class LocalMediaServer(
                     val id = c.getLong(0)
                     val bucket = if (bucketCol >= 0) c.getLong(bucketCol) else null
                     if (!ShareSettings.isAllowed(id, bucket)) continue
-                    val name = (c.getString(1) ?: "video_$id").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
+                    val name = escapeXml(c.getString(1) ?: "video_$id")
                     val size = c.getLong(2)
                     didlItems.append(
-                        """<item id="$id" parentID="0" restricted="1"><dc:title>$name</dc:title><upnp:class>object.item.videoItem</upnp:class><res protocolInfo="http-get:*:video/mp4:*" size="$size">http://$host/video/$id?upnp=1</res></item>""",
+                        """<item id="$id" parentID="0" restricted="1"><dc:title>$name</dc:title><upnp:class>object.item.videoItem</upnp:class><res protocolInfo="http-get:*:video/mp4:*" size="$size">http://${escapeXml(host)}/video/$id?upnp=1</res></item>""",
                     )
                     count++
                 }
             }
         } catch (_: Exception) {}
 
-        val didlEscaped = ("<DIDL-Lite xmlns=\"urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\" xmlns:upnp=\"urn:schemas-upnp-org:metadata-1-0/upnp/\">" +
-            didlItems.toString() + "</DIDL-Lite>")
-            .replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
+        val didlEscaped = escapeXml(
+            "<DIDL-Lite xmlns=\"urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\" xmlns:upnp=\"urn:schemas-upnp-org:metadata-1-0/upnp/\">" +
+                didlItems.toString() + "</DIDL-Lite>",
+        )
 
         val soap = """<?xml version="1.0" encoding="utf-8"?>
 <s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/">
@@ -1063,4 +1076,7 @@ class LocalMediaServer(
 </s:Envelope>"""
         return newFixedLengthResponse(Response.Status.OK, "text/xml; charset=utf-8", soap)
     }
+
+    private fun escapeXml(text: String): String =
+        text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
 }

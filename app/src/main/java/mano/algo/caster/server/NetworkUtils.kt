@@ -10,8 +10,28 @@ import java.net.NetworkInterface
 
 object NetworkUtils {
 
+    /** Resolved local IPv4 address, whether it sits on a phone hotspot, and the underlying [Network] if known. */
+    data class LanInfo(
+        val address: Inet4Address,
+        val isHotspot: Boolean,
+        val network: Network?,
+    )
+
     // (Not "p2p": a Wi-Fi Direct group of Smart View or Quick Share would be taken for the home network.)
     private val LAN_INTERFACE_PREFIXES = listOf("wlan", "swlan", "ap", "eth")
+
+    /**
+     * Resolves the phone's IPv4 address, hotspot status, and [Network] in a single pass.
+     * Cellular addresses are deliberately ignored: a TV on the home network can never reach them.
+     *
+     * Blocking but fast (no network I/O); call from a background dispatcher anyway.
+     */
+    fun resolveLanInfo(context: Context): LanInfo? {
+        lanNetworkAddress(context)?.let { (address, local, network) ->
+            return LanInfo(address, local, network)
+        }
+        return fromNetworkInterfaces()?.let { LanInfo(it, isHotspot = true, network = null) }
+    }
 
     /**
      * Resolves the phone's IPv4 address on the local network (Wi-Fi, Ethernet, or its own hotspot).

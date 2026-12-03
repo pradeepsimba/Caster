@@ -542,6 +542,29 @@ class WebSocketTvsTest {
     }
 
     @Test
+    fun lgReusesUnsignedManifestPreferenceOnReconnect() {
+        val input = FakeTv { peer -> peer.read() }
+        val main = FakeTv { peer ->
+            peer.read(); peer.send("""{"type":"hello","payload":{}}""")
+            peer.read(); peer.send("""{"type":"response","payload":{}}""")
+            assertEquals(LgTvCommands.register("saved", signed = false), peer.read())
+            peer.send("""{"type":"registered","id":"register_0","payload":{}}""")
+            peer.read()
+            peer.send("""{"type":"response","id":0,"payload":{"socketPath":"ws://192.168.0.9:${input.port}/p"}}""")
+        }
+        val opened = LgTvLink.open("127.0.0.1", "saved", null, plain(main.port), {}, {}, preferSigned = false)
+        try {
+            assertEquals("saved", opened.clientKey)
+            assertFalse(opened.usedSigned)
+            main.finish()
+        } finally {
+            opened.link.close()
+            main.close()
+            input.close()
+        }
+    }
+
+    @Test
     fun tvChannelGuideNumpadAndColorKeysMapCorrectly() {
         assertEquals("KEY_CHUP", SamsungTvCommands.keyName(TvKey.CHANNEL_UP))
         assertEquals("KEY_CHDOWN", SamsungTvCommands.keyName(TvKey.CHANNEL_DOWN))

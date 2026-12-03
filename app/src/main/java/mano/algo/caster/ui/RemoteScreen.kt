@@ -49,6 +49,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
@@ -389,7 +390,7 @@ private enum class LowerMode { DPAD, TOUCHPAD, NUMPAD }
 
 private enum class UpperPage { TV, MEDIA, APPS, EXTRA }
 
-private sealed interface RemoteTarget {
+internal sealed interface RemoteTarget {
     val id: String
     val label: String
     val subtitle: String
@@ -431,7 +432,7 @@ private sealed interface RemoteTarget {
     }
 }
 
-private data class RemoteCapabilities(
+internal data class RemoteCapabilities(
     val power: Boolean = false,
     val dpad: Boolean = false,
     val back: Boolean = false,
@@ -450,6 +451,7 @@ private data class RemoteCapabilities(
     val guide: Boolean = false,
     val numpad: Boolean = false,
     val inputs: Boolean = false,
+    val inputKey: Boolean = false,
     val trackpad: Boolean = false,
     val voice: Boolean = false,
     val keyboard: Boolean = false,
@@ -459,7 +461,12 @@ private data class RemoteCapabilities(
 private fun isNonMediaAppId(appId: String?): Boolean {
     val id = appId?.lowercase() ?: return false
     if (id in NON_MEDIA_APP_IDS) return true
-    return "appstore" in id || ("store" in id && "media" !in id) || "settings" in id
+    return "appstore" in id ||
+        ("store" in id && "media" !in id) ||
+        "settings" in id ||
+        id.startsWith("com.webos.app.hdmi") ||
+        id.startsWith("com.webos.app.av") ||
+        id.startsWith("com.webos.app.external")
 }
 
 private val NON_MEDIA_APP_IDS = setOf(
@@ -483,20 +490,25 @@ private val NON_MEDIA_APP_IDS = setOf(
     "com.webos.app.inputcommon",
 )
 
-private fun capabilitiesFor(
+internal fun capabilitiesFor(
     target: RemoteTarget?,
     volume: TvRemote.VolumeState,
     activeTvInput: TvInput? = null,
     isNonMediaApp: Boolean = false,
+    hasKnownForegroundApp: Boolean = true,
 ): RemoteCapabilities = when (target) {
     is RemoteTarget.Tv -> {
-        val full = target.link != TvRemote.Link.FireTv
-        val volReady = full || volume is TvRemote.VolumeState.Ready
+        val isFireTv = target.link == TvRemote.Link.FireTv
+        val isLg = target.link == TvRemote.Link.Lg
+        val hasTvInputs = isLg || target.link == TvRemote.Link.Samsung
+        val volReady = !isFireTv || volume is TvRemote.VolumeState.Ready
         // When the TV is on a Set-top Box (DTH), Cable TV, or Live TV input, hide D-pad, touchpad,
         // and the Media tab (pause/seek) and focus on channel + numpad + guide controls.
-        val isBroadcast = full && (activeTvInput?.kind == TvInput.InputKind.STB || activeTvInput?.kind == TvInput.InputKind.LIVE_TV)
-        // When on the TV's Home/Launcher, Apps Store, or Settings, hide media playback buttons (Play/Pause, Rewind/Fast-Forward).
-        val hideMediaControls = full && !isBroadcast && isNonMediaApp
+        val isBroadcast = hasTvInputs && (activeTvInput?.kind == TvInput.InputKind.STB || activeTvInput?.kind == TvInput.InputKind.LIVE_TV)
+        val isExternalInput = isLg && activeTvInput != null && !isBroadcast
+        // On LG, hide media playback buttons while on Home/Launcher/Settings/HDMI or before the initial foreground app is reported.
+        val hideMediaControls = isLg && !isBroadcast && (isNonMediaApp || isExternalInput || !hasKnownForegroundApp)
+        val showTvKeys = if (hasTvInputs) isBroadcast else !isFireTv
         RemoteCapabilities(
             power = TvRemote.supportsKey(target.link, TvKey.POWER),
             dpad = !isBroadcast,
@@ -506,14 +518,15 @@ private fun capabilitiesFor(
             seekButtons = !isBroadcast && !hideMediaControls,
             volumeButtons = volReady,
             volumeSetup = !volReady && TvRemote.adbSupported,
-            channels = isBroadcast,
-            guide = isBroadcast,
-            numpad = isBroadcast,
-            inputs = full,
+            channels = showTvKeys,
+            guide = showTvKeys,
+            numpad = showTvKeys,
+            inputs = hasTvInputs,
+            inputKey = !isFireTv,
             trackpad = !isBroadcast,
-            voice = true,
+            voice = target.link == TvRemote.Link.AndroidTv,
             keyboard = !isBroadcast,
-            apps = full,
+            apps = !isFireTv,
         )
     }
     is RemoteTarget.Web -> {
@@ -621,7 +634,13 @@ fun RemoteScreen(
     val activeTarget = targets.firstOrNull { it.id == selectedTargetId } ?: targets.lastOrNull()
     val activeTvInput = if (activeTarget is RemoteTarget.Tv) tvInputs.firstOrNull { it.id == activeTvInputId } else null
     val isNonMediaApp = activeTarget is RemoteTarget.Tv && isNonMediaAppId(foregroundAppId)
-    val caps = capabilitiesFor(activeTarget, volume, activeTvInput, isNonMediaApp)
+    val caps = capabilitiesFor(
+        target = activeTarget,
+        volume = volume,
+        activeTvInput = activeTvInput,
+        isNonMediaApp = isNonMediaApp,
+        hasKnownForegroundApp = foregroundAppId != null,
+    )
 
     var lowerMode by rememberSaveable { mutableStateOf(LowerMode.DPAD) }
     var showDevicesPanel by rememberSaveable { mutableStateOf(false) }
@@ -655,6 +674,7 @@ fun RemoteScreen(
                 active = activeTarget,
                 multiTarget = targets.size > 1,
                 hasPower = caps.power && !showingDevices,
+                hasInputs = caps.inputs,
                 onPower = { onKey(TvKey.POWER, false) },
                 onOpenInputs = { showInputsSheet = true },
                 onToggleSettings = {
@@ -795,6 +815,7 @@ private fun RemoteTopBar(
     active: RemoteTarget?,
     multiTarget: Boolean,
     hasPower: Boolean,
+    hasInputs: Boolean,
     onPower: () -> Unit,
     onOpenInputs: () -> Unit,
     onToggleSettings: () -> Unit,
@@ -837,7 +858,7 @@ private fun RemoteTopBar(
                 Text(
                     text = when {
                         active == null -> "Devices"
-                        multiTarget || active !is RemoteTarget.Tv -> active.label
+                        multiTarget || active !is RemoteTarget.Tv || !hasInputs -> active.label
                         else -> "Inputs"
                     },
                     style = MaterialTheme.typography.titleSmall,
@@ -917,8 +938,8 @@ private fun UnifiedRemoteBody(
 
     val pages = remember(caps) {
         buildList {
-            if (caps.channels || caps.guide || caps.numpad) add(UpperPage.TV)
             if (caps.playPause || caps.seekButtons) add(UpperPage.MEDIA)
+            if (caps.channels || caps.guide || caps.numpad) add(UpperPage.TV)
             if (caps.apps) add(UpperPage.APPS)
             if (caps.keyboard) add(UpperPage.EXTRA)
         }
@@ -1065,6 +1086,9 @@ private fun UnifiedRemoteBody(
                     DpadLowerArea(
                         hasMute = caps.volumeButtons,
                         hasTouchpad = caps.trackpad,
+                        hasMenu = caps.voice,
+                        hasInfo = !caps.voice && target.link != TvRemote.Link.FireTv,
+                        hasInputKey = caps.inputKey,
                         onKey = onKey,
                         onEnableTouchpad = { onChangeLowerMode(LowerMode.TOUCHPAD) },
                     )
@@ -1654,6 +1678,9 @@ private fun ExtraUpperPage(
                     }
                 }
 
+                val isPasswordField = tvKeyboard.focused && tvKeyboard.isPassword
+                var passwordVisible by remember(tvKeyboard.seq, isPasswordField) { mutableStateOf(false) }
+
                 Column(
                     modifier = Modifier.fillMaxSize().padding(12.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterVertically),
@@ -1667,15 +1694,20 @@ private fun ExtraUpperPage(
                         },
                         placeholder = { Text("Type text for TV…") },
                         singleLine = true,
-                        visualTransformation = if (tvKeyboard.focused && tvKeyboard.isPassword) {
+                        visualTransformation = if (isPasswordField && !passwordVisible) {
                             PasswordVisualTransformation()
                         } else {
                             VisualTransformation.None
                         },
+                        trailingIcon = if (isPasswordField) {
+                            { PasswordVisibilityToggle(passwordVisible) { passwordVisible = !passwordVisible } }
+                        } else {
+                            null
+                        },
                         keyboardOptions = KeyboardOptions(
                             capitalization = KeyboardCapitalization.None,
                             autoCorrectEnabled = false,
-                            keyboardType = if (tvKeyboard.focused && tvKeyboard.isPassword) KeyboardType.Password else KeyboardType.Text,
+                            keyboardType = if (isPasswordField) KeyboardType.Password else KeyboardType.Text,
                             imeAction = ImeAction.Send,
                         ),
                         keyboardActions = KeyboardActions(
@@ -1732,6 +1764,9 @@ private fun ExtraUpperPage(
 private fun DpadLowerArea(
     hasMute: Boolean,
     hasTouchpad: Boolean,
+    hasMenu: Boolean,
+    hasInfo: Boolean,
+    hasInputKey: Boolean,
     onKey: (Int, Boolean) -> Unit,
     onEnableTouchpad: () -> Unit,
 ) {
@@ -1755,16 +1790,29 @@ private fun DpadLowerArea(
             }
         }
 
-        // Top-right: Device settings / Menu button
-        CircleRemoteButton(
-            label = "TV settings",
-            size = 42.dp,
-            containerColor = scheme.surfaceContainerHigh,
-            contentColor = scheme.onSurface,
-            onClick = { onKey(TvKey.MENU, false) },
-            modifier = Modifier.align(Alignment.TopEnd),
-        ) {
-            Icon(Icons.Filled.Settings, contentDescription = "TV settings", modifier = Modifier.size(20.dp))
+        // Top-right: Device settings / Menu (when Voice is in bottom bar) or Info (when Menu is in bottom bar)
+        if (hasMenu) {
+            CircleRemoteButton(
+                label = "TV settings",
+                size = 42.dp,
+                containerColor = scheme.surfaceContainerHigh,
+                contentColor = scheme.onSurface,
+                onClick = { onKey(TvKey.MENU, false) },
+                modifier = Modifier.align(Alignment.TopEnd),
+            ) {
+                Icon(Icons.Filled.Settings, contentDescription = "TV settings", modifier = Modifier.size(20.dp))
+            }
+        } else if (hasInfo) {
+            CircleRemoteButton(
+                label = "Info",
+                size = 42.dp,
+                containerColor = scheme.surfaceContainerHigh,
+                contentColor = scheme.onSurface,
+                onClick = { onKey(TvKey.INFO, false) },
+                modifier = Modifier.align(Alignment.TopEnd),
+            ) {
+                Text("i", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            }
         }
 
         // Circular D-pad
@@ -1836,6 +1884,20 @@ private fun DpadLowerArea(
                 modifier = Modifier.align(Alignment.BottomStart),
             ) {
                 Icon(TouchpadIcon, contentDescription = "Enable touchpad", modifier = Modifier.size(20.dp))
+            }
+        }
+
+        // Bottom-right: Input / Source button (when supported)
+        if (hasInputKey) {
+            CircleRemoteButton(
+                label = "Input source",
+                size = 42.dp,
+                containerColor = scheme.surfaceContainerHigh,
+                contentColor = scheme.onSurface,
+                onClick = { onKey(TvKey.TV_INPUT, false) },
+                modifier = Modifier.align(Alignment.BottomEnd),
+            ) {
+                Icon(InputPlugIcon, contentDescription = "Input source", modifier = Modifier.size(20.dp))
             }
         }
     }
@@ -2712,31 +2774,46 @@ private fun RemoteBottomBar(
     ) {
         when (target) {
             is RemoteTarget.Tv -> {
-                BottomPillButton(
-                    label = "Back",
-                    onClick = { onKey(TvKey.BACK, false) },
-                    onLongPress = { TvRemote.longPress(TvKey.BACK) },
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Icon(UndoBackIcon, contentDescription = "Back", modifier = Modifier.size(22.dp))
+                if (caps.back) {
+                    BottomPillButton(
+                        label = "Back",
+                        onClick = { onKey(TvKey.BACK, false) },
+                        onLongPress = { TvRemote.longPress(TvKey.BACK) },
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Icon(UndoBackIcon, contentDescription = "Back", modifier = Modifier.size(22.dp))
+                    }
                 }
 
-                BottomPillButton(
-                    label = "Home",
-                    onClick = { onKey(TvKey.HOME, false) },
-                    onLongPress = { TvRemote.longPress(TvKey.HOME) },
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Icon(HomeOutlineIcon, contentDescription = "Home", modifier = Modifier.size(24.dp))
+                if (caps.home) {
+                    BottomPillButton(
+                        label = "Home",
+                        onClick = { onKey(TvKey.HOME, false) },
+                        onLongPress = { TvRemote.longPress(TvKey.HOME) },
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Icon(HomeOutlineIcon, contentDescription = "Home", modifier = Modifier.size(24.dp))
+                    }
                 }
 
-                VoiceBottomPill(
-                    holdToTalk = holdToTalk,
-                    onHoldStart = onVoiceStart,
-                    onHoldEnd = onVoiceEnd,
-                    onDictate = onDictate,
-                    modifier = Modifier.weight(1f),
-                )
+                if (caps.voice) {
+                    VoiceBottomPill(
+                        holdToTalk = holdToTalk,
+                        onHoldStart = onVoiceStart,
+                        onHoldEnd = onVoiceEnd,
+                        onDictate = onDictate,
+                        modifier = Modifier.weight(1f),
+                    )
+                } else {
+                    BottomPillButton(
+                        label = "Menu",
+                        onClick = { onKey(TvKey.MENU, false) },
+                        onLongPress = { TvRemote.longPress(TvKey.MENU) },
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Icon(Icons.Filled.Menu, contentDescription = "Menu", modifier = Modifier.size(22.dp))
+                    }
+                }
             }
             is RemoteTarget.Cast -> {
                 val streaming = target.state.playing || target.state.title != null
@@ -2823,7 +2900,7 @@ private fun InputsSheetOverlay(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    "Inputs",
+                    if (tvInputs.isNotEmpty()) "Inputs" else "Devices",
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold,
                     color = scheme.onSurface,
@@ -3452,6 +3529,8 @@ private fun DevicesPanel(
                     }
                 }
             } else if (needsPin != null) {
+                val pinFocus = LocalFocusManager.current
+                val pinKeyboard = LocalSoftwareKeyboardController.current
                 StatusPill("Waiting for code", scheme.primary, pulsing = true)
                 Text(
                     if (androidTvCode) "Look at the TV: it shows a 6-character code. Type it here."
@@ -3478,12 +3557,31 @@ private fun DevicesPanel(
                         autoCorrectEnabled = false,
                         imeAction = ImeAction.Done,
                     ),
-                    keyboardActions = KeyboardActions(onDone = { onSubmitPin(pin) }),
+                    keyboardActions = KeyboardActions(onDone = {
+                        pinFocus.clearFocus(force = true)
+                        pinKeyboard?.hide()
+                        onSubmitPin(pin)
+                    }),
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = { onSubmitPin(pin) }, enabled = pin.length == pinLength, shape = RoundedCornerShape(14.dp)) { Text("Pair") }
-                    OutlinedButton(onClick = onDisconnect, shape = RoundedCornerShape(14.dp)) { Text("Cancel") }
+                    Button(
+                        onClick = {
+                            pinFocus.clearFocus(force = true)
+                            pinKeyboard?.hide()
+                            onSubmitPin(pin)
+                        },
+                        enabled = pin.length == pinLength,
+                        shape = RoundedCornerShape(14.dp),
+                    ) { Text("Pair") }
+                    OutlinedButton(
+                        onClick = {
+                            pinFocus.clearFocus(force = true)
+                            pinKeyboard?.hide()
+                            onDisconnect()
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                    ) { Text("Cancel") }
                 }
             } else {
                 Column(

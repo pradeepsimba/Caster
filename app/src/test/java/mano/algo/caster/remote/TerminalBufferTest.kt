@@ -1,0 +1,44 @@
+package mano.algo.caster.remote
+
+import org.junit.Assert.assertEquals
+import org.junit.Test
+
+class TerminalBufferTest {
+    @Test
+    fun appendsTextAndParsesAnsiColors() {
+        val buf = TerminalBuffer(cols = 40, rows = 10)
+        buf.append("\u001B[32mubuntu@aws\u001B[0m:~$ ls\r\nfile1.txt")
+        val snap = buf.snapshot()
+
+        assertEquals("ubuntu@aws:~$ ls", snap.lines[0].asString())
+        assertEquals("file1.txt", snap.lines[1].asString())
+        assertEquals(2, snap.lines[0].cells[0].fgIndex) // green
+        assertEquals(TerminalBuffer.DEFAULT_FG, snap.lines[0].cells[10].fgIndex)
+    }
+
+    @Test
+    fun clearScreenResetsCells() {
+        val buf = TerminalBuffer(cols = 20, rows = 5)
+        buf.append("hello world")
+        buf.append("\u001B[2J\u001B[H")
+        buf.append("fresh")
+        val snap = buf.snapshot()
+
+        assertEquals("fresh", snap.lines[0].asString())
+        assertEquals(0, snap.cursorRow)
+        assertEquals(5, snap.cursorCol)
+    }
+
+    @Test
+    fun tracksApplicationCursorKeysAndIgnoresExtendedCsi() {
+        val buf = TerminalBuffer(cols = 40, rows = 10)
+        buf.append("\u001B[?1h\u001B[>0c\u001B[38;5;208mok")
+        val snapOn = buf.snapshot()
+        assertEquals(true, snapOn.applicationCursorKeys)
+        assertEquals("ok", snapOn.lines[0].asString())
+        assertEquals(false, snapOn.lines[0].cells[0].bold)
+
+        buf.append("\u001B[?1l")
+        assertEquals(false, buf.snapshot().applicationCursorKeys)
+    }
+}

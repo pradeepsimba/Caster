@@ -430,7 +430,18 @@ object PairingManager {
             .sortedByDescending { it.pairedAt }
     }
 
-    private fun randomHex(bytes: Int): String = ByteArray(bytes).also(random::nextBytes).joinToString("") { "%02x".format(it) }
+    private const val HEX_CHARS = "0123456789abcdef"
+
+    private fun randomHex(bytes: Int): String {
+        val raw = ByteArray(bytes).also(random::nextBytes)
+        val out = CharArray(bytes * 2)
+        for (i in raw.indices) {
+            val v = raw[i].toInt() and 0xFF
+            out[i * 2] = HEX_CHARS[v ushr 4]
+            out[i * 2 + 1] = HEX_CHARS[v and 0x0F]
+        }
+        return String(out)
+    }
 
     private fun expireLocked(now: Long) {
         val request = _pending.value ?: return

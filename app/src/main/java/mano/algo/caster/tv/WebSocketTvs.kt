@@ -116,11 +116,14 @@ object SamsungTvCommands {
     fun launchApp(appId: String): String =
         """{"method":"ms.channel.emit","params":{"event":"ed.apps.launch","to":"host","data":{"appId":"$appId","action_type":"DEEP_LINKING"}}}"""
 
-    fun event(message: String): String? = Regex(""""event"\s*:\s*"([^"]{1,60})"""").find(message)?.groupValues?.get(1)
+    private val EVENT_REGEX = Regex(""""event"\s*:\s*"([^"]{1,60})"""")
+    private val TOKEN_REGEX = Regex(""""token"\s*:\s*"([A-Za-z0-9._~+/=-]{1,200})"""")
+
+    fun event(message: String): String? = EVENT_REGEX.find(message)?.groupValues?.get(1)
 
     /** The token in the TV's "connected" message, only if it is made of safe characters. */
     fun token(message: String): String? =
-        Regex(""""token"\s*:\s*"([A-Za-z0-9._~+/=-]{1,200})"""").find(message)?.groupValues?.get(1)
+        TOKEN_REGEX.find(message)?.groupValues?.get(1)
 
     fun keyName(code: Int): String? = when (code) {
         TvKey.UP -> "KEY_UP"
@@ -310,16 +313,23 @@ object LgTvCommands {
     /** A button on the second socket. */
     fun button(name: String): String = "type:button\nname:$name\n\n"
 
-    fun type(message: String): String? = Regex(""""type"\s*:\s*"([A-Za-z]+)"""").find(message)?.groupValues?.get(1)
+    private val TYPE_REGEX = Regex(""""type"\s*:\s*"([A-Za-z]+)"""")
+    private val PROMPT_REGEX = Regex(""""pairingType"\s*:\s*"PROMPT"""")
+    private val CLIENT_KEY_REGEX = Regex(""""client-key"\s*:\s*"([A-Za-z0-9._~+/=-]{1,200})"""")
+    private val SOCKET_PATH_REGEX = Regex(""""socketPath"\s*:\s*"([^"]{1,300})"""")
+    private val FOCUS_REGEX = Regex(""""focus"\s*:\s*(true|false)""")
+    private val HIDDEN_REGEX = Regex(""""hiddenText"\s*:\s*(true|false)""")
+
+    fun type(message: String): String? = TYPE_REGEX.find(message)?.groupValues?.get(1)
 
     /** True for the TV's "waiting for the owner to accept" answer to a registration. */
-    fun isPrompt(message: String): Boolean = Regex(""""pairingType"\s*:\s*"PROMPT"""").containsMatchIn(message)
+    fun isPrompt(message: String): Boolean = PROMPT_REGEX.containsMatchIn(message)
 
     fun clientKey(message: String): String? =
-        Regex(""""client-key"\s*:\s*"([A-Za-z0-9._~+/=-]{1,200})"""").find(message)?.groupValues?.get(1)
+        CLIENT_KEY_REGEX.find(message)?.groupValues?.get(1)
 
     fun socketPath(message: String): String? =
-        Regex(""""socketPath"\s*:\s*"([^"]{1,300})"""").find(message)?.groupValues?.get(1)?.replace("\\/", "/")
+        SOCKET_PATH_REGEX.find(message)?.groupValues?.get(1)?.replace("\\/", "/")
 
     fun deleteCharacters(count: Int) = "com.webos.service.ime/deleteCharacters" to """{"count":$count}"""
 
@@ -458,9 +468,9 @@ object LgTvCommands {
     /** Parses `registerRemoteKeyboard` `currentWidget` focus and password (`hiddenText`) state. */
     fun parseKeyboardFocus(message: String): Pair<Boolean, Boolean>? {
         if (!message.contains("\"currentWidget\"")) return null
-        val focused = Regex(""""focus"\s*:\s*(true|false)""").find(message)?.groupValues?.get(1)?.toBooleanStrictOrNull()
+        val focused = FOCUS_REGEX.find(message)?.groupValues?.get(1)?.toBooleanStrictOrNull()
             ?: return null
-        val hidden = Regex(""""hiddenText"\s*:\s*(true|false)""").find(message)?.groupValues?.get(1)?.toBooleanStrictOrNull()
+        val hidden = HIDDEN_REGEX.find(message)?.groupValues?.get(1)?.toBooleanStrictOrNull()
             ?: false
         return focused to hidden
     }
@@ -476,7 +486,7 @@ internal class LgTvLink private constructor(
     private val onClosed: (Throwable) -> Unit,
     private val reopenInputSocket: ((String) -> WebSocketClient)? = null,
 ) : TvSocketRemote {
-    class Opened(val link: LgTvLink, val clientKey: String, val fingerprint: String?)
+    class Opened(val link: LgTvLink, val clientKey: String, val fingerprint: String?, val usedSigned: Boolean = true)
 
     @Volatile private var closed = false
     @Volatile override var failure: Throwable? = null
@@ -664,6 +674,7 @@ internal class LgTvLink private constructor(
             endpoints: List<Endpoint>,
             onSocket: (Closeable) -> Unit,
             onClosed: (Throwable) -> Unit,
+            preferSigned: Boolean = true,
         ): Opened {
             var last: IOException? = null
             val tried = mutableListOf<String>() // one line per port, so a failure says where each attempt stopped
@@ -683,7 +694,7 @@ internal class LgTvLink private constructor(
                 var input: WebSocketClient? = null
                 var stage = "registering"
                 try {
-                    val registered = register(main, key)
+                    val (registered, usedSigned) = register(main, key, preferSigned)
                     key = registered
                     stage = "opening the button channel"
                     input = openInput(main, host, endpoint, pinned, onSocket)
@@ -694,7 +705,7 @@ internal class LgTvLink private constructor(
                     startReader("caster-lg-reader", main, link::handleMainMessage, link::ended)
                     val initialInput = input
                     startReader("caster-lg-input", initialInput, null) { link.inputEnded(initialInput) }
-                    return Opened(link, registered, main.serverFingerprint)
+                    return Opened(link, registered, main.serverFingerprint, usedSigned)
                 } catch (e: Throwable) {
                     main.close()
                     input?.close()
@@ -725,17 +736,19 @@ internal class LgTvLink private constructor(
 
         private const val MAX_SKIPPED = 10
 
-        private fun register(main: WebSocketClient, clientKey: String?): String {
+        private fun register(main: WebSocketClient, clientKey: String?, preferSigned: Boolean): Pair<String, Boolean> {
             main.sendText(LgTvCommands.hello())
             // Older webOS TVs respond to hello immediately; newer ones (webOS 4+, 2020+) skip it entirely and
             // expect the register request directly. Use a short timeout so new TVs don't wait 10 s doing nothing.
             try { await(main, 3_000, "hello") } catch (_: SocketTimeoutException) {}
             main.sendText(LgTvCommands.systemInfo())
             await(main, STEP_MS, "response", "error")
-            main.sendText(LgTvCommands.register(clientKey, signed = true))
+            var usedSigned = preferSigned
+            main.sendText(LgTvCommands.register(clientKey, signed = usedSigned))
             var answer = await(main, STEP_MS, "response", "registered", "error")
-            if (LgTvCommands.type(answer) == "error") { // newer TVs refuse the signed sample: try the plain one
-                main.sendText(LgTvCommands.register(clientKey, signed = false))
+            if (LgTvCommands.type(answer) == "error") { // fall back to the alternate manifest when rejected
+                usedSigned = !preferSigned
+                main.sendText(LgTvCommands.register(clientKey, signed = usedSigned))
                 answer = await(main, STEP_MS, "response", "registered", "error")
             }
             if (LgTvCommands.type(answer) == "response" && LgTvCommands.isPrompt(answer)) {
@@ -746,7 +759,8 @@ internal class LgTvLink private constructor(
                 }
             }
             if (LgTvCommands.type(answer) != "registered") throw TvRefusedException("The TV didn't accept this phone (${answer.take(120)})")
-            return LgTvCommands.clientKey(answer) ?: clientKey ?: throw TvRefusedException("The TV gave no key")
+            val key = LgTvCommands.clientKey(answer) ?: clientKey ?: throw TvRefusedException("The TV gave no key")
+            return key to usedSigned
         }
 
         /** Asks for the second socket (the one that takes buttons) and opens it. It always goes to the TV that was connected to. */
@@ -767,6 +781,8 @@ internal class LgTvLink private constructor(
             )
         }
 
+        private val WS_URL_REGEX = Regex("""^(wss?)://[^/:]+(?::(\d+))?(/.*)$""")
+
         private fun connectInputPath(
             path: String,
             host: String,
@@ -774,7 +790,7 @@ internal class LgTvLink private constructor(
             pinned: String?,
             onSocket: (Closeable) -> Unit,
         ): WebSocketClient {
-            val match = Regex("""^(wss?)://[^/:]+(?::(\d+))?(/.*)$""").matchEntire(path)
+            val match = WS_URL_REGEX.matchEntire(path)
                 ?: throw IOException("The TV's button socket address wasn't understood")
             // Whatever kind of connection the TV names is used: only button names go over it (the key was sent on the main one),
             // and it can only ever lead to the TV that was connected to, because only the port and the path are taken from it.
