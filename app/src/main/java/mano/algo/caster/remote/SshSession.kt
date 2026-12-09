@@ -4,6 +4,8 @@ import com.jcraft.jsch.ChannelSftp
 import com.jcraft.jsch.ChannelShell
 import com.jcraft.jsch.JSch
 import com.jcraft.jsch.Session
+import com.jcraft.jsch.UIKeyboardInteractive
+import com.jcraft.jsch.UserInfo
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -12,9 +14,14 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import mano.algo.caster.CrashLog
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.InputStream
+import java.io.InputStreamReader
 import java.io.OutputStream
 import java.util.Properties
 
@@ -30,7 +37,7 @@ data class SftpEntry(
 
 /**
  * Process-wide SSH + SFTP session manager using JSch.
- * Supports password authentication and `.pem` / OpenSSH private keys (including AWS EC2).
+ * Supports password, keyboard-interactive, and `.pem` / OpenSSH private keys (including AWS EC2).
  */
 object SshSession {
     sealed class State {
@@ -42,6 +49,7 @@ object SshSession {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val writeDispatcher = Dispatchers.IO.limitedParallelism(1)
+    private val sftpMutex = Mutex()
     private val _state = MutableStateFlow<State>(State.Idle)
     val state: StateFlow<State> = _state.asStateFlow()
 
@@ -75,28 +83,42 @@ object SshSession {
             _terminal.value = buffer.snapshot()
             _sftpEntries.value = emptyList()
             _sftpError.value = null
+            _sftpBusy.value = false
             _sftpPath.value = "."
             ++generation
         }
 
-        _state.value = State.Connecting(profile)
-        ConnectionStore.appContext?.let { CrashLog.note(it, "SSH connecting to ${profile.username}@${profile.host}:${profile.port}") }
+        val effectiveUser = profile.username.trim().ifBlank { "ubuntu" }
+        val normalizedProfile = profile.copy(
+            host = profile.host.trim(),
+            username = effectiveUser,
+        )
+        _state.value = State.Connecting(normalizedProfile)
+        ConnectionStore.appContext?.let {
+            CrashLog.note(it, "SSH connecting to $effectiveUser@${normalizedProfile.host}:${normalizedProfile.port}")
+        }
 
         scope.launch {
             try {
+                if (normalizedProfile.host.isEmpty()) error("Host cannot be empty.")
+
                 val jsch = JSch()
-                if (profile.authMethod == AuthMethod.PRIVATE_KEY) {
-                    val pem = profile.privateKeyPem.trim()
+                if (normalizedProfile.authMethod == AuthMethod.PRIVATE_KEY) {
+                    val pem = normalizedProfile.privateKeyPem.replace("\r\n", "\n").trim()
                     if (pem.isEmpty()) error("No private key (.pem) provided for this profile.")
-                    val pass = profile.passphrase.takeIf { it.isNotEmpty() }?.toByteArray(Charsets.UTF_8)
-                    jsch.addIdentity(profile.id, pem.toByteArray(Charsets.UTF_8), null, pass)
+                    val pass = normalizedProfile.passphrase.takeIf { it.isNotEmpty() }?.toByteArray(Charsets.UTF_8)
+                    jsch.addIdentity(normalizedProfile.id, pem.toByteArray(Charsets.UTF_8), null, pass)
                 }
 
-                val session = jsch.getSession(profile.username.ifBlank { "ubuntu" }, profile.host, profile.port)
-                if (profile.authMethod == AuthMethod.PASSWORD) {
-                    session.setPassword(profile.password.toByteArray(Charsets.UTF_8))
+                val session = jsch.getSession(effectiveUser, normalizedProfile.host, normalizedProfile.port)
+                if (normalizedProfile.authMethod == AuthMethod.PASSWORD) {
+                    session.setPassword(normalizedProfile.password.toByteArray(Charsets.UTF_8))
                 }
-                val authOrder = if (profile.authMethod == AuthMethod.PRIVATE_KEY) {
+                session.userInfo = SshUserInfo(
+                    password = normalizedProfile.password,
+                    passphrase = normalizedProfile.passphrase,
+                )
+                val authOrder = if (normalizedProfile.authMethod == AuthMethod.PRIVATE_KEY) {
                     "publickey"
                 } else {
                     "password,keyboard-interactive"
@@ -109,10 +131,13 @@ object SshSession {
                     put("compression.c2s", "none")
                 }
                 session.setConfig(config)
-                session.connect(8_000)
+                session.setServerAliveInterval(30_000)
+                session.setServerAliveCountMax(3)
+                session.connect(10_000)
 
                 val shell = session.openChannel("shell") as ChannelShell
-                shell.setPtyType("xterm-256color", buffer.cols, buffer.rows, 0, 0)
+                val (ptyCols, ptyRows) = synchronized(this@SshSession) { buffer.cols to buffer.rows }
+                shell.setPtyType("xterm-256color", ptyCols, ptyRows, 0, 0)
                 val inStream = shell.inputStream
                 val outStream = shell.outputStream
                 shell.connect(5_000)
@@ -128,36 +153,49 @@ object SshSession {
                     shellOut = outStream
                 }
 
-                ConnectionStore.markConnected(profile.id)
-                _state.value = State.Connected(profile)
-                ConnectionStore.appContext?.let { CrashLog.note(it, "SSH connected to ${profile.host}:${profile.port}") }
-                startReader(mine, inStream, profile)
+                ConnectionStore.markConnected(normalizedProfile.id)
+                _state.value = State.Connected(normalizedProfile)
+                ConnectionStore.appContext?.let {
+                    CrashLog.note(it, "SSH connected to ${normalizedProfile.host}:${normalizedProfile.port}")
+                }
+                startReader(mine, inStream, shell, normalizedProfile)
             } catch (e: Throwable) {
                 if (mine != generation) return@launch
                 val msg = e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName
                 ConnectionStore.appContext?.let { CrashLog.note(it, "SSH failed: $msg") }
                 synchronized(this@SshSession) { closeInternal() }
-                _state.value = State.Failed(profile, msg)
+                _state.value = State.Failed(normalizedProfile, msg)
             }
         }
     }
 
-    private fun startReader(mine: Long, input: InputStream, profile: ConnectionProfile) {
+    private fun startReader(
+        mine: Long,
+        input: InputStream,
+        shell: ChannelShell,
+        profile: ConnectionProfile,
+    ) {
         readerJob?.cancel()
         readerJob = scope.launch {
-            val buf = ByteArray(4096)
+            val reader = InputStreamReader(input, Charsets.UTF_8)
+            val buf = CharArray(4096)
             try {
                 while (mine == generation) {
-                    val read = input.read(buf)
+                    val read = reader.read(buf)
                     if (read <= 0) break
-                    val chunk = String(buf, 0, read, Charsets.UTF_8)
+                    val chunk = String(buf, 0, read)
                     buffer.append(chunk)
                     _terminal.value = buffer.snapshot()
                 }
             } catch (_: Throwable) {
             } finally {
                 if (mine == generation && _state.value is State.Connected) {
-                    _state.value = State.Failed(profile, "Connection closed by remote host")
+                    val reason = if (shell.isClosed && shell.exitStatus == 0) {
+                        "Session closed (exit 0)"
+                    } else {
+                        "Connection closed by remote host"
+                    }
+                    _state.value = State.Failed(profile, reason)
                 }
             }
         }
@@ -168,7 +206,7 @@ object SshSession {
     }
 
     fun sendBytes(bytes: ByteArray) {
-        val out = shellOut ?: return
+        val out = synchronized(this) { shellOut } ?: return
         scope.launch(writeDispatcher) {
             runCatching {
                 out.write(bytes)
@@ -178,98 +216,166 @@ object SshSession {
     }
 
     fun resizePty(cols: Int, rows: Int) {
-        val shell = shellChannel ?: return
-        scope.launch {
-            runCatching { shell.setPtySize(cols, rows, 0, 0) }
+        val targetCols = cols.coerceIn(10, 240)
+        val targetRows = rows.coerceIn(4, 120)
+        val shell = synchronized(this) {
+            if (buffer.cols == targetCols && buffer.rows == targetRows) return
+            buffer.resize(targetCols, targetRows)
+            _terminal.value = buffer.snapshot()
+            shellChannel
+        } ?: return
+        scope.launch(writeDispatcher) {
+            runCatching { shell.setPtySize(targetCols, targetRows, 0, 0) }
         }
     }
 
     fun openSftp(path: String? = null) {
-        val session = jschSession ?: return
         scope.launch {
             _sftpBusy.value = true
             _sftpError.value = null
             try {
-                val sftp = synchronized(this@SshSession) {
-                    sftpChannel?.takeIf { it.isConnected } ?: (session.openChannel("sftp") as ChannelSftp).also {
-                        it.connect(10_000)
-                        sftpChannel = it
-                    }
-                }
-                val target = path ?: sftp.pwd()
-                val raw = sftp.ls(target)
-                val entries = raw.mapNotNull { obj ->
-                    val entry = obj as? ChannelSftp.LsEntry ?: return@mapNotNull null
-                    val name = entry.filename
-                    if (name == "." || name == "..") return@mapNotNull null
-                    val attrs = entry.attrs
-                    val fullPath = if (target == "/") "/$name" else "${target.trimEnd('/')}/$name"
-                    SftpEntry(
-                        name = name,
-                        path = fullPath,
-                        isDir = attrs.isDir,
-                        sizeBytes = attrs.size,
-                        modifiedMs = attrs.mTime.toLong() * 1000L,
-                        permissions = attrs.permissionsString ?: "",
-                    )
-                }.sortedWith(compareByDescending<SftpEntry> { it.isDir }.thenBy { it.name.lowercase() })
-
-                _sftpPath.value = target
-                _sftpEntries.value = entries
+                listDirectory(path)
             } catch (e: Throwable) {
-                _sftpError.value = e.message ?: "SFTP error"
+                _sftpError.value = e.message?.takeIf { it.isNotBlank() } ?: "SFTP error"
             } finally {
                 _sftpBusy.value = false
             }
         }
     }
 
+    private suspend fun listDirectory(path: String?) {
+        sftpMutex.withLock {
+            val sftp = ensureSftpLocked()
+            val target = path ?: sftp.pwd()
+            val raw = sftp.ls(target)
+            val entries = raw.mapNotNull { obj ->
+                val entry = obj as? ChannelSftp.LsEntry ?: return@mapNotNull null
+                val name = entry.filename
+                if (name == "." || name == "..") return@mapNotNull null
+                val attrs = entry.attrs
+                val fullPath = if (target == "/") "/$name" else "${target.trimEnd('/')}/$name"
+                SftpEntry(
+                    name = name,
+                    path = fullPath,
+                    isDir = attrs.isDir,
+                    sizeBytes = attrs.size,
+                    modifiedMs = attrs.mTime.toLong() * 1000L,
+                    permissions = attrs.permissionsString ?: "",
+                )
+            }.sortedWith(compareByDescending<SftpEntry> { it.isDir }.thenBy { it.name.lowercase() })
+
+            _sftpPath.value = target
+            _sftpEntries.value = entries
+        }
+    }
+
     suspend fun downloadFile(remotePath: String, output: OutputStream): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
-            val sftp = ensureSftp()
-            sftp.get(remotePath, output)
+            sftpMutex.withLock {
+                val sftp = ensureSftpLocked()
+                sftp.get(remotePath, output)
+            }
+        }
+    }
+
+    suspend fun readTextFile(remotePath: String, maxBytes: Int = 512 * 1024): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val bytes = sftpMutex.withLock {
+                val sftp = ensureSftpLocked()
+                val attrs = sftp.stat(remotePath)
+                if (attrs.isDir) error("Cannot edit a folder.")
+                if (attrs.size > maxBytes) {
+                    error("File too large to edit (${attrs.size / 1024} KB). Max is ${maxBytes / 1024} KB.")
+                }
+                ByteArrayOutputStream(attrs.size.toInt().coerceAtLeast(256)).use { out ->
+                    sftp.get(remotePath, out)
+                    out.toByteArray()
+                }
+            }
+            val probeLen = minOf(bytes.size, 4096)
+            for (i in 0 until probeLen) {
+                if (bytes[i] == 0.toByte()) error("Binary file cannot be edited as text.")
+            }
+            String(bytes, Charsets.UTF_8)
+        }
+    }
+
+    suspend fun writeTextFile(remotePath: String, content: String): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val bytes = content.toByteArray(Charsets.UTF_8)
+            sftpMutex.withLock {
+                val sftp = ensureSftpLocked()
+                ByteArrayInputStream(bytes).use { input ->
+                    sftp.put(input, remotePath, ChannelSftp.OVERWRITE)
+                }
+            }
+            listDirectory(_sftpPath.value)
         }
     }
 
     suspend fun uploadFile(input: InputStream, remotePath: String): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
-            val sftp = ensureSftp()
-            sftp.put(input, remotePath)
-            openSftp(_sftpPath.value)
+            sftpMutex.withLock {
+                val sftp = ensureSftpLocked()
+                sftp.put(input, remotePath)
+            }
+            listDirectory(_sftpPath.value)
         }
     }
 
     suspend fun mkdir(name: String): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
-            val sftp = ensureSftp()
-            val target = "${_sftpPath.value.trimEnd('/')}/$name"
-            sftp.mkdir(target)
-            openSftp(_sftpPath.value)
+            val clean = name.trim()
+            require(clean.isNotEmpty() && !clean.contains('/') && clean != "." && clean != "..") {
+                "Invalid folder name"
+            }
+            sftpMutex.withLock {
+                val sftp = ensureSftpLocked()
+                val base = _sftpPath.value
+                val target = if (base == "/") "/$clean" else "${base.trimEnd('/')}/$clean"
+                sftp.mkdir(target)
+            }
+            listDirectory(_sftpPath.value)
         }
     }
 
     suspend fun deleteEntry(entry: SftpEntry): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
-            val sftp = ensureSftp()
-            if (entry.isDir) sftp.rmdir(entry.path) else sftp.rm(entry.path)
-            openSftp(_sftpPath.value)
+            sftpMutex.withLock {
+                val sftp = ensureSftpLocked()
+                if (entry.isDir) sftp.rmdir(entry.path) else sftp.rm(entry.path)
+            }
+            listDirectory(_sftpPath.value)
         }
     }
 
-    private fun ensureSftp(): ChannelSftp {
-        val session = jschSession ?: error("SSH session not connected")
-        return synchronized(this) {
-            sftpChannel?.takeIf { it.isConnected } ?: (session.openChannel("sftp") as ChannelSftp).also {
-                it.connect(10_000)
-                sftpChannel = it
+    private fun ensureSftpLocked(): ChannelSftp {
+        val session = synchronized(this) { jschSession }
+            ?.takeIf { it.isConnected }
+            ?: error("SSH session not connected")
+        val existing = synchronized(this) { sftpChannel }?.takeIf { it.isConnected }
+        if (existing != null) return existing
+        val channel = session.openChannel("sftp") as ChannelSftp
+        channel.connect(10_000)
+        synchronized(this) {
+            if (jschSession === session && session.isConnected) {
+                sftpChannel = channel
+            } else {
+                runCatching { channel.disconnect() }
+                error("SSH session closed")
             }
         }
+        return channel
     }
 
     fun disconnect() {
         synchronized(this) {
             generation++
             closeInternal()
+            _sftpEntries.value = emptyList()
+            _sftpError.value = null
+            _sftpBusy.value = false
+            _sftpPath.value = "."
         }
         _state.value = State.Idle
     }
@@ -285,5 +391,28 @@ object SshSession {
         sftpChannel = null
         runCatching { jschSession?.disconnect() }
         jschSession = null
+    }
+
+    private class SshUserInfo(
+        private val password: String,
+        private val passphrase: String,
+    ) : UserInfo, UIKeyboardInteractive {
+        override fun getPassphrase(): String = passphrase
+        override fun getPassword(): String = password
+        override fun promptPassword(message: String?): Boolean = true
+        override fun promptPassphrase(message: String?): Boolean = true
+        override fun promptYesNo(message: String?): Boolean = true
+        override fun showMessage(message: String?) = Unit
+
+        override fun promptKeyboardInteractive(
+            destination: String?,
+            name: String?,
+            instruction: String?,
+            prompt: Array<out String>?,
+            echo: BooleanArray?,
+        ): Array<String>? {
+            if (prompt == null) return null
+            return Array(prompt.size) { password }
+        }
     }
 }

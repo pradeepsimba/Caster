@@ -1,7 +1,10 @@
 package mano.algo.caster.ui
 
 import android.content.Context
+import android.graphics.Paint
+import android.graphics.Typeface
 import android.net.Uri
+import android.provider.OpenableColumns
 import android.text.InputType
 import android.view.KeyEvent
 import android.view.View
@@ -32,6 +35,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -63,6 +68,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -72,7 +78,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
@@ -80,7 +88,9 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -92,7 +102,6 @@ import mano.algo.caster.remote.SftpEntry
 import mano.algo.caster.remote.SshSession
 import mano.algo.caster.ui.theme.LiveGreen
 import mano.algo.caster.ui.theme.WarnAmber
-import java.util.Locale
 
 private val ANSI_COLORS = listOf(
     Color(0xFF1E1E1E), // 0 black
@@ -171,6 +180,27 @@ private val UploadIcon: ImageVector by lazy {
     }.build()
 }
 
+private val GridViewIcon: ImageVector by lazy {
+    ImageVector.Builder("GridView", 24.dp, 24.dp, 24f, 24f).apply {
+        path(fill = SolidColor(Color.Black)) {
+            moveTo(3f, 3f); horizontalLineTo(10f); verticalLineTo(10f); horizontalLineTo(3f); close()
+            moveTo(14f, 3f); horizontalLineTo(21f); verticalLineTo(10f); horizontalLineTo(14f); close()
+            moveTo(3f, 14f); horizontalLineTo(10f); verticalLineTo(21f); horizontalLineTo(3f); close()
+            moveTo(14f, 14f); horizontalLineTo(21f); verticalLineTo(21f); horizontalLineTo(14f); close()
+        }
+    }.build()
+}
+
+private val ListViewIcon: ImageVector by lazy {
+    ImageVector.Builder("ListView", 24.dp, 24.dp, 24f, 24f).apply {
+        path(fill = SolidColor(Color.Black)) {
+            moveTo(3f, 5f); horizontalLineTo(21f); verticalLineTo(7f); horizontalLineTo(3f); close()
+            moveTo(3f, 11f); horizontalLineTo(21f); verticalLineTo(13f); horizontalLineTo(3f); close()
+            moveTo(3f, 17f); horizontalLineTo(21f); verticalLineTo(19f); horizontalLineTo(3f); close()
+        }
+    }.build()
+}
+
 @Composable
 fun SshTerminalScreen(
     state: SshSession.State,
@@ -210,7 +240,17 @@ fun SshTerminalScreen(
     }
 
     var selectedTab by remember { mutableIntStateOf(0) }
+    var editingEntry by remember { mutableStateOf<SftpEntry?>(null) }
     val scheme = MaterialTheme.colorScheme
+
+    editingEntry?.let { file ->
+        SftpEditorScreen(
+            entry = file,
+            onClose = { editingEntry = null },
+            modifier = modifier,
+        )
+        return
+    }
 
     // FullScreenPage already applies safeDrawingPadding() (including IME), so avoid double IME padding here.
     Column(
@@ -334,7 +374,10 @@ fun SshTerminalScreen(
                 modifier = Modifier.weight(1f),
             )
         } else {
-            SftpPane(modifier = Modifier.weight(1f))
+            SftpPane(
+                onEditFile = { editingEntry = it },
+                modifier = Modifier.weight(1f),
+            )
         }
     }
 }
@@ -448,6 +491,11 @@ private fun TerminalPane(
                     altActive = false
                     SshSession.sendBytes(byteArrayOf(0x7F))
                 }
+                KeyEvent.KEYCODE_FORWARD_DEL -> {
+                    ctrlActive = false
+                    altActive = false
+                    SshSession.sendText("\u001B[3~")
+                }
                 KeyEvent.KEYCODE_ENTER -> {
                     ctrlActive = false
                     altActive = false
@@ -467,6 +515,18 @@ private fun TerminalPane(
                 KeyEvent.KEYCODE_DPAD_DOWN -> sendArrowOrNav("B", "B")
                 KeyEvent.KEYCODE_DPAD_RIGHT -> sendArrowOrNav("C", "C")
                 KeyEvent.KEYCODE_DPAD_LEFT -> sendArrowOrNav("D", "D")
+                KeyEvent.KEYCODE_MOVE_HOME -> sendArrowOrNav("H", "H")
+                KeyEvent.KEYCODE_MOVE_END -> sendArrowOrNav("F", "F")
+                KeyEvent.KEYCODE_PAGE_UP -> {
+                    ctrlActive = false
+                    altActive = false
+                    SshSession.sendText("\u001B[5~")
+                }
+                KeyEvent.KEYCODE_PAGE_DOWN -> {
+                    ctrlActive = false
+                    altActive = false
+                    SshSession.sendText("\u001B[6~")
+                }
             }
         }
     }
@@ -520,10 +580,33 @@ private fun TerminalPane(
         )
 
         // Framed terminal surface (tap anywhere to show keyboard)
+        val density = LocalDensity.current
+        val charMetrics = remember(density) {
+            val textPx = with(density) { 12.sp.toPx() }
+            val linePx = with(density) { 17.sp.toPx() }.coerceAtLeast(1f)
+            val paint = Paint().apply {
+                typeface = Typeface.MONOSPACE
+                textSize = textPx
+            }
+            val charWidth = (paint.measureText("0123456789") / 10f).coerceAtLeast(1f)
+            charWidth to linePx
+        }
+        var surfaceSize by remember { mutableStateOf(IntSize.Zero) }
+        LaunchedEffect(surfaceSize, charMetrics) {
+            if (surfaceSize.width > 0 && surfaceSize.height > 0) {
+                val padX = with(density) { 24.dp.toPx() }
+                val padY = with(density) { 20.dp.toPx() }
+                val cols = ((surfaceSize.width - padX) / charMetrics.first).toInt().coerceIn(20, 200)
+                val rows = ((surfaceSize.height - padY) / charMetrics.second).toInt().coerceIn(6, 100)
+                SshSession.resizePty(cols, rows)
+            }
+        }
+
         Surface(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
+                .onSizeChanged { surfaceSize = it }
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -543,19 +626,28 @@ private fun TerminalPane(
                     val cursorCol = snapshot.cursorCol
                     val annotated = remember(line, isCursorLine, cursorCol) {
                         buildAnnotatedString {
-                            var lastNonSpace = line.cells.indexOfLast { it.ch != ' ' }
+                            var lastNonSpace = line.cells.indexOfLast { it.ch != ' ' || it.inverse }
                             if (isCursorLine) lastNonSpace = maxOf(lastNonSpace, cursorCol)
                             val maxCol = (lastNonSpace + 1).coerceAtLeast(0)
                             for (col in 0 until maxCol) {
                                 val cell = line.cells.getOrNull(col)
                                 val ch = cell?.ch ?: ' '
                                 val isCursor = isCursorLine && col == cursorCol
+                                val baseFg = if (cell != null && cell.fgIndex in ANSI_COLORS.indices) {
+                                    ANSI_COLORS[cell.fgIndex]
+                                } else {
+                                    Color(0xFFE6EDF3)
+                                }
                                 val fg = when {
                                     isCursor -> Color(0xFF0B0E14)
-                                    cell != null && cell.fgIndex in ANSI_COLORS.indices -> ANSI_COLORS[cell.fgIndex]
-                                    else -> Color(0xFFE6EDF3)
+                                    cell?.inverse == true -> Color(0xFF0B0E14)
+                                    else -> baseFg
                                 }
-                                val bg = if (isCursor) Color(0xFF7CC4FF) else Color.Unspecified
+                                val bg = when {
+                                    isCursor -> Color(0xFF7CC4FF)
+                                    cell?.inverse == true -> baseFg
+                                    else -> Color.Unspecified
+                                }
                                 pushStyle(
                                     SpanStyle(
                                         color = fg,
@@ -679,17 +771,32 @@ private class TerminalInputView(context: Context) : View(context) {
     private fun handleKey(event: KeyEvent): Boolean {
         when (event.keyCode) {
             KeyEvent.KEYCODE_DEL,
+            KeyEvent.KEYCODE_FORWARD_DEL,
             KeyEvent.KEYCODE_ENTER,
             KeyEvent.KEYCODE_TAB,
             KeyEvent.KEYCODE_ESCAPE,
             KeyEvent.KEYCODE_DPAD_UP,
             KeyEvent.KEYCODE_DPAD_DOWN,
             KeyEvent.KEYCODE_DPAD_LEFT,
-            KeyEvent.KEYCODE_DPAD_RIGHT -> {
+            KeyEvent.KEYCODE_DPAD_RIGHT,
+            KeyEvent.KEYCODE_MOVE_HOME,
+            KeyEvent.KEYCODE_MOVE_END,
+            KeyEvent.KEYCODE_PAGE_UP,
+            KeyEvent.KEYCODE_PAGE_DOWN -> {
                 onSpecialKey?.invoke(event.keyCode)
                 return true
             }
             else -> {
+                if (event.isCtrlPressed) {
+                    val u = event.getUnicodeChar(0)
+                    if (u > 0) {
+                        val ctrlByte = ctrlCharToByte(u.toChar())
+                        if (ctrlByte != null) {
+                            onCommitText?.invoke(ctrlByte.toInt().toChar().toString())
+                            return true
+                        }
+                    }
+                }
                 val u = event.unicodeChar
                 if (u > 0) {
                     onCommitText?.invoke(u.toChar().toString())
@@ -733,7 +840,10 @@ private fun ExtraKey(
 }
 
 @Composable
-private fun SftpPane(modifier: Modifier = Modifier) {
+private fun SftpPane(
+    onEditFile: (SftpEntry) -> Unit,
+    modifier: Modifier = Modifier,
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val currentPath by SshSession.sftpPath.collectAsStateWithLifecycle()
@@ -742,7 +852,9 @@ private fun SftpPane(modifier: Modifier = Modifier) {
     val error by SshSession.sftpError.collectAsStateWithLifecycle()
     val scheme = MaterialTheme.colorScheme
 
+    var isGridView by rememberSaveable { mutableStateOf(true) }
     var pendingDownload by remember { mutableStateOf<SftpEntry?>(null) }
+    var pendingDelete by remember { mutableStateOf<SftpEntry?>(null) }
     var showMkdir by remember { mutableStateOf(false) }
     var newDirName by remember { mutableStateOf("") }
 
@@ -765,8 +877,8 @@ private fun SftpPane(modifier: Modifier = Modifier) {
 
     val uploadLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri != null) {
-            val fileName = uri.lastPathSegment?.substringAfterLast('/') ?: "upload.bin"
-            val remotePath = "${currentPath.trimEnd('/')}/$fileName"
+            val fileName = resolveDisplayName(context, uri)
+            val remotePath = if (currentPath == "/") "/$fileName" else "${currentPath.trimEnd('/')}/$fileName"
             scope.launch {
                 val res = context.contentResolver.openInputStream(uri)?.use { input ->
                     SshSession.uploadFile(input, remotePath)
@@ -822,6 +934,16 @@ private fun SftpPane(modifier: Modifier = Modifier) {
                     modifier = Modifier.weight(1f),
                 )
                 IconButton(
+                    onClick = { isGridView = !isGridView },
+                    modifier = Modifier.size(36.dp),
+                ) {
+                    Icon(
+                        imageVector = if (isGridView) ListViewIcon else GridViewIcon,
+                        contentDescription = if (isGridView) "List view" else "Grid view",
+                        modifier = Modifier.size(19.dp),
+                    )
+                }
+                IconButton(
                     onClick = { showMkdir = true },
                     modifier = Modifier.size(36.dp),
                 ) {
@@ -862,11 +984,42 @@ private fun SftpPane(modifier: Modifier = Modifier) {
             }
         } else if (entries.isEmpty()) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text(
-                    text = "Empty folder",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = scheme.onSurfaceVariant,
+                EmptyState(
+                    title = "Empty folder",
+                    message = "Upload files or create a new folder to get started.",
                 )
+            }
+        } else if (isGridView) {
+            LazyVerticalGrid(
+                columns = GridCells.Adaptive(minSize = 108.dp),
+                modifier = Modifier.fillMaxSize(),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                contentPadding = PaddingValues(bottom = 12.dp),
+            ) {
+                items(entries.size, key = { entries[it].path }) { idx ->
+                    val entry = entries[idx]
+                    val openPrimary: () -> Unit = {
+                        when {
+                            entry.isDir -> SshSession.openSftp(entry.path)
+                            isLikelyTextFile(entry.name) -> onEditFile(entry)
+                            else -> {
+                                pendingDownload = entry
+                                saveLauncher.launch(entry.name)
+                            }
+                        }
+                    }
+                    SftpGridCard(
+                        entry = entry,
+                        onOpen = openPrimary,
+                        onEdit = { onEditFile(entry) },
+                        onDownload = {
+                            pendingDownload = entry
+                            saveLauncher.launch(entry.name)
+                        },
+                        onDelete = { pendingDelete = entry },
+                    )
+                }
             }
         } else {
             LazyColumn(
@@ -876,17 +1029,25 @@ private fun SftpPane(modifier: Modifier = Modifier) {
             ) {
                 items(entries.size, key = { entries[it].path }) { idx ->
                     val entry = entries[idx]
-                    SftpEntryRow(
-                        entry = entry,
-                        onOpen = {
-                            if (entry.isDir) {
-                                SshSession.openSftp(entry.path)
-                            } else {
+                    val openPrimary: () -> Unit = {
+                        when {
+                            entry.isDir -> SshSession.openSftp(entry.path)
+                            isLikelyTextFile(entry.name) -> onEditFile(entry)
+                            else -> {
                                 pendingDownload = entry
                                 saveLauncher.launch(entry.name)
                             }
+                        }
+                    }
+                    SftpEntryRow(
+                        entry = entry,
+                        onOpen = openPrimary,
+                        onEdit = { onEditFile(entry) },
+                        onDownload = {
+                            pendingDownload = entry
+                            saveLauncher.launch(entry.name)
                         },
-                        onDelete = { scope.launch { SshSession.deleteEntry(entry) } },
+                        onDelete = { pendingDelete = entry },
                     )
                 }
             }
@@ -912,7 +1073,16 @@ private fun SftpPane(modifier: Modifier = Modifier) {
                         val name = newDirName.trim()
                         newDirName = ""
                         showMkdir = false
-                        scope.launch { SshSession.mkdir(name) }
+                        scope.launch {
+                            val res = SshSession.mkdir(name)
+                            if (res.isFailure) {
+                                Toast.makeText(
+                                    context,
+                                    "Create folder failed: ${res.exceptionOrNull()?.message}",
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                            }
+                        }
                     },
                 ) { Text("Create") }
             },
@@ -921,12 +1091,157 @@ private fun SftpPane(modifier: Modifier = Modifier) {
             },
         )
     }
+
+    pendingDelete?.let { target ->
+        AlertDialog(
+            onDismissRequest = { pendingDelete = null },
+            title = { Text(if (target.isDir) "Delete folder?" else "Delete file?") },
+            text = { Text("Delete \"${target.name}\" from the remote server?") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingDelete = null
+                        scope.launch {
+                            val res = SshSession.deleteEntry(target)
+                            if (res.isFailure) {
+                                Toast.makeText(
+                                    context,
+                                    "Delete failed: ${res.exceptionOrNull()?.message}",
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                            }
+                        }
+                    },
+                ) { Text("Delete") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDelete = null }) { Text("Cancel") }
+            },
+        )
+    }
+}
+
+private fun resolveDisplayName(context: Context, uri: Uri): String {
+    context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+        if (cursor.moveToFirst()) {
+            val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+            if (idx >= 0) {
+                val name = cursor.getString(idx)?.trim()
+                if (!name.isNullOrEmpty()) return name
+            }
+        }
+    }
+    return uri.lastPathSegment?.substringAfterLast('/')?.substringAfterLast(':')?.takeIf { it.isNotBlank() }
+        ?: "upload.bin"
+}
+
+@Composable
+private fun SftpGridCard(
+    entry: SftpEntry,
+    onOpen: () -> Unit,
+    onEdit: () -> Unit,
+    onDownload: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    var menuOpen by remember { mutableStateOf(false) }
+    val ext = remember(entry.name) { entry.name.substringAfterLast('.', "").uppercase().take(4) }
+    val badgeTint = remember(entry.isDir, ext) { sftpBadgeColor(entry.isDir, ext, scheme.primary) }
+
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .clickable(onClick = onOpen),
+        shape = RoundedCornerShape(18.dp),
+        color = scheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, scheme.outlineVariant.copy(alpha = 0.45f)),
+    ) {
+        Box(modifier = Modifier.padding(horizontal = 10.dp, vertical = 12.dp)) {
+            Box(modifier = Modifier.align(Alignment.TopEnd)) {
+                IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(28.dp)) {
+                    Icon(
+                        Icons.Default.MoreVert,
+                        contentDescription = "Options",
+                        tint = scheme.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+                SftpEntryMenu(
+                    entry = entry,
+                    expanded = menuOpen,
+                    onDismiss = { menuOpen = false },
+                    onOpen = onOpen,
+                    onEdit = onEdit,
+                    onDownload = onDownload,
+                    onDelete = onDelete,
+                )
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 6.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = badgeTint.copy(alpha = 0.14f),
+                    modifier = Modifier.size(50.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        if (entry.isDir) {
+                            Icon(
+                                imageVector = FolderIcon,
+                                contentDescription = null,
+                                tint = badgeTint,
+                                modifier = Modifier.size(26.dp),
+                            )
+                        } else if (ext.isNotEmpty() && !entry.name.startsWith('.')) {
+                            Text(
+                                text = ext,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = badgeTint,
+                                maxLines = 1,
+                            )
+                        } else {
+                            Icon(
+                                imageVector = FileIcon,
+                                contentDescription = null,
+                                tint = badgeTint,
+                                modifier = Modifier.size(24.dp),
+                            )
+                        }
+                    }
+                }
+                Text(
+                    text = entry.name,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = if (entry.isDir) FontWeight.SemiBold else FontWeight.Medium,
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Text(
+                    text = if (entry.isDir) "Folder" else formatBytes(entry.sizeBytes),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = scheme.onSurfaceVariant,
+                    maxLines = 1,
+                )
+            }
+        }
+    }
 }
 
 @Composable
 private fun SftpEntryRow(
     entry: SftpEntry,
     onOpen: () -> Unit,
+    onEdit: () -> Unit,
+    onDownload: () -> Unit,
     onDelete: () -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
@@ -974,7 +1289,7 @@ private fun SftpEntryRow(
                 )
                 Spacer(Modifier.height(2.dp))
                 Text(
-                    text = if (entry.isDir) entry.permissions else "${formatFileSize(entry.sizeBytes)} · ${entry.permissions}",
+                    text = if (entry.isDir) entry.permissions else "${formatBytes(entry.sizeBytes)} · ${entry.permissions}",
                     style = MaterialTheme.typography.bodySmall,
                     color = scheme.onSurfaceVariant,
                     maxLines = 1,
@@ -1000,27 +1315,89 @@ private fun SftpEntryRow(
                         modifier = Modifier.size(18.dp),
                     )
                 }
-                DropdownMenu(
+                SftpEntryMenu(
+                    entry = entry,
                     expanded = menuOpen,
-                    onDismissRequest = { menuOpen = false },
-                ) {
-                    DropdownMenuItem(
-                        text = { Text(if (entry.isDir) "Open" else "Download") },
-                        onClick = {
-                            menuOpen = false
-                            onOpen()
-                        },
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Delete", color = scheme.error) },
-                        onClick = {
-                            menuOpen = false
-                            onDelete()
-                        },
-                    )
-                }
+                    onDismiss = { menuOpen = false },
+                    onOpen = onOpen,
+                    onEdit = onEdit,
+                    onDownload = onDownload,
+                    onDelete = onDelete,
+                )
             }
         }
+    }
+}
+
+@Composable
+private fun SftpEntryMenu(
+    entry: SftpEntry,
+    expanded: Boolean,
+    onDismiss: () -> Unit,
+    onOpen: () -> Unit,
+    onEdit: () -> Unit,
+    onDownload: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    DropdownMenu(
+        expanded = expanded,
+        onDismissRequest = onDismiss,
+    ) {
+        if (entry.isDir) {
+            DropdownMenuItem(
+                text = { Text("Open") },
+                onClick = {
+                    onDismiss()
+                    onOpen()
+                },
+            )
+        } else {
+            DropdownMenuItem(
+                text = { Text("Edit") },
+                onClick = {
+                    onDismiss()
+                    onEdit()
+                },
+            )
+            DropdownMenuItem(
+                text = { Text("Download") },
+                onClick = {
+                    onDismiss()
+                    onDownload()
+                },
+            )
+        }
+        DropdownMenuItem(
+            text = { Text("Delete", color = scheme.error) },
+            onClick = {
+                onDismiss()
+                onDelete()
+            },
+        )
+    }
+}
+
+private val BINARY_EXTENSIONS = setOf(
+    "mp4", "mkv", "avi", "mov", "webm", "mp3", "wav", "flac", "ogg", "m4a",
+    "jpg", "jpeg", "png", "gif", "webp", "bmp", "ico",
+    "zip", "tar", "gz", "bz2", "xz", "7z", "rar",
+    "pdf", "apk", "so", "exe", "dll", "bin", "iso", "img", "db", "sqlite",
+)
+
+private fun isLikelyTextFile(name: String): Boolean {
+    val ext = name.substringAfterLast('.', "").lowercase()
+    return ext.isEmpty() || ext !in BINARY_EXTENSIONS
+}
+
+private fun sftpBadgeColor(isDir: Boolean, ext: String, primary: Color): Color {
+    if (isDir) return primary
+    return when (ext) {
+        "PY", "SH", "BASH", "ZSH" -> Color(0xFF22C55E)
+        "JSON", "YML", "YAML", "TOML" -> Color(0xFFF59E0B)
+        "JS", "TS", "TSX", "KT", "JAVA" -> Color(0xFF38BDF8)
+        "MD", "TXT", "LOG", "CONF", "ENV" -> Color(0xFFA78BFA)
+        else -> Color(0xFF94A3B8)
     }
 }
 
@@ -1033,14 +1410,4 @@ private fun ctrlCharToByte(ch: Char): Byte? = when (val lower = ch.lowercaseChar
     '^' -> 0x1E.toByte()
     '_' -> 0x1F.toByte()
     else -> null
-}
-
-private fun formatFileSize(bytes: Long): String {
-    if (bytes < 1024) return "$bytes B"
-    val kb = bytes / 1024.0
-    if (kb < 1024) return String.format(Locale.US, "%.1f KB", kb)
-    val mb = kb / 1024.0
-    if (mb < 1024) return String.format(Locale.US, "%.1f MB", mb)
-    val gb = mb / 1024.0
-    return String.format(Locale.US, "%.2f GB", gb)
 }

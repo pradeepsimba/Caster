@@ -1,63 +1,68 @@
 package mano.algo.caster.ui
 
+import android.content.Context
+import android.net.Uri
 import android.provider.MediaStore
 import android.text.format.DateUtils
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.addPathNodes
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableLongStateOf
-import androidx.compose.runtime.produceState
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
-import mano.algo.caster.server.PairedDevice
-import mano.algo.caster.server.ShareMode
-import mano.algo.caster.server.ShareSelection
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.shape.CircleShape
 import mano.algo.caster.server.KnownDevice
+import mano.algo.caster.server.PairedDevice
 import mano.algo.caster.server.PairingManager
 import mano.algo.caster.server.ResumeStore
+import mano.algo.caster.server.ShareMode
+import mano.algo.caster.server.ShareSelection
 import mano.algo.caster.ui.theme.LiveGreen
-import androidx.compose.animation.animateContentSize
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 
 /**
  * Every screen that was connected before, each with its state: green "Connected" (with a Disconnect), or "Not connected".
@@ -204,62 +209,76 @@ private fun relative(time: Long, now: Long): String =
     if (now - time < 45_000) "just now"
     else DateUtils.getRelativeTimeSpanString(time, now, DateUtils.MINUTE_IN_MILLIS, DateUtils.FORMAT_ABBREV_RELATIVE).toString()
 
-/** A folder of videos on the phone. */
+/** A folder or album of media on the phone. */
 internal data class FolderInfo(val id: Long, val name: String, val count: Int)
 
-internal fun queryFolders(context: android.content.Context): List<FolderInfo> {
+private fun queryMediaGroups(
+    context: Context,
+    uri: Uri,
+    idCol: String,
+    nameCol: String,
+    selection: String?,
+    fallbackName: String,
+): List<FolderInfo> {
     val found = LinkedHashMap<Long, FolderInfo>()
     runCatching {
-        context.contentResolver.query(
-            MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
-            arrayOf(MediaStore.Video.Media.BUCKET_ID, MediaStore.Video.Media.BUCKET_DISPLAY_NAME), null, null, null,
-        )?.use { c ->
+        context.contentResolver.query(uri, arrayOf(idCol, nameCol), selection, null, null)?.use { c ->
             while (c.moveToNext()) {
                 val id = c.getLong(0)
                 val old = found[id]
-                found[id] = if (old == null) FolderInfo(id, c.getString(1) ?: "Videos", 1) else old.copy(count = old.count + 1)
+                found[id] = if (old == null) FolderInfo(id, c.getString(1) ?: fallbackName, 1) else old.copy(count = old.count + 1)
             }
         }
     }
     return found.values.sortedBy { it.name.lowercase() }
 }
 
-internal fun queryPhotoFolders(context: android.content.Context): List<FolderInfo> {
-    val found = LinkedHashMap<Long, FolderInfo>()
-    runCatching {
-        context.contentResolver.query(
-            MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-            arrayOf(MediaStore.Images.Media.BUCKET_ID, MediaStore.Images.Media.BUCKET_DISPLAY_NAME), null, null, null,
-        )?.use { c ->
-            while (c.moveToNext()) {
-                val id = c.getLong(0)
-                val old = found[id]
-                found[id] = if (old == null) FolderInfo(id, c.getString(1) ?: "Photos", 1) else old.copy(count = old.count + 1)
-            }
-        }
-    }
-    return found.values.sortedBy { it.name.lowercase() }
-}
+private fun countMediaItems(
+    context: Context,
+    uri: Uri,
+    idCol: String,
+    selection: String? = null,
+): Int? = runCatching {
+    context.contentResolver.query(uri, arrayOf(idCol), selection, null, null)?.use { it.count }
+}.getOrNull()
 
-internal fun queryMusicFolders(context: android.content.Context): List<FolderInfo> {
-    val found = LinkedHashMap<Long, FolderInfo>()
-    runCatching {
-        context.contentResolver.query(
-            MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
-            arrayOf(MediaStore.Audio.Media.ALBUM_ID, MediaStore.Audio.Media.ALBUM),
-            "${MediaStore.Audio.Media.IS_MUSIC} != 0", null, null,
-        )?.use { c ->
-            while (c.moveToNext()) {
-                val id = c.getLong(0)
-                val old = found[id]
-                found[id] = if (old == null) FolderInfo(id, c.getString(1) ?: "Album", 1) else old.copy(count = old.count + 1)
-            }
-        }
-    }
-    return found.values.sortedBy { it.name.lowercase() }
-}
+internal fun queryFolders(context: Context): List<FolderInfo> = queryMediaGroups(
+    context,
+    MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+    MediaStore.Video.Media.BUCKET_ID,
+    MediaStore.Video.Media.BUCKET_DISPLAY_NAME,
+    selection = null,
+    fallbackName = "Videos",
+)
 
-/** Which videos the other screens can see: all of them, the videos of some folders (new ones included), or only some chosen ones. */
+internal fun queryPhotoFolders(context: Context): List<FolderInfo> = queryMediaGroups(
+    context,
+    MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+    MediaStore.Images.Media.BUCKET_ID,
+    MediaStore.Images.Media.BUCKET_DISPLAY_NAME,
+    selection = null,
+    fallbackName = "Photos",
+)
+
+internal fun queryMusicFolders(context: Context): List<FolderInfo> = queryMediaGroups(
+    context,
+    MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+    MediaStore.Audio.Media.ALBUM_ID,
+    MediaStore.Audio.Media.ALBUM,
+    selection = "${MediaStore.Audio.Media.IS_MUSIC} != 0",
+    fallbackName = "Album",
+)
+
+private enum class MediaKind { VIDEO, PHOTO, MUSIC }
+
+private data class ChosenMediaItem(
+    val id: Long,
+    val name: String,
+    val durationMs: Long,
+    val size: Long,
+)
+
+/** Which media the other screens can see: all of them, folders, or only chosen items. */
 @Composable
 fun LibrarySection(
     selection: ShareSelection,
@@ -285,288 +304,207 @@ fun LibrarySection(
     onPlayMusic: (Long, String) -> Unit = { _, _ -> },
     onSaveMusicFolders: (Set<Long>) -> Unit = {},
 ) {
-    val context = LocalContext.current
-    // A COUNT query is far cheaper than loading rows; it only runs when access is granted or changes.
-    val total by produceState<Int?>(initialValue = null, hasStorageAccess) {
-        value = if (!hasStorageAccess) null else withContext(Dispatchers.IO) {
-            runCatching {
-                context.contentResolver.query(
-                    MediaStore.Video.Media.EXTERNAL_CONTENT_URI, arrayOf(MediaStore.Video.Media._ID), null, null, null,
-                )?.use { it.count }
-            }.getOrNull()
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        MediaShareCard(
+            kind = MediaKind.VIDEO,
+            mode = selection.mode,
+            selectedIds = selection.ids,
+            selectedFolders = selection.folders,
+            hasStorageAccess = hasStorageAccess,
+            onAllowAccess = onAllowAccess,
+            onFoldersMode = onFoldersMode,
+            onSelectedMode = onSelected,
+            onChoose = onChoose,
+            onRemove = onRemove,
+            onPlay = onPlay,
+            onSaveFolders = onSaveFolders,
+        )
+
+        if (selection.shareExtras) {
+            MediaShareCard(
+                kind = MediaKind.PHOTO,
+                mode = selection.photoMode,
+                selectedIds = selection.photoIds,
+                selectedFolders = selection.photoFolders,
+                hasStorageAccess = hasStorageAccess,
+                onAllowAccess = onAllowAccess,
+                onFoldersMode = onPhotoFoldersMode,
+                onSelectedMode = onPhotoSelectedMode,
+                onChoose = onChoosePhotos,
+                onRemove = onRemovePhoto,
+                onPlay = onPlayPhoto,
+                onSaveFolders = onSavePhotoFolders,
+            )
+            MediaShareCard(
+                kind = MediaKind.MUSIC,
+                mode = selection.musicMode,
+                selectedIds = selection.musicIds,
+                selectedFolders = selection.musicFolders,
+                hasStorageAccess = hasStorageAccess,
+                onAllowAccess = onAllowAccess,
+                onFoldersMode = onMusicFoldersMode,
+                onSelectedMode = onMusicSelectedMode,
+                onChoose = onChooseMusic,
+                onRemove = onRemoveMusic,
+                onPlay = onPlayMusic,
+                onSaveFolders = onSaveMusicFolders,
+            )
         }
     }
-    var showFolders by rememberSaveable { mutableStateOf(false) }
-    // The folders are only listed when they are shown (the mode is on, or the chooser is open).
-    val needFolders = hasStorageAccess && (selection.mode == ShareMode.FOLDERS || showFolders)
-    // null: still looking (or not needed yet); empty: looked, and there are none.
-    val folders by produceState<List<FolderInfo>?>(initialValue = null, needFolders) {
-        value = if (!needFolders) null else withContext(Dispatchers.IO) { queryFolders(context) }
+}
+
+@Composable
+private fun MediaShareCard(
+    kind: MediaKind,
+    mode: ShareMode,
+    selectedIds: Set<Long>,
+    selectedFolders: Set<Long>,
+    hasStorageAccess: Boolean,
+    onAllowAccess: () -> Unit,
+    onFoldersMode: () -> Unit,
+    onSelectedMode: () -> Unit,
+    onChoose: () -> Unit,
+    onRemove: (Long) -> Unit,
+    onPlay: (id: Long, name: String) -> Unit,
+    onSaveFolders: (Set<Long>) -> Unit,
+) {
+    val context = LocalContext.current
+    val total by produceState<Int?>(initialValue = null, hasStorageAccess, kind) {
+        value = if (!hasStorageAccess) null else withContext(Dispatchers.IO) {
+            when (kind) {
+                MediaKind.VIDEO -> countMediaItems(context, MediaStore.Video.Media.EXTERNAL_CONTENT_URI, MediaStore.Video.Media._ID)
+                MediaKind.PHOTO -> countMediaItems(context, MediaStore.Images.Media.EXTERNAL_CONTENT_URI, MediaStore.Images.Media._ID)
+                MediaKind.MUSIC -> countMediaItems(
+                    context,
+                    MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+                    MediaStore.Audio.Media._ID,
+                    "${MediaStore.Audio.Media.IS_MUSIC} != 0",
+                )
+            }
+        }
     }
-    val chosenFolders = folders.orEmpty().filter { it.id in selection.folders }
-    val shared = when (selection.mode) {
+
+    var showFolders by rememberSaveable(kind) { mutableStateOf(false) }
+    val needFolders = hasStorageAccess && (mode == ShareMode.FOLDERS || showFolders)
+    val folders by produceState<List<FolderInfo>?>(initialValue = null, needFolders, kind) {
+        value = if (!needFolders) null else withContext(Dispatchers.IO) {
+            when (kind) {
+                MediaKind.VIDEO -> queryFolders(context)
+                MediaKind.PHOTO -> queryPhotoFolders(context)
+                MediaKind.MUSIC -> queryMusicFolders(context)
+            }
+        }
+    }
+
+    val chosenFolders = folders.orEmpty().filter { it.id in selectedFolders }
+    val shared = when (mode) {
         ShareMode.ALL -> total
-        ShareMode.SELECTED -> selection.ids.size
+        ShareMode.SELECTED -> selectedIds.size
         ShareMode.FOLDERS -> if (needFolders && folders == null) null else chosenFolders.sumOf { it.count }
     }
 
     if (showFolders) {
-        FoldersDialog(folders, selection.folders, onDismiss = { showFolders = false }) { ids ->
+        val dialogTitle = when (kind) {
+            MediaKind.VIDEO -> "Share these folders"
+            MediaKind.PHOTO -> "Share these photo folders"
+            MediaKind.MUSIC -> "Share these music albums"
+        }
+        FoldersDialog(folders, selectedFolders, title = dialogTitle, onDismiss = { showFolders = false }) { ids ->
             showFolders = false
             onSaveFolders(ids)
         }
     }
 
-    // Photo state
-    val totalPhotos by produceState<Int?>(initialValue = null, hasStorageAccess && selection.shareExtras) {
-        value = if (!hasStorageAccess || !selection.shareExtras) null else withContext(Dispatchers.IO) {
-            runCatching {
-                context.contentResolver.query(
-                    MediaStore.Images.Media.EXTERNAL_CONTENT_URI, arrayOf(MediaStore.Images.Media._ID), null, null, null,
-                )?.use { it.count }
-            }.getOrNull()
-        }
+    val title = when (kind) {
+        MediaKind.VIDEO -> "Videos to share"
+        MediaKind.PHOTO -> "Photos to share"
+        MediaKind.MUSIC -> "Music to share"
     }
-    var showPhotoFolders by rememberSaveable { mutableStateOf(false) }
-    val needPhotoFolders = hasStorageAccess && selection.shareExtras && (selection.photoMode == ShareMode.FOLDERS || showPhotoFolders)
-    val photoFolders by produceState<List<FolderInfo>?>(initialValue = null, needPhotoFolders) {
-        value = if (!needPhotoFolders) null else withContext(Dispatchers.IO) { queryPhotoFolders(context) }
+    val itemNoun = when (kind) {
+        MediaKind.VIDEO -> "videos"
+        MediaKind.PHOTO -> "photos"
+        MediaKind.MUSIC -> "tracks"
     }
-    val chosenPhotoFolders = photoFolders.orEmpty().filter { it.id in selection.photoFolders }
-    val sharedPhotos = when (selection.photoMode) {
-        ShareMode.ALL -> totalPhotos
-        ShareMode.SELECTED -> selection.photoIds.size
-        ShareMode.FOLDERS -> if (needPhotoFolders && photoFolders == null) null else chosenPhotoFolders.sumOf { it.count }
+    val accessOff = when (kind) {
+        MediaKind.VIDEO -> "Video access is off"
+        MediaKind.PHOTO -> "Photo access is off"
+        MediaKind.MUSIC -> "Music access is off"
     }
 
-    if (showPhotoFolders) {
-        FoldersDialog(photoFolders, selection.photoFolders, title = "Share these photo folders", onDismiss = { showPhotoFolders = false }) { ids ->
-            showPhotoFolders = false
-            onSavePhotoFolders(ids)
-        }
-    }
-
-    // Music state
-    val totalMusic by produceState<Int?>(initialValue = null, hasStorageAccess && selection.shareExtras) {
-        value = if (!hasStorageAccess || !selection.shareExtras) null else withContext(Dispatchers.IO) {
-            runCatching {
-                context.contentResolver.query(
-                    MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, arrayOf(MediaStore.Audio.Media._ID),
-                    "${MediaStore.Audio.Media.IS_MUSIC} != 0", null, null,
-                )?.use { it.count }
-            }.getOrNull()
-        }
-    }
-    var showMusicFolders by rememberSaveable { mutableStateOf(false) }
-    val needMusicFolders = hasStorageAccess && selection.shareExtras && (selection.musicMode == ShareMode.FOLDERS || showMusicFolders)
-    val musicFolders by produceState<List<FolderInfo>?>(initialValue = null, needMusicFolders) {
-        value = if (!needMusicFolders) null else withContext(Dispatchers.IO) { queryMusicFolders(context) }
-    }
-    val chosenMusicFolders = musicFolders.orEmpty().filter { it.id in selection.musicFolders }
-    val sharedMusic = when (selection.musicMode) {
-        ShareMode.ALL -> totalMusic
-        ShareMode.SELECTED -> selection.musicIds.size
-        ShareMode.FOLDERS -> if (needMusicFolders && musicFolders == null) null else chosenMusicFolders.sumOf { it.count }
-    }
-
-    if (showMusicFolders) {
-        FoldersDialog(musicFolders, selection.musicFolders, title = "Share these music albums", onDismiss = { showMusicFolders = false }) { ids ->
-            showMusicFolders = false
-            onSaveMusicFolders(ids)
-        }
-    }
-
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        CasterCard(high = false) {
-            Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text("Videos to share", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                    Text(
-                        when {
-                            !hasStorageAccess -> "Video access is off"
-                            total == null || shared == null -> "Counting…"
-                            selection.mode == ShareMode.ALL -> "All $total videos are shared"
-                            else -> "$shared of $total videos shared"
-                        },
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    if (!hasStorageAccess) TextButton(onClick = onAllowAccess) { Text("Allow video access") }
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(
-                        selected = selection.mode == ShareMode.FOLDERS,
-                        onClick = { if (!hasStorageAccess) onAllowAccess() else if (selection.folders.isEmpty()) showFolders = true else onFoldersMode() },
-                        label = { Text("Folders") },
-                        modifier = Modifier.weight(1f),
-                    )
-                    FilterChip(selected = selection.mode == ShareMode.SELECTED, onClick = onSelected, label = { Text("Only some") }, modifier = Modifier.weight(1f))
-                }
-                when (selection.mode) {
-                    ShareMode.SELECTED -> ChosenVideos(selection.ids, onChoose, onRemove, onPlay)
-                    ShareMode.FOLDERS -> Column(modifier = Modifier.animateContentSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                "Shared folders · ${selection.folders.size}",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.weight(1f),
-                            )
-                            TextButton(onClick = { showFolders = true }) { Text("Change") }
-                        }
-                        chosenFolders.forEach { folder ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .background(MaterialTheme.colorScheme.surfaceContainerLow)
-                                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                Text(folder.name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                                Text("${folder.count} videos", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                        }
-                        Text(
-                            "New videos in these folders are shared automatically.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    ShareMode.ALL -> Unit
+    CasterCard(high = false) {
+        Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                Text(
+                    when {
+                        !hasStorageAccess -> accessOff
+                        total == null || shared == null -> "Counting…"
+                        mode == ShareMode.ALL -> "All $total $itemNoun are shared"
+                        else -> "$shared of $total $itemNoun shared"
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (kind == MediaKind.VIDEO && !hasStorageAccess) {
+                    TextButton(onClick = onAllowAccess) { Text("Allow video access") }
                 }
             }
-        }
-
-        if (selection.shareExtras) {
-            // Photos to share card (no "All" option)
-            CasterCard(high = false) {
-                Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text("Photos to share", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                        Text(
-                            when {
-                                !hasStorageAccess -> "Photo access is off"
-                                totalPhotos == null || sharedPhotos == null -> "Counting…"
-                                else -> "$sharedPhotos of $totalPhotos photos shared"
-                            },
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(
-                            selected = selection.photoMode == ShareMode.FOLDERS,
-                            onClick = { if (selection.photoFolders.isEmpty()) showPhotoFolders = true else onPhotoFoldersMode() },
-                            label = { Text("Folders") },
-                            modifier = Modifier.weight(1f),
-                        )
-                        FilterChip(
-                            selected = selection.photoMode == ShareMode.SELECTED,
-                            onClick = onPhotoSelectedMode,
-                            label = { Text("Only some") },
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-                    when (selection.photoMode) {
-                        ShareMode.SELECTED -> ChosenPhotos(selection.photoIds, onChoosePhotos, onRemovePhoto, onPlayPhoto)
-                        ShareMode.FOLDERS -> Column(modifier = Modifier.animateContentSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    "Shared photo folders · ${selection.photoFolders.size}",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                TextButton(onClick = { showPhotoFolders = true }) { Text("Change") }
-                            }
-                            chosenPhotoFolders.forEach { folder ->
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(14.dp))
-                                        .background(MaterialTheme.colorScheme.surfaceContainerLow)
-                                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                ) {
-                                    Text(folder.name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                                    Text("${folder.count} photos", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
-                            }
-                            Text(
-                                "New photos in these folders are shared automatically.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        ShareMode.ALL -> Unit
-                    }
-                }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(
+                    selected = mode == ShareMode.FOLDERS,
+                    onClick = {
+                        if (kind == MediaKind.VIDEO && !hasStorageAccess) onAllowAccess()
+                        else if (selectedFolders.isEmpty()) showFolders = true
+                        else onFoldersMode()
+                    },
+                    label = { Text("Folders") },
+                    modifier = Modifier.weight(1f),
+                )
+                FilterChip(
+                    selected = mode == ShareMode.SELECTED,
+                    onClick = onSelectedMode,
+                    label = { Text("Only some") },
+                    modifier = Modifier.weight(1f),
+                )
             }
-
-            // Music to share card (no "All" option)
-            CasterCard(high = false) {
-                Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text("Music to share", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            when (mode) {
+                ShareMode.SELECTED -> ChosenMediaList(kind, selectedIds, onChoose, onRemove, onPlay)
+                ShareMode.FOLDERS -> Column(modifier = Modifier.animateContentSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val folderLabel = when (kind) {
+                        MediaKind.VIDEO -> "Shared folders"
+                        MediaKind.PHOTO -> "Shared photo folders"
+                        MediaKind.MUSIC -> "Shared music albums"
+                    }
+                    val autoHint = when (kind) {
+                        MediaKind.VIDEO -> "New videos in these folders are shared automatically."
+                        MediaKind.PHOTO -> "New photos in these folders are shared automatically."
+                        MediaKind.MUSIC -> "New tracks in these albums are shared automatically."
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
-                            when {
-                                !hasStorageAccess -> "Music access is off"
-                                totalMusic == null || sharedMusic == null -> "Counting…"
-                                else -> "$sharedMusic of $totalMusic tracks shared"
-                            },
-                            style = MaterialTheme.typography.bodyMedium,
+                            "$folderLabel · ${selectedFolders.size}",
+                            style = MaterialTheme.typography.labelLarge,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(
-                            selected = selection.musicMode == ShareMode.FOLDERS,
-                            onClick = { if (selection.musicFolders.isEmpty()) showMusicFolders = true else onMusicFoldersMode() },
-                            label = { Text("Folders") },
                             modifier = Modifier.weight(1f),
                         )
-                        FilterChip(
-                            selected = selection.musicMode == ShareMode.SELECTED,
-                            onClick = onMusicSelectedMode,
-                            label = { Text("Only some") },
-                            modifier = Modifier.weight(1f),
-                        )
+                        TextButton(onClick = { showFolders = true }) { Text("Change") }
                     }
-                    when (selection.musicMode) {
-                        ShareMode.SELECTED -> ChosenMusic(selection.musicIds, onChooseMusic, onRemoveMusic, onPlayMusic)
-                        ShareMode.FOLDERS -> Column(modifier = Modifier.animateContentSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    "Shared music albums · ${selection.musicFolders.size}",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                TextButton(onClick = { showMusicFolders = true }) { Text("Change") }
-                            }
-                            chosenMusicFolders.forEach { folder ->
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(14.dp))
-                                        .background(MaterialTheme.colorScheme.surfaceContainerLow)
-                                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                ) {
-                                    Text(folder.name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                                    Text("${folder.count} tracks", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
-                            }
-                            Text(
-                                "New tracks in these albums are shared automatically.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                    chosenFolders.forEach { folder ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(folder.name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                            Text("${folder.count} $itemNoun", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
-                        ShareMode.ALL -> Unit
                     }
+                    Text(autoHint, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
+                ShareMode.ALL -> Unit
             }
         }
     }
@@ -582,7 +520,7 @@ private fun FoldersDialog(
     onSave: (Set<Long>) -> Unit,
 ) {
     var picked by rememberSaveable { mutableStateOf(saved.toList()) }
-    androidx.compose.material3.AlertDialog(
+    AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
         text = {
@@ -602,7 +540,7 @@ private fun FoldersDialog(
                                 .padding(vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            androidx.compose.material3.Checkbox(checked = on, onCheckedChange = null)
+                            Checkbox(checked = on, onCheckedChange = null)
                             Column(modifier = Modifier.padding(start = 12.dp)) {
                                 Text(folder.name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Text("${folder.count} items", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -618,92 +556,101 @@ private fun FoldersDialog(
     )
 }
 
-private data class ChosenVideo(val id: Long, val name: String, val durationMs: Long, val size: Long)
-
-/** How many chosen videos are listed before "Show all". */
+/** How many chosen items are listed before "Show all". */
 private const val CHOSEN_SHOWN = 4
 
-/**
- * The videos that were chosen with "Only some", listed right here: each with a thumbnail and a button to take it out, and one
- * "Add more" to choose others. Only the chosen ids are looked up (one query per 400), never the whole gallery.
- */
 @Composable
-private fun ChosenVideos(ids: Set<Long>, onAdd: () -> Unit, onRemove: (Long) -> Unit, onPlay: (Long, String) -> Unit) {
+private fun ChosenMediaList(
+    kind: MediaKind,
+    ids: Set<Long>,
+    onAdd: () -> Unit,
+    onRemove: (Long) -> Unit,
+    onPlay: (Long, String) -> Unit,
+) {
     val context = LocalContext.current
-    val chosen by produceState<List<ChosenVideo>?>(initialValue = null, ids) {
+    val chosen by produceState<List<ChosenMediaItem>?>(initialValue = null, ids, kind) {
         value = if (ids.isEmpty()) emptyList() else withContext(Dispatchers.IO) {
-            runCatching {
-                ids.toList().chunked(400).flatMap { part ->
-                    // The ids are numbers, written straight into the query: nothing typed by anyone can end up in it.
-                    context.contentResolver.query(
-                        MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
-                        arrayOf(
-                            MediaStore.Video.Media._ID, MediaStore.Video.Media.DISPLAY_NAME,
-                            MediaStore.Video.Media.DURATION, MediaStore.Video.Media.SIZE,
-                        ),
-                        "${MediaStore.Video.Media._ID} IN (${part.joinToString(",")})", null,
-                        "${MediaStore.Video.Media.DATE_ADDED} DESC",
-                    )?.use { c ->
-                        buildList {
-                            while (c.moveToNext()) add(ChosenVideo(c.getLong(0), c.getString(1) ?: "video", c.getLong(2), c.getLong(3)))
-                        }
-                    }.orEmpty()
-                }
-            }.getOrDefault(emptyList())
+            queryChosenItems(context, kind, ids)
         }
     }
-    var expanded by rememberSaveable { mutableStateOf(false) }
+    var expanded by rememberSaveable(kind) { mutableStateOf(false) }
     val list = chosen.orEmpty()
     val scheme = MaterialTheme.colorScheme
+
+    val emptyLabel = when (kind) {
+        MediaKind.VIDEO -> "No videos chosen yet"
+        MediaKind.PHOTO -> "No photos chosen yet"
+        MediaKind.MUSIC -> "No tracks chosen yet"
+    }
+    val chosenPrefix = when (kind) {
+        MediaKind.VIDEO -> "Chosen videos"
+        MediaKind.PHOTO -> "Chosen photos"
+        MediaKind.MUSIC -> "Chosen music"
+    }
+    val addLabel = when (kind) {
+        MediaKind.VIDEO -> "Choose videos"
+        MediaKind.PHOTO -> "Choose photos"
+        MediaKind.MUSIC -> "Choose music"
+    }
 
     Column(modifier = Modifier.animateContentSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
-                if (ids.isEmpty()) "No videos chosen yet" else "Chosen videos · ${ids.size}",
+                if (ids.isEmpty()) emptyLabel else "$chosenPrefix · ${ids.size}",
                 style = MaterialTheme.typography.labelLarge,
                 color = scheme.onSurfaceVariant,
                 modifier = Modifier.weight(1f),
             )
-            TextButton(onClick = onAdd) { Text(if (ids.isEmpty()) "Choose videos" else "Add more") }
+            TextButton(onClick = onAdd) { Text(if (ids.isEmpty()) addLabel else "Add more") }
         }
-        if (ids.isNotEmpty()) {
+        if (kind == MediaKind.VIDEO && ids.isNotEmpty()) {
             Text("Tap a video to play it on the connected Chromecast.", style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
         }
         val shown = if (expanded) list else list.take(CHOSEN_SHOWN)
-        shown.forEach { video ->
-            key(video.id) {
-                val resumePoint = remember(video.id) { ResumeStore.get(video.id) }
+        shown.forEach { item ->
+            key(item.id) {
+                val resumePoint = if (kind == MediaKind.VIDEO) remember(item.id) { ResumeStore.get(item.id) } else null
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(14.dp))
                         .background(scheme.surfaceContainerLow)
-                        .clickable { onPlay(video.id, video.name) } // plays it on the connected Chromecast
-                        .padding(start = 6.dp, top = 6.dp, bottom = 6.dp, end = 2.dp),
+                        .clickable { onPlay(item.id, item.name) }
+                        .padding(
+                            start = if (kind == MediaKind.MUSIC) 12.dp else 6.dp,
+                            top = if (kind == MediaKind.MUSIC) 8.dp else 6.dp,
+                            bottom = if (kind == MediaKind.MUSIC) 8.dp else 6.dp,
+                            end = 2.dp,
+                        ),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Thumbnail(video.id)
+                    when (kind) {
+                        MediaKind.VIDEO -> Thumbnail(item.id, kind = "v")
+                        MediaKind.PHOTO -> Thumbnail(item.id, kind = "i")
+                        MediaKind.MUSIC -> Unit
+                    }
                     Column(modifier = Modifier.weight(1f)) {
-                        Text(video.name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(
-                            formatDuration(video.durationMs) + " · " + formatSize(video.size),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = scheme.onSurfaceVariant,
-                        )
+                        Text(item.name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        val meta = if (kind == MediaKind.PHOTO) {
+                            formatBytes(item.size)
+                        } else {
+                            "${formatDuration(item.durationMs)} · ${formatBytes(item.size)}"
+                        }
+                        Text(meta, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
                         if (resumePoint != null && resumePoint.durationSec > 0) {
                             val frac = (resumePoint.positionSec.toFloat() / resumePoint.durationSec).coerceIn(0f, 1f)
-                            androidx.compose.foundation.layout.Spacer(Modifier.height(4.dp))
+                            Spacer(Modifier.height(4.dp))
                             LinearProgressIndicator(
                                 progress = { frac },
-                                modifier = Modifier.fillMaxWidth().height(3.dp).clip(androidx.compose.foundation.shape.RoundedCornerShape(1.5.dp)),
+                                modifier = Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(1.5.dp)),
                                 color = scheme.primary.copy(alpha = 0.65f),
                                 trackColor = scheme.outlineVariant.copy(alpha = 0.3f),
                             )
                         }
                     }
-                    IconButton(onClick = { onRemove(video.id) }) {
-                        Icon(Icons.Filled.Close, contentDescription = "Remove ${video.name}", tint = scheme.onSurfaceVariant)
+                    IconButton(onClick = { onRemove(item.id) }) {
+                        Icon(Icons.Filled.Close, contentDescription = "Remove ${item.name}", tint = scheme.onSurfaceVariant)
                     }
                 }
             }
@@ -716,142 +663,58 @@ private fun ChosenVideos(ids: Set<Long>, onAdd: () -> Unit, onRemove: (Long) -> 
     }
 }
 
-private data class ChosenPhoto(val id: Long, val name: String, val size: Long)
-
-@Composable
-private fun ChosenPhotos(ids: Set<Long>, onAdd: () -> Unit, onRemove: (Long) -> Unit, onPlay: (Long, String) -> Unit) {
-    val context = LocalContext.current
-    val chosen by produceState<List<ChosenPhoto>?>(initialValue = null, ids) {
-        value = if (ids.isEmpty()) emptyList() else withContext(Dispatchers.IO) {
-            runCatching {
-                ids.toList().chunked(400).flatMap { part ->
-                    context.contentResolver.query(
-                        MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-                        arrayOf(MediaStore.Images.Media._ID, MediaStore.Images.Media.DISPLAY_NAME, MediaStore.Images.Media.SIZE),
-                        "${MediaStore.Images.Media._ID} IN (${part.joinToString(",")})", null,
-                        "${MediaStore.Images.Media.DATE_ADDED} DESC",
-                    )?.use { c ->
-                        buildList {
-                            while (c.moveToNext()) add(ChosenPhoto(c.getLong(0), c.getString(1) ?: "photo", c.getLong(2)))
-                        }
-                    }.orEmpty()
-                }
-            }.getOrDefault(emptyList())
-        }
-    }
-    var expanded by rememberSaveable { mutableStateOf(false) }
-    val list = chosen.orEmpty()
-    val scheme = MaterialTheme.colorScheme
-
-    Column(modifier = Modifier.animateContentSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                if (ids.isEmpty()) "No photos chosen yet" else "Chosen photos · ${ids.size}",
-                style = MaterialTheme.typography.labelLarge,
-                color = scheme.onSurfaceVariant,
-                modifier = Modifier.weight(1f),
+private fun queryChosenItems(context: Context, kind: MediaKind, ids: Set<Long>): List<ChosenMediaItem> = runCatching {
+    val uri: Uri
+    val projection: Array<String>
+    val fallbackName: String
+    when (kind) {
+        MediaKind.VIDEO -> {
+            uri = MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+            projection = arrayOf(
+                MediaStore.Video.Media._ID,
+                MediaStore.Video.Media.DISPLAY_NAME,
+                MediaStore.Video.Media.DURATION,
+                MediaStore.Video.Media.SIZE,
             )
-            TextButton(onClick = onAdd) { Text(if (ids.isEmpty()) "Choose photos" else "Add more") }
+            fallbackName = "video"
         }
-        val shown = if (expanded) list else list.take(CHOSEN_SHOWN)
-        shown.forEach { photo ->
-            key(photo.id) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(scheme.surfaceContainerLow)
-                        .clickable { onPlay(photo.id, photo.name) }
-                        .padding(start = 6.dp, top = 6.dp, bottom = 6.dp, end = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Thumbnail(photo.id)
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(photo.name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(formatSize(photo.size), style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
-                    }
-                    IconButton(onClick = { onRemove(photo.id) }) {
-                        Icon(Icons.Filled.Close, contentDescription = "Remove ${photo.name}", tint = scheme.onSurfaceVariant)
-                    }
-                }
-            }
-        }
-        if (list.size > CHOSEN_SHOWN) {
-            TextButton(onClick = { expanded = !expanded }, modifier = Modifier.fillMaxWidth()) {
-                Text(if (expanded) "Show fewer" else "Show all ${list.size}")
-            }
-        }
-    }
-}
-
-private data class ChosenMusic(val id: Long, val name: String, val durationMs: Long, val size: Long)
-
-@Composable
-private fun ChosenMusic(ids: Set<Long>, onAdd: () -> Unit, onRemove: (Long) -> Unit, onPlay: (Long, String) -> Unit) {
-    val context = LocalContext.current
-    val chosen by produceState<List<ChosenMusic>?>(initialValue = null, ids) {
-        value = if (ids.isEmpty()) emptyList() else withContext(Dispatchers.IO) {
-            runCatching {
-                ids.toList().chunked(400).flatMap { part ->
-                    context.contentResolver.query(
-                        MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
-                        arrayOf(
-                            MediaStore.Audio.Media._ID, MediaStore.Audio.Media.TITLE,
-                            MediaStore.Audio.Media.DURATION, MediaStore.Audio.Media.SIZE,
-                        ),
-                        "${MediaStore.Audio.Media._ID} IN (${part.joinToString(",")})", null,
-                        "${MediaStore.Audio.Media.DATE_ADDED} DESC",
-                    )?.use { c ->
-                        buildList {
-                            while (c.moveToNext()) add(ChosenMusic(c.getLong(0), c.getString(1) ?: "track", c.getLong(2), c.getLong(3)))
-                        }
-                    }.orEmpty()
-                }
-            }.getOrDefault(emptyList())
-        }
-    }
-    var expanded by rememberSaveable { mutableStateOf(false) }
-    val list = chosen.orEmpty()
-    val scheme = MaterialTheme.colorScheme
-
-    Column(modifier = Modifier.animateContentSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                if (ids.isEmpty()) "No tracks chosen yet" else "Chosen music · ${ids.size}",
-                style = MaterialTheme.typography.labelLarge,
-                color = scheme.onSurfaceVariant,
-                modifier = Modifier.weight(1f),
+        MediaKind.PHOTO -> {
+            uri = MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+            projection = arrayOf(
+                MediaStore.Images.Media._ID,
+                MediaStore.Images.Media.DISPLAY_NAME,
+                MediaStore.Images.Media.SIZE,
             )
-            TextButton(onClick = onAdd) { Text(if (ids.isEmpty()) "Choose music" else "Add more") }
+            fallbackName = "photo"
         }
-        val shown = if (expanded) list else list.take(CHOSEN_SHOWN)
-        shown.forEach { track ->
-            key(track.id) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(scheme.surfaceContainerLow)
-                        .clickable { onPlay(track.id, track.name) }
-                        .padding(start = 12.dp, top = 8.dp, bottom = 8.dp, end = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(track.name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(formatDuration(track.durationMs) + " · " + formatSize(track.size), style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
-                    }
-                    IconButton(onClick = { onRemove(track.id) }) {
-                        Icon(Icons.Filled.Close, contentDescription = "Remove ${track.name}", tint = scheme.onSurfaceVariant)
+        MediaKind.MUSIC -> {
+            uri = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+            projection = arrayOf(
+                MediaStore.Audio.Media._ID,
+                MediaStore.Audio.Media.TITLE,
+                MediaStore.Audio.Media.DURATION,
+                MediaStore.Audio.Media.SIZE,
+            )
+            fallbackName = "track"
+        }
+    }
+    ids.toList().chunked(400).flatMap { part ->
+        context.contentResolver.query(
+            uri,
+            projection,
+            "${MediaStore.MediaColumns._ID} IN (${part.joinToString(",")})",
+            null,
+            "${MediaStore.MediaColumns.DATE_ADDED} DESC",
+        )?.use { c ->
+            buildList {
+                while (c.moveToNext()) {
+                    if (kind == MediaKind.PHOTO) {
+                        add(ChosenMediaItem(c.getLong(0), c.getString(1) ?: fallbackName, 0L, c.getLong(2)))
+                    } else {
+                        add(ChosenMediaItem(c.getLong(0), c.getString(1) ?: fallbackName, c.getLong(2), c.getLong(3)))
                     }
                 }
             }
-        }
-        if (list.size > CHOSEN_SHOWN) {
-            TextButton(onClick = { expanded = !expanded }, modifier = Modifier.fillMaxWidth()) {
-                Text(if (expanded) "Show fewer" else "Show all ${list.size}")
-            }
-        }
+        }.orEmpty()
     }
-}
+}.getOrDefault(emptyList())

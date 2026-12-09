@@ -28,6 +28,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
@@ -112,9 +113,13 @@ object CastController {
         val positionSec: Int,
         val baseUrl: String,
         val muted: Boolean,
+        val autoReattach: Boolean = false,
     )
 
     @Volatile private var pendingReconnect: PendingReconnect? = null
+    @Volatile private var userStopping = false
+    @Volatile private var autoReconnectAttempts = 0
+    private const val MAX_AUTO_RECONNECT = 3
 
     private var appContext: Context? = null
     private var router: MediaRouter? = null
@@ -133,11 +138,30 @@ object CastController {
         override fun onSessionStarted(session: CastSession, sessionId: String) = attach(session)
         override fun onSessionResumed(session: CastSession, wasSuspended: Boolean) = attach(session)
         override fun onSessionEnded(session: CastSession, error: Int) {
-            val pending = pendingReconnect
+            val wasUserStopping = userStopping
+            userStopping = false
+            val current = _state.value
+            var pending = pendingReconnect
+            if (pending == null &&
+                !wasUserStopping &&
+                error != 0 &&
+                current.deviceId != null &&
+                MediaServerService.state.value is ServerState.Running &&
+                autoReconnectAttempts < MAX_AUTO_RECONNECT
+            ) {
+                autoReconnectAttempts++
+                appContext?.let {
+                    mano.algo.caster.CrashLog.note(it, "Cast session ended (error=$error), reconnecting ($autoReconnectAttempts/$MAX_AUTO_RECONNECT)")
+                }
+                pending = buildPendingReconnect(current, autoReattach = true)
+                pendingReconnect = pending
+            }
             detach()
             if (pending != null) {
+                val target = pending
                 background.launch(Dispatchers.Main) {
-                    connectPendingRoute(pending)
+                    if (target.autoReattach) delay(1_200L)
+                    connectPendingRoute(target)
                 }
             }
         }
@@ -152,12 +176,19 @@ object CastController {
             pendingReconnect = null
             detach()
         }
-        override fun onSessionSuspended(session: CastSession, reason: Int) {}
+        override fun onSessionSuspended(session: CastSession, reason: Int) {
+            appContext?.let { mano.algo.caster.CrashLog.note(it, "Cast session suspended (reason=$reason)") }
+        }
     }
 
     /** Safe to call often. Without Google Play services the Cast library can't start, so Chromecast is reported unavailable. */
     fun init(context: Context) {
-        if (castContext != null) return
+        if (castContext != null) {
+            if (client == null && directSession == null) {
+                castContext?.sessionManager?.currentCastSession?.let(::attach)
+            }
+            return
+        }
         if (appContext == null) {
             appContext = context.applicationContext
             _recent.value = loadRecent(context.applicationContext)
@@ -185,13 +216,24 @@ object CastController {
             it.addProgressListener(progress, 1_000L)
         }
         val device = session.castDevice
-        if (device != null) rememberDevice(device.deviceId, device.friendlyName ?: "Chromecast")
+        if (device != null) {
+            rememberDevice(device.deviceId, device.friendlyName ?: "Chromecast")
+            @Suppress("DEPRECATION")
+            device.inetAddress?.hostAddress?.takeIf { it.isNotBlank() }?.let { host ->
+                saveDirectHost(device.deviceId, host)
+            }
+        }
+        autoReconnectAttempts = 0
         _state.value = State(device = device?.friendlyName ?: "Chromecast", deviceId = device?.deviceId)
         val pending = pendingReconnect
         val ctx = appContext
         if (pending != null && ctx != null && client != null) {
             pendingReconnect = null
-            restorePlayback(ctx, pending)
+            if (pending.autoReattach && hasLoadedMedia()) {
+                refresh()
+            } else {
+                restorePlayback(ctx, pending)
+            }
         } else {
             refresh()
         }
@@ -644,20 +686,26 @@ object CastController {
     /** Connects directly over Cast v2 TLS (port 8009), bypassing Google Play services' Wi-Fi-only discovery. */
     fun connectDirect(context: Context, device: DirectCastDevice) {
         init(context)
-        castContext?.sessionManager?.endCurrentSession(true)
+        if (castContext?.sessionManager?.currentCastSession != null) {
+            userStopping = true
+            castContext?.sessionManager?.endCurrentSession(true)
+        }
         directSession?.let { old ->
             directSession = null
             background.launch { runCatching { old.stopAndClose() } }
         }
+        userStopping = false
         saveDirectHost(device.id, device.host)
         _state.value = State(device = device.name, deviceId = device.id)
         val appId = DirectCastSession.receiverAppId(context.applicationContext)
+        var everConnected = false
         lateinit var session: DirectCastSession
         session = DirectCastSession(
             device = device,
             appId = appId,
             onStatus = { status ->
                 if (directSession !== session) return@DirectCastSession
+                autoReconnectAttempts = 0
                 _state.value = _state.value.copy(
                     title = status.title ?: _state.value.title,
                     kind = _currentKind.value,
@@ -677,18 +725,49 @@ object CastController {
             onClosed = { err ->
                 if (directSession === session) {
                     directSession = null
-                    _state.value = if (err != null) State(error = err) else State()
+                    val wasUserStopping = userStopping
+                    userStopping = false
+                    val current = _state.value
+                    if (!wasUserStopping &&
+                        everConnected &&
+                        MediaServerService.state.value is ServerState.Running &&
+                        autoReconnectAttempts < MAX_AUTO_RECONNECT
+                    ) {
+                        autoReconnectAttempts++
+                        appContext?.let {
+                            mano.algo.caster.CrashLog.note(it, "Direct cast dropped, reconnecting ($autoReconnectAttempts/$MAX_AUTO_RECONNECT)")
+                        }
+                        val pending = buildPendingReconnect(current.copy(deviceId = device.id, device = device.name), autoReattach = true)
+                        pendingReconnect = pending
+                        background.launch {
+                            delay(1_200L)
+                            if (pendingReconnect === pending) {
+                                connectDirect(context.applicationContext, device)
+                            }
+                        }
+                    } else {
+                        _state.value = if (err != null) State(error = err) else State()
+                    }
                 }
             },
         )
         directSession = session
         background.launch {
             if (session.connect()) {
+                everConnected = true
+                autoReconnectAttempts = 0
                 rememberDevice(device.id, device.name)
                 val pending = pendingReconnect
                 if (pending != null && pending.deviceId == device.id && directSession === session) {
                     pendingReconnect = null
-                    restorePlayback(context.applicationContext, pending)
+                    if (pending.autoReattach) {
+                        delay(800L)
+                        if (directSession === session && !session.hasActiveMedia()) {
+                            restorePlayback(context.applicationContext, pending)
+                        }
+                    } else {
+                        restorePlayback(context.applicationContext, pending)
+                    }
                 }
             } else if (pendingReconnect?.deviceId == device.id) {
                 pendingReconnect = null
@@ -696,14 +775,8 @@ object CastController {
         }
     }
 
-    /**
-     * Restores the previous Chromecast connection (for example after the TV's Home button exited the Cast app)
-     * and resumes playback where it left off with the previously selected items and setup.
-     */
-    fun reconnect(context: Context) {
-        init(context)
-        val current = _state.value
-        val deviceId = current.deviceId ?: return
+    private fun buildPendingReconnect(current: State, autoReattach: Boolean): PendingReconnect {
+        val deviceId = current.deviceId.orEmpty()
         val deviceName = current.device ?: "Chromecast"
         val items = _playlist.value
         val index = _currentIndex.value.coerceIn(0, (items.size - 1).coerceAtLeast(0))
@@ -715,7 +788,7 @@ object CastController {
             current.positionSec,
             currentItem?.let { if (it.kind == "v") ResumeStore.get(it.id)?.positionSec else null } ?: 0,
         )
-        val pending = PendingReconnect(
+        return PendingReconnect(
             deviceId = deviceId,
             deviceName = deviceName,
             items = items,
@@ -723,11 +796,24 @@ object CastController {
             positionSec = resumeSec,
             baseUrl = baseUrl,
             muted = current.muted,
+            autoReattach = autoReattach,
         )
+    }
+
+    /**
+     * Restores the previous Chromecast connection (for example after the TV's Home button exited the Cast app)
+     * and resumes playback where it left off with the previously selected items and setup.
+     */
+    fun reconnect(context: Context) {
+        init(context)
+        val current = _state.value
+        if (current.deviceId == null) return
+        val pending = buildPendingReconnect(current, autoReattach = false)
         pendingReconnect = pending
 
         val currentDirect = directSession
         if (currentDirect != null) {
+            userStopping = true
             connectDirect(context, currentDirect.device)
             return
         }
@@ -735,6 +821,7 @@ object CastController {
         val sm = castContext?.sessionManager
         if (sm?.currentCastSession != null) {
             // Ending the stale GMS CastSession triggers onSessionEnded, which re-selects the route.
+            userStopping = true
             sm.endCurrentSession(true)
             return
         }
@@ -860,6 +947,8 @@ object CastController {
 
     /** Stops the video and disconnects from the Chromecast. */
     fun stop() {
+        userStopping = true
+        autoReconnectAttempts = 0
         pendingReconnect = null
         _playlist.value = emptyList()
         _currentIndex.value = 0
@@ -868,8 +957,15 @@ object CastController {
             directSession = null
             background.launch { runCatching { s.stopAndClose() } }
             _state.value = State()
+            userStopping = false
             return
         }
-        castContext?.sessionManager?.endCurrentSession(true)
+        val sm = castContext?.sessionManager
+        if (sm?.currentCastSession != null) {
+            sm.endCurrentSession(true)
+        } else {
+            userStopping = false
+            _state.value = State()
+        }
     }
 }

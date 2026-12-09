@@ -301,7 +301,7 @@ internal class DirectCastSession(
             LanNetwork.bind(plain)
             plain.connect(InetSocketAddress(device.host, CAST_PORT), 4_000)
             val ssl = TRUST_ALL_SSL_CONTEXT.socketFactory.createSocket(plain, device.host, CAST_PORT, true) as SSLSocket
-            ssl.soTimeout = 0
+            ssl.soTimeout = 15_000
             ssl.startHandshake()
             socket = ssl
             output = ssl.outputStream
@@ -341,7 +341,15 @@ internal class DirectCastSession(
         }
         val tid = transportId ?: return null
         send(tid, NS_CONNECTION, """{"type":"CONNECT"}""")
+        send(tid, NS_MEDIA, """{"type":"GET_STATUS","requestId":${requestIds.getAndIncrement()}}""")
         return tid
+    }
+
+    fun requestMediaStatus() {
+        val tid = transportId ?: return
+        runCatching {
+            send(tid, NS_MEDIA, """{"type":"GET_STATUS","requestId":${requestIds.getAndIncrement()}}""")
+        }
     }
 
     fun load(media: JSONObject, autoplay: Boolean = true, currentTimeSec: Double? = null, activeTrackIds: LongArray? = null) {
@@ -466,7 +474,9 @@ internal class DirectCastSession(
                     if (closed.get()) break
                     send(RECEIVER_ID, NS_HEARTBEAT, """{"type":"PING"}""")
                 }
+            } catch (_: InterruptedException) {
             } catch (_: Throwable) {
+                close("Lost connection to ${device.name}.")
             }
         }, "cast-heartbeat").apply { isDaemon = true }.start()
     }

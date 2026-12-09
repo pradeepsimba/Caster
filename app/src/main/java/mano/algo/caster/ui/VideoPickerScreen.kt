@@ -90,16 +90,7 @@ internal fun queryVideos(context: Context): List<PickerVideo> {
     return result
 }
 
-internal fun formatDuration(ms: Long): String {
-    val total = ms / 1000
-    val h = total / 3600
-    val m = total % 3600 / 60
-    val s = total % 60
-    return if (h > 0) "%d:%02d:%02d".format(h, m, s) else "%d:%02d".format(m, s)
-}
-
-internal fun formatSize(bytes: Long): String =
-    if (bytes >= 1_000_000_000) "%.1f GB".format(bytes / 1e9) else "${maxOf(1L, bytes / 1_000_000)} MB"
+// Formatting helpers live in Formatters.kt.
 
 /** Full-screen list of the phone's videos with checkboxes; [onDone] receives the chosen MediaStore ids. */
 @Composable
@@ -197,7 +188,7 @@ private fun VideoRow(video: PickerVideo, checked: Boolean?, onToggle: () -> Unit
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(video.name, style = MaterialTheme.typography.bodyLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
             Text(
-                "${formatDuration(video.durationMs)} · ${formatSize(video.size)}",
+                "${formatDuration(video.durationMs)} · ${formatBytes(video.size)}",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -275,21 +266,21 @@ fun CastPickerScreen(
     val videos by produceState<List<PickerItem>?>(initialValue = null) {
         value = withContext(Dispatchers.IO) {
             queryVideos(context).filter { mano.algo.caster.server.ShareSettings.isAllowed(it.id, it.bucketId) }
-                .map { PickerItem(it.id, it.name, "${formatDuration(it.durationMs)} · ${formatSize(it.size)}", "v") }
+                .map { PickerItem(it.id, it.name, "${formatDuration(it.durationMs)} · ${formatBytes(it.size)}", "v") }
         }
     }
 
     val photos by produceState<List<PickerItem>?>(initialValue = null, selection.shareExtras) {
         value = if (!selection.shareExtras) emptyList() else withContext(Dispatchers.IO) {
             queryPhotos(context).filter { mano.algo.caster.server.ShareSettings.isPhotoAllowed(it.id, it.bucketId) }
-                .map { PickerItem(it.id, it.name, formatSize(it.size), "i") }
+                .map { PickerItem(it.id, it.name, formatBytes(it.size), "i") }
         }
     }
 
     val music by produceState<List<PickerItem>?>(initialValue = null, selection.shareExtras) {
         value = if (!selection.shareExtras) emptyList() else withContext(Dispatchers.IO) {
             queryMusic(context).filter { mano.algo.caster.server.ShareSettings.isMusicAllowed(it.id, it.albumId) }
-                .map { PickerItem(it.id, it.name, "${formatDuration(it.durationMs)} · ${formatSize(it.size)}", "a") }
+                .map { PickerItem(it.id, it.name, "${formatDuration(it.durationMs)} · ${formatBytes(it.size)}", "a") }
         }
     }
 
@@ -514,7 +505,7 @@ fun PhotoPickerScreen(
                             Spacer(Modifier.width(14.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(photo.name, style = MaterialTheme.typography.bodyLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                Text(formatSize(photo.size), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(formatBytes(photo.size), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                             Checkbox(checked = photo.id in selected, onCheckedChange = null)
                         }
@@ -618,7 +609,7 @@ fun MusicPickerScreen(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(track.name, style = MaterialTheme.typography.bodyLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                Text("${formatDuration(track.durationMs)} · ${formatSize(track.size)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text("${formatDuration(track.durationMs)} · ${formatBytes(track.size)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                             Checkbox(checked = track.id in selected, onCheckedChange = null)
                         }

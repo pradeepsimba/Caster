@@ -64,6 +64,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import mano.algo.caster.remote.AuthMethod
@@ -307,8 +308,8 @@ private fun ConnectionCard(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Surface(
-                shape = CircleShape,
-                color = badgeColor.copy(alpha = 0.16f),
+                shape = RoundedCornerShape(14.dp),
+                color = badgeColor.copy(alpha = 0.14f),
                 modifier = Modifier.size(44.dp),
             ) {
                 Box(contentAlignment = Alignment.Center) {
@@ -328,12 +329,16 @@ private fun ConnectionCard(
                     text = profile.displayTitle(),
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
                 Spacer(Modifier.height(2.dp))
                 Text(
                     text = profile.summarySubtitle(),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
 
@@ -375,15 +380,7 @@ private fun ConnectionEditorDialog(
     val context = LocalContext.current
     var protocol by remember { mutableStateOf(initial?.protocol ?: initialProtocol) }
     var name by remember { mutableStateOf(initial?.name ?: "") }
-    var host by remember {
-        mutableStateOf(
-            if (initial != null && initial.port != initial.protocol.defaultPort) {
-                "${initial.host}:${initial.port}"
-            } else {
-                initial?.host ?: ""
-            },
-        )
-    }
+    var host by remember { mutableStateOf(initial?.host ?: "") }
     var customPort by remember {
         mutableStateOf(
             if (initial != null && initial.port != initial.protocol.defaultPort) {
@@ -577,8 +574,22 @@ private fun ConnectionEditorDialog(
 
 private fun parseHostAndPort(raw: String): Pair<String, Int?> {
     val trimmed = raw.trim()
+    if (trimmed.startsWith('[')) {
+        val close = trimmed.indexOf(']')
+        if (close > 1) {
+            val ipv6 = trimmed.substring(1, close)
+            val rest = trimmed.substring(close + 1)
+            if (rest.startsWith(':')) {
+                val maybePort = rest.substring(1).toIntOrNull()
+                if (maybePort != null && maybePort in 1..65535) {
+                    return ipv6 to maybePort
+                }
+            }
+            return ipv6 to null
+        }
+    }
     val colon = trimmed.lastIndexOf(':')
-    if (colon > 0 && colon < trimmed.length - 1 && !trimmed.contains(']')) {
+    if (colon > 0 && colon < trimmed.length - 1 && trimmed.indexOf(':') == colon) {
         val maybePort = trimmed.substring(colon + 1).toIntOrNull()
         if (maybePort != null && maybePort in 1..65535) {
             return trimmed.substring(0, colon) to maybePort

@@ -781,43 +781,51 @@ fun CasterApp() {
             val sshState by SshSession.state.collectAsStateWithLifecycle()
             val rdpState by RdpSession.state.collectAsStateWithLifecycle()
             val serverConnected = sshState is SshSession.State.Connected || rdpState is RdpSession.State.Connected
-            Row(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.background)
-                    .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)))
-                    .padding(horizontal = 20.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    .background(MaterialTheme.colorScheme.surfaceContainerLow),
             ) {
-                Button(
-                    onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        showRemote = true
-                    },
-                    modifier = Modifier.weight(1f).height(42.dp),
-                    shape = RoundedCornerShape(14.dp),
-                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                androidx.compose.material3.HorizontalDivider(
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)))
+                        .padding(horizontal = 20.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    BadgedBox(badge = { if (connected) Badge(containerColor = LiveGreen) }) {
-                        Icon(RemoteIcon, contentDescription = null, modifier = Modifier.size(20.dp))
+                    Button(
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            showRemote = true
+                        },
+                        modifier = Modifier.weight(1f).height(46.dp),
+                        shape = RoundedCornerShape(16.dp),
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                    ) {
+                        BadgedBox(badge = { if (connected) Badge(containerColor = LiveGreen) }) {
+                            Icon(RemoteIcon, contentDescription = null, modifier = Modifier.size(20.dp))
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Text(if (connected) "TV · live" else "TV remote", style = MaterialTheme.typography.labelLarge)
                     }
-                    Spacer(Modifier.width(8.dp))
-                    Text(if (connected) "TV · live" else "TV remote", style = MaterialTheme.typography.labelLarge)
-                }
-                FilledTonalButton(
-                    onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        showConnections = true
-                    },
-                    modifier = Modifier.weight(1f).height(42.dp),
-                    shape = RoundedCornerShape(14.dp),
-                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-                ) {
-                    BadgedBox(badge = { if (serverConnected) Badge(containerColor = LiveGreen) }) {
-                        Icon(Icons.AutoMirrored.Filled.List, contentDescription = null, modifier = Modifier.size(20.dp))
+                    FilledTonalButton(
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            showConnections = true
+                        },
+                        modifier = Modifier.weight(1f).height(46.dp),
+                        shape = RoundedCornerShape(16.dp),
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                    ) {
+                        BadgedBox(badge = { if (serverConnected) Badge(containerColor = LiveGreen) }) {
+                            Icon(Icons.AutoMirrored.Filled.List, contentDescription = null, modifier = Modifier.size(20.dp))
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Text(if (serverConnected) "Servers · live" else "Servers / PC", style = MaterialTheme.typography.labelLarge)
                     }
-                    Spacer(Modifier.width(8.dp))
-                    Text(if (serverConnected) "Servers · live" else "Servers / PC", style = MaterialTheme.typography.labelLarge)
                 }
             }
         },
