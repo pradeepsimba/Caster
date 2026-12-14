@@ -967,7 +967,7 @@ fun CasterApp() {
                             ),
                         ),
                         shadowElevation = 18.dp,
-                        modifier = Modifier.fillMaxWidth().height(50.dp),
+                        modifier = Modifier.fillMaxWidth().height(54.dp),
                     ) {
                         Row(
                             modifier = Modifier.fillMaxSize().padding(horizontal = 6.dp),
@@ -989,15 +989,15 @@ fun CasterApp() {
                                     AppTab.TOOLS -> Icons.Filled.Build
                                 }
                                 val iconScale by animateFloatAsState(
-                                    targetValue = if (selected) 1.06f else 0.96f,
+                                    targetValue = if (selected) 1.05f else 0.96f,
                                     animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
                                     label = "footerIconScale",
                                 )
                                 Box(
                                     modifier = Modifier
-                                        .weight(1f)
-                                        .height(36.dp)
-                                        .clip(RoundedCornerShape(12.dp))
+                                        .weight(if (selected) 1.45f else 1f)
+                                        .height(40.dp)
+                                        .clip(RoundedCornerShape(13.dp))
                                         .then(
                                             if (selected) {
                                                 Modifier.background(Brush.horizontalGradient(listOf(Indigo40, WebDavCyan)))
@@ -1009,24 +1009,38 @@ fun CasterApp() {
                                         },
                                     contentAlignment = Alignment.Center,
                                 ) {
-                                    Box(
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                                         modifier = Modifier.graphicsLayer {
                                             scaleX = iconScale
                                             scaleY = iconScale
                                         },
                                     ) {
-                                        Icon(
-                                            imageVector = icon,
-                                            contentDescription = tab.label,
-                                            tint = if (selected) Color.White else scheme.onSurfaceVariant.copy(alpha = 0.78f),
-                                            modifier = Modifier.size(20.dp),
-                                        )
-                                        if (showDot && !selected) {
-                                            Box(
-                                                Modifier
-                                                    .align(Alignment.TopEnd)
-                                                    .size(6.dp)
-                                                    .background(LiveGreen, CircleShape),
+                                        Box {
+                                            Icon(
+                                                imageVector = icon,
+                                                contentDescription = tab.label,
+                                                tint = if (selected) Color.White else scheme.onSurfaceVariant.copy(alpha = 0.78f),
+                                                modifier = Modifier.size(20.dp),
+                                            )
+                                            if (showDot && !selected) {
+                                                Box(
+                                                    Modifier
+                                                        .align(Alignment.TopEnd)
+                                                        .size(6.dp)
+                                                        .background(LiveGreen, CircleShape),
+                                                )
+                                            }
+                                        }
+                                        if (selected) {
+                                            Text(
+                                                text = tab.label,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = Color.White,
+                                                maxLines = 1,
+                                                softWrap = false,
                                             )
                                         }
                                     }

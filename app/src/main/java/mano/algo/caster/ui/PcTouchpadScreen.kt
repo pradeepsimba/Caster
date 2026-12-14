@@ -78,6 +78,11 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -120,15 +125,22 @@ fun PcTouchpadScreen(
     val btState by BluetoothHidController.state.collectAsStateWithLifecycle()
     val remoteMode by PcRemoteController.mode.collectAsStateWithLifecycle()
     val wifiFileState by PcWifiFileBridge.state.collectAsStateWithLifecycle()
+    val pendingPair by PcWifiFileBridge.pendingPair.collectAsStateWithLifecycle()
     val dongleState by PcWifiDongleController.state.collectAsStateWithLifecycle()
+    val dongleDevices by PcWifiDongleController.devices.collectAsStateWithLifecycle()
     val serverState by MediaServerService.state.collectAsStateWithLifecycle()
     var textToType by remember { mutableStateOf("") }
     var touchpadOpen by rememberSaveable { mutableStateOf(true) }
     var showBtEnableDialog by remember { mutableStateOf(false) }
     var showDongleIpDialog by remember { mutableStateOf(false) }
-    var showFileDownloadDialog by remember { mutableStateOf(false) }
+    var showPairCodeDialog by remember { mutableStateOf(false) }
+    var showEnterCodeDialog by remember { mutableStateOf(false) }
+    var showQrScanner by remember { mutableStateOf(false) }
+    var codeInput by remember { mutableStateOf("") }
     var showFileDisconnectDialog by remember { mutableStateOf(false) }
+    val qrScope = rememberCoroutineScope()
     var pcRemoteMinimized by rememberSaveable { mutableStateOf(false) }
+    var pcControlMode by rememberSaveable { mutableStateOf(true) }
     var autoOpenedRemote by rememberSaveable { mutableStateOf(false) }
     var dongleIpInput by remember { mutableStateOf("") }
     val scheme = MaterialTheme.colorScheme
@@ -183,31 +195,144 @@ fun PcTouchpadScreen(
                 }
             }
 
-            // SSH-style Hero Header Card
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(24.dp))
-                    .background(Brush.linearGradient(listOf(Indigo40, WebDavCyan)))
-                    .padding(horizontal = 18.dp, vertical = 16.dp),
+            // Stylish PC Remote Hero Studio Card
+            val activeLabel = when {
+                remoteMode == PcRemoteController.Mode.BLUETOOTH && btState is BluetoothHidController.State.Connected ->
+                    (btState as BluetoothHidController.State.Connected).device.name
+                remoteMode == PcRemoteController.Mode.WIFI_FILE && wifiFileState is PcWifiFileBridge.State.Connected ->
+                    (wifiFileState as PcWifiFileBridge.State.Connected).pcName
+                remoteMode == PcRemoteController.Mode.WIFI_DONGLE && dongleState is PcWifiDongleController.State.Connected ->
+                    (dongleState as PcWifiDongleController.State.Connected).host
+                else -> null
+            }
+            Surface(
+                onClick = { if (isConnected) pcRemoteMinimized = false },
+                shape = RoundedCornerShape(26.dp),
+                color = Color.Transparent,
+                border = BorderStroke(
+                    1.dp,
+                    if (isConnected) LiveGreen.copy(alpha = 0.55f) else WebDavCyan.copy(alpha = 0.35f),
+                ),
+                modifier = Modifier.fillMaxWidth(),
             ) {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(
-                        "PC Remote",
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White,
-                    )
-                    Text(
-                        "Control your computer's mouse, keyboard, and media over Bluetooth or Wi-Fi.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = Color.White.copy(alpha = 0.85f),
-                    )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Brush.linearGradient(listOf(Indigo40, WebDavCyan)))
+                        .padding(horizontal = 18.dp, vertical = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = Color.White.copy(alpha = 0.18f),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                StatusDot(
+                                    color = if (isConnected) LiveGreen else Color.White.copy(alpha = 0.8f),
+                                    pulsing = isConnected,
+                                )
+                                Text(
+                                    if (isConnected) "CONNECTED" else "PC REMOTE",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    letterSpacing = 0.9.sp,
+                                    color = Color.White,
+                                )
+                            }
+                        }
+                        if (activeLabel != null) {
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = Color.White,
+                            ) {
+                                Text(
+                                    "Open $activeLabel",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Indigo40,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 4.dp),
+                                )
+                            }
+                        }
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text(
+                            if (activeLabel != null) activeLabel else "Control Your Computer",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            "Wireless touchpad, keyboard & media deck over Wi-Fi PC App, Bluetooth, or USB Dongle.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color.White.copy(alpha = 0.86f),
+                        )
+                    }
+                }
+            }
+
+            // Pending PC Desktop App authentication request
+            pendingPair?.let { req ->
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = scheme.primaryContainer.copy(alpha = 0.72f),
+                    border = BorderStroke(1.5.dp, scheme.primary.copy(alpha = 0.6f)),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                "Allow PC App Access?",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = scheme.onPrimaryContainer,
+                            )
+                            Text(
+                                "${req.name}${if (req.ip.isNotBlank()) " (${req.ip})" else ""} wants to connect.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = scheme.onPrimaryContainer.copy(alpha = 0.85f),
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            OutlinedButton(
+                                onClick = { PcWifiFileBridge.denyPair() },
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.weight(1f),
+                            ) { Text("Deny") }
+                            Button(
+                                onClick = {
+                                    PcRemoteController.setMode(PcRemoteController.Mode.WIFI_FILE)
+                                    PcWifiFileBridge.approvePair()
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.weight(1f),
+                            ) { Text("Allow") }
+                        }
+                    }
                 }
             }
 
             Text(
-                "CONNECT OPTIONS",
+                "CONNECTION METHODS",
                 style = MaterialTheme.typography.labelSmall,
                 fontWeight = FontWeight.Bold,
                 letterSpacing = 1.2.sp,
@@ -271,13 +396,27 @@ fun PcTouchpadScreen(
                             Text(btSub, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
-                    if (btState is BluetoothHidController.State.Ready) {
-                        val st = btState as BluetoothHidController.State.Ready
+                    val btPaired = when (val st = btState) {
+                        is BluetoothHidController.State.Ready -> st.paired
+                        is BluetoothHidController.State.Connecting -> st.paired
+                        is BluetoothHidController.State.Connected -> st.paired
+                        else -> emptyList()
+                    }
+                    val btActiveAddress = (btState as? BluetoothHidController.State.Connected)?.device?.address
+                    if (btState is BluetoothHidController.State.Ready ||
+                        btState is BluetoothHidController.State.Connecting ||
+                        btState is BluetoothHidController.State.Connected
+                    ) {
                         BtDeviceRow(
-                            paired = st.paired,
-                            onConnect = {
+                            paired = btPaired,
+                            activeAddress = btActiveAddress,
+                            onConnect = { dev ->
                                 PcRemoteController.setMode(PcRemoteController.Mode.BLUETOOTH)
-                                BluetoothHidController.connect(it.address)
+                                if (dev.address == btActiveAddress) {
+                                    pcRemoteMinimized = false
+                                } else {
+                                    BluetoothHidController.connect(dev.address)
+                                }
                             },
                             onPairNew = {
                                 runCatching {
@@ -296,6 +435,11 @@ fun PcTouchpadScreen(
 
             // 2. Wi-Fi Receiver File Card
             val fileConnected = remoteMode == PcRemoteController.Mode.WIFI_FILE && wifiFileState is PcWifiFileBridge.State.Connected
+            val runningPcs = when (val st = wifiFileState) {
+                is PcWifiFileBridge.State.WaitingForPc -> st.runningDevices
+                is PcWifiFileBridge.State.Connected -> st.runningDevices
+            }
+            val activePcId = (wifiFileState as? PcWifiFileBridge.State.Connected)?.activeId
             Surface(
                 onClick = {
                     PcRemoteController.setMode(PcRemoteController.Mode.WIFI_FILE)
@@ -306,7 +450,7 @@ fun PcTouchpadScreen(
                             MediaServerService.start(context)
                         }
                         if (!PcWifiFileBridge.tryReconnect()) {
-                            Toast.makeText(context, "Run the receiver file on your PC", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(context, "Open Caster PC Remote on your computer", Toast.LENGTH_SHORT).show()
                         }
                     }
                 },
@@ -320,68 +464,128 @@ fun PcTouchpadScreen(
                 ),
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Row(
+                Column(
                     modifier = Modifier.padding(14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Icon(FileReceiverIcon, contentDescription = null, tint = WebDavCyan, modifier = Modifier.size(20.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Wi-Fi Receiver (.sh / .bat)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                        val fileSub = when (val st = wifiFileState) {
-                            is PcWifiFileBridge.State.WaitingForPc ->
-                                if (serverState !is ServerState.Running) "Starting server…"
-                                else if (st.receiverRunning) "Receiver running — tap Reconnect"
-                                else "Run file on PC to connect"
-                            is PcWifiFileBridge.State.Connected -> "${st.pcName} · Tap to open remote"
-                        }
-                        Text(fileSub, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
-                    }
-                    when (val st = wifiFileState) {
-                        is PcWifiFileBridge.State.Connected -> {
-                            Surface(
-                                shape = RoundedCornerShape(50),
-                                color = LiveGreen.copy(alpha = 0.16f),
-                                border = BorderStroke(1.dp, LiveGreen.copy(alpha = 0.5f)),
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                ) {
-                                    StatusDot(color = LiveGreen, pulsing = true)
-                                    Text(
-                                        "Connected",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = LiveGreen,
-                                    )
-                                }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(FileReceiverIcon, contentDescription = null, tint = WebDavCyan, modifier = Modifier.size(20.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Wi-Fi PC App", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                            val fileSub = when (val st = wifiFileState) {
+                                is PcWifiFileBridge.State.WaitingForPc ->
+                                    if (serverState !is ServerState.Running) "Starting server…"
+                                    else if (st.runningDevices.size > 1) "${st.runningDevices.size} PCs running — pick one below"
+                                    else if (st.receiverRunning) "1 PC running — tap to connect"
+                                    else "Enter PC code or scan PC QR to connect"
+                                is PcWifiFileBridge.State.Connected ->
+                                    if (st.runningDevices.size > 1) "${st.pcName} · ${st.runningDevices.size} running"
+                                    else "${st.pcName} · Tap to open remote"
                             }
+                            Text(fileSub, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
                         }
-                        is PcWifiFileBridge.State.WaitingForPc -> {
-                            if (st.receiverRunning) {
-                                Button(
-                                    onClick = {
-                                        PcRemoteController.setMode(PcRemoteController.Mode.WIFI_FILE)
-                                        PcWifiFileBridge.tryReconnect()
-                                    },
-                                    shape = RoundedCornerShape(12.dp),
-                                ) {
-                                    Text("Reconnect")
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        PcActionTile(
+                            label = "Enter Code",
+                            icon = EnterCodeIcon,
+                            accent = Indigo40,
+                            onClick = {
+                                PcRemoteController.setMode(PcRemoteController.Mode.WIFI_FILE)
+                                if (serverState !is ServerState.Running) {
+                                    MediaServerService.start(context)
                                 }
-                            } else {
-                                OutlinedButton(
+                                codeInput = ""
+                                showEnterCodeDialog = true
+                            },
+                            modifier = Modifier.weight(1f),
+                        )
+                        PcActionTile(
+                            label = "Scan QR",
+                            icon = QrScanIcon,
+                            accent = WebDavCyan,
+                            onClick = {
+                                PcRemoteController.setMode(PcRemoteController.Mode.WIFI_FILE)
+                                if (serverState !is ServerState.Running) {
+                                    MediaServerService.start(context)
+                                }
+                                showQrScanner = true
+                            },
+                            modifier = Modifier.weight(1f),
+                        )
+                        PcActionTile(
+                            label = "My Code",
+                            icon = MyCodeIcon,
+                            accent = LiveGreen,
+                            onClick = {
+                                PcRemoteController.setMode(PcRemoteController.Mode.WIFI_FILE)
+                                if (serverState !is ServerState.Running) {
+                                    MediaServerService.start(context)
+                                }
+                                showPairCodeDialog = true
+                            },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+
+                    if (runningPcs.isNotEmpty()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                "RUNNING DEVICES (${runningPcs.size})",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 0.8.sp,
+                                color = scheme.onSurfaceVariant,
+                            )
+                            runningPcs.forEach { pc ->
+                                val isActive = pc.id == activePcId && wifiFileState is PcWifiFileBridge.State.Connected
+                                Surface(
                                     onClick = {
                                         PcRemoteController.setMode(PcRemoteController.Mode.WIFI_FILE)
-                                        if (serverState !is ServerState.Running) {
-                                            MediaServerService.start(context)
+                                        if (isActive) {
+                                            pcRemoteMinimized = false
+                                        } else {
+                                            PcWifiFileBridge.selectDevice(pc.id)
+                                            pcRemoteMinimized = false
                                         }
-                                        showFileDownloadDialog = true
                                     },
                                     shape = RoundedCornerShape(12.dp),
+                                    color = if (isActive) LiveGreen.copy(alpha = 0.16f) else scheme.surfaceContainer,
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (isActive) LiveGreen.copy(alpha = 0.55f) else scheme.outlineVariant.copy(alpha = 0.35f),
+                                    ),
+                                    modifier = Modifier.fillMaxWidth(),
                                 ) {
-                                    Text("Get File")
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        StatusDot(color = LiveGreen, pulsing = isActive)
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                pc.name,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            if (pc.ip.isNotBlank()) {
+                                                Text(
+                                                    pc.ip,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = scheme.onSurfaceVariant,
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -391,6 +595,7 @@ fun PcTouchpadScreen(
 
             // 3. Wi-Fi USB Dongle Card
             val dongleConnected = remoteMode == PcRemoteController.Mode.WIFI_DONGLE && dongleState is PcWifiDongleController.State.Connected
+            val activeDongle = dongleState as? PcWifiDongleController.State.Connected
             Surface(
                 onClick = {
                     PcRemoteController.setMode(PcRemoteController.Mode.WIFI_DONGLE)
@@ -426,47 +631,105 @@ fun PcTouchpadScreen(
                             Text("Wi-Fi USB Dongle", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                             val dSub = when (val st = dongleState) {
                                 PcWifiDongleController.State.Unconfigured -> "ESP32-S3 / Pico W over Wi-Fi"
-                                PcWifiDongleController.State.Searching -> "Searching for dongle…"
+                                PcWifiDongleController.State.Searching -> "Searching for dongles…"
                                 is PcWifiDongleController.State.Connected -> "${st.host} · Connected (Tap to open)"
                                 is PcWifiDongleController.State.Error -> st.message
                             }
                             Text(dSub, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
                         }
                     }
-                    if (dongleConnected) {
-                        Surface(
-                            shape = RoundedCornerShape(50),
-                            color = LiveGreen.copy(alpha = 0.16f),
-                            border = BorderStroke(1.dp, LiveGreen.copy(alpha = 0.5f)),
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                            ) {
-                                StatusDot(color = LiveGreen, pulsing = true)
-                                Text("Connected", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, color = LiveGreen)
-                            }
-                        }
-                    } else {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            AssistChip(
-                                onClick = {
-                                    PcRemoteController.setMode(PcRemoteController.Mode.WIFI_DONGLE)
-                                    PcWifiDongleController.discover(context)
-                                },
-                                label = { Text("Scan Dongle") },
+                    if (dongleDevices.isNotEmpty()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                "DONGLES (${dongleDevices.size})",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 0.8.sp,
+                                color = scheme.onSurfaceVariant,
                             )
-                            OutlinedButton(
-                                onClick = {
-                                    PcRemoteController.setMode(PcRemoteController.Mode.WIFI_DONGLE)
-                                    showDongleIpDialog = true
-                                },
-                                shape = RoundedCornerShape(12.dp),
-                            ) {
-                                Text("Enter IP")
+                            dongleDevices.forEach { dev ->
+                                val isActive = activeDongle != null && activeDongle.host == dev.host && activeDongle.port == dev.port
+                                Surface(
+                                    onClick = {
+                                        PcRemoteController.setMode(PcRemoteController.Mode.WIFI_DONGLE)
+                                        if (isActive) {
+                                            pcRemoteMinimized = false
+                                        } else {
+                                            PcWifiDongleController.connect(context, dev.address, dev.name)
+                                        }
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = if (isActive) LiveGreen.copy(alpha = 0.16f) else scheme.surfaceContainer,
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (isActive) LiveGreen.copy(alpha = 0.55f) else scheme.outlineVariant.copy(alpha = 0.35f),
+                                    ),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        StatusDot(
+                                            color = if (isActive || dev.online) LiveGreen else scheme.onSurfaceVariant.copy(alpha = 0.45f),
+                                            pulsing = isActive,
+                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                dev.name,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            if (dev.name != dev.address) {
+                                                Text(
+                                                    dev.address,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = scheme.onSurfaceVariant,
+                                                )
+                                            }
+                                        }
+                                        Text(
+                                            when {
+                                                isActive -> "Active"
+                                                dev.online -> "Online"
+                                                else -> "Saved"
+                                            },
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = if (isActive) LiveGreen else scheme.primary,
+                                        )
+                                    }
+                                }
                             }
                         }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        PcActionTile(
+                            label = "Scan Dongles",
+                            icon = ScanRadarIcon,
+                            accent = Indigo40,
+                            onClick = {
+                                PcRemoteController.setMode(PcRemoteController.Mode.WIFI_DONGLE)
+                                PcWifiDongleController.discover(context)
+                            },
+                            modifier = Modifier.weight(1f),
+                        )
+                        PcActionTile(
+                            label = "Enter IP",
+                            icon = IpEditIcon,
+                            accent = WebDavCyan,
+                            onClick = {
+                                PcRemoteController.setMode(PcRemoteController.Mode.WIFI_DONGLE)
+                                showDongleIpDialog = true
+                            },
+                            modifier = Modifier.weight(1f),
+                        )
                     }
                 }
             }
@@ -543,8 +806,7 @@ fun PcTouchpadScreen(
                                     .background(scheme.onSurfaceVariant.copy(alpha = 0.35f)),
                             )
 
-        // Floating Remote Header: [Disconnect]   [PC Name]   [Shortcuts/Settings]
-        var showPcShortcuts by rememberSaveable { mutableStateOf(false) }
+        // Floating Remote Header: [Disconnect]   [PC Name]   [Switch Media / PC Mode]
         val connectedName = when (remoteMode) {
             PcRemoteController.Mode.BLUETOOTH -> (btState as? BluetoothHidController.State.Connected)?.device?.name ?: "PC"
             PcRemoteController.Mode.WIFI_FILE -> (wifiFileState as? PcWifiFileBridge.State.Connected)?.pcName ?: "PC"
@@ -602,16 +864,16 @@ fun PcTouchpadScreen(
             }
 
             Surface(
-                onClick = { showPcShortcuts = !showPcShortcuts },
+                onClick = { pcControlMode = !pcControlMode },
                 shape = CircleShape,
-                color = if (showPcShortcuts) scheme.primaryContainer else scheme.surfaceContainerHighest,
+                color = if (!pcControlMode) scheme.primaryContainer else scheme.surfaceContainerHighest,
                 modifier = Modifier.size(38.dp),
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
-                        Icons.Filled.KeyboardArrowDown,
-                        contentDescription = "Toggle shortcuts",
-                        tint = if (showPcShortcuts) scheme.onPrimaryContainer else scheme.onSurfaceVariant,
+                        SwitchModeIcon,
+                        contentDescription = if (pcControlMode) "Switch to Media Control" else "Switch to PC Control",
+                        tint = if (!pcControlMode) scheme.onPrimaryContainer else scheme.onSurfaceVariant,
                         modifier = Modifier.size(20.dp),
                     )
                 }
@@ -619,7 +881,8 @@ fun PcTouchpadScreen(
         }
                         }
 
-        // 2. Layout-Based Media Control Console (Transport + Seek + Volume)
+        // 2. Layout-Based Media Control Console (shown in Media Control mode)
+        if (!pcControlMode) {
         Surface(
             shape = RoundedCornerShape(24.dp),
             color = scheme.surfaceContainerHigh,
@@ -762,8 +1025,10 @@ fun PcTouchpadScreen(
                 }
             }
         }
+        }
 
-        // 3. Collapsible Precision Trackpad Dropdown (collapsed by default)
+        // 3. PC Control Mode: Precision Trackpad + Shortcuts + Live Keyboard
+        if (pcControlMode) {
         Surface(
             shape = RoundedCornerShape(22.dp),
             color = scheme.surfaceContainerHigh,
@@ -1040,64 +1305,65 @@ fun PcTouchpadScreen(
             }
         }
 
-        // 5. Live Keyboard Text Bar + quick Backspace & Enter keys
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            OutlinedTextField(
-                value = textToType,
-                onValueChange = { textToType = it },
-                enabled = isConnected,
-                placeholder = { Text(if (isConnected) "Type via PC keyboard…" else "Connect to type…") },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                keyboardActions = KeyboardActions(
-                    onSend = {
-                        if (isConnected && textToType.isNotEmpty()) {
-                            PcRemoteController.typeText(textToType)
-                            textToType = ""
-                        }
-                    },
-                ),
-                shape = RoundedCornerShape(16.dp),
-                modifier = Modifier.weight(1f),
-            )
-            Surface(
-                onClick = {
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    PcRemoteController.sendKey(0, HidReports.KEY_BACKSPACE)
-                },
-                shape = RoundedCornerShape(14.dp),
-                color = scheme.surfaceContainerHigh,
-                border = BorderStroke(1.dp, scheme.outlineVariant.copy(alpha = 0.45f)),
-                modifier = Modifier.size(46.dp),
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Text("⌫", style = MaterialTheme.typography.titleMedium)
+        // 5. Live Keyboard Input (sends characters & backspace directly to PC in real time)
+        OutlinedTextField(
+            value = textToType,
+            onValueChange = { next ->
+                if (!isConnected) {
+                    textToType = next
+                    return@OutlinedTextField
                 }
-            }
-            Surface(
-                onClick = {
-                    if (isConnected && textToType.isNotEmpty()) {
-                        PcRemoteController.typeText(textToType)
-                        textToType = ""
+                val common = textToType.commonPrefixWith(next).length
+                val deleted = textToType.length - common
+                val added = next.substring(common)
+                repeat(deleted) {
+                    PcRemoteController.sendKey(0, HidReports.KEY_BACKSPACE)
+                }
+                if (added.isNotEmpty()) {
+                    if (added.contains('\n')) {
+                        val parts = added.split('\n')
+                        parts.forEachIndexed { idx, part ->
+                            if (part.isNotEmpty()) PcRemoteController.typeText(part)
+                            if (idx < parts.lastIndex) PcRemoteController.sendKey(0, HidReports.KEY_ENTER)
+                        }
                     } else {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        PcRemoteController.typeText(added)
+                    }
+                }
+                textToType = if (next.length > 80) next.takeLast(40) else next
+            },
+            enabled = isConnected,
+            placeholder = { Text(if (isConnected) "Type live to PC…" else "Connect to type…") },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+            keyboardActions = KeyboardActions(
+                onDone = {
+                    if (isConnected) {
                         PcRemoteController.sendKey(0, HidReports.KEY_ENTER)
                     }
                 },
-                enabled = isConnected,
-                shape = RoundedCornerShape(16.dp),
-                color = if (isConnected) scheme.primaryContainer else scheme.surfaceContainerHighest,
-                contentColor = if (isConnected) scheme.onPrimaryContainer else scheme.onSurfaceVariant.copy(alpha = 0.45f),
-                modifier = Modifier.size(52.dp),
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send text", modifier = Modifier.size(20.dp))
-                }
-            }
+            ),
+            shape = RoundedCornerShape(16.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .onPreviewKeyEvent { ev ->
+                    if (isConnected && ev.type == KeyEventType.KeyDown) {
+                        when (ev.key) {
+                            Key.Backspace if textToType.isEmpty() -> {
+                                PcRemoteController.sendKey(0, HidReports.KEY_BACKSPACE)
+                                true
+                            }
+                            Key.Enter -> {
+                                PcRemoteController.sendKey(0, HidReports.KEY_ENTER)
+                                true
+                            }
+                            else -> false
+                        }
+                    } else {
+                        false
+                    }
+                },
+        )
         }
         Spacer(Modifier.height(6.dp))
     }
@@ -1135,31 +1401,119 @@ fun PcTouchpadScreen(
         )
     }
 
-    if (showFileDownloadDialog) {
+    if (showEnterCodeDialog) {
         AlertDialog(
-            onDismissRequest = { showFileDownloadDialog = false },
-            title = { Text("Download PC Receiver?") },
-            text = { Text("Send the receiver download prompt to your connected PC browser?") },
+            onDismissRequest = { showEnterCodeDialog = false },
+            title = { Text("Enter PC Code") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "Click this phone in the Caster PC app, then enter the 6-digit code shown on your computer.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    OutlinedTextField(
+                        value = codeInput,
+                        onValueChange = { if (it.length <= 6) codeInput = it.filter { ch -> ch.isDigit() } },
+                        placeholder = { Text("6-digit code") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
             confirmButton = {
                 Button(
                     onClick = {
-                        showFileDownloadDialog = false
-                        if (serverState !is ServerState.Running) {
-                            MediaServerService.start(context)
-                        }
-                        val sent = PcWifiFileBridge.triggerAutoDownloadOnWebClients()
-                        val msg = if (sent > 0) {
-                            "Download prompt sent to PC browser"
+                        if (PcWifiFileBridge.approveWithCode(codeInput)) {
+                            showEnterCodeDialog = false
+                            Toast.makeText(context, "PC approved — connecting…", Toast.LENGTH_SHORT).show()
                         } else {
-                            "Open Caster on PC browser first"
+                            Toast.makeText(context, "Code didn't match a waiting PC", Toast.LENGTH_SHORT).show()
                         }
-                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                     },
                     shape = RoundedCornerShape(12.dp),
-                ) { Text("OK") }
+                ) { Text("Connect") }
             },
             dismissButton = {
-                TextButton(onClick = { showFileDownloadDialog = false }) { Text("Cancel") }
+                TextButton(onClick = { showEnterCodeDialog = false }) { Text("Cancel") }
+            },
+        )
+    }
+
+    if (showQrScanner) {
+        QrScannerDialog(
+            onDismiss = { showQrScanner = false },
+            onResult = { raw ->
+                showQrScanner = false
+                qrScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                    val uri = runCatching { android.net.Uri.parse(raw) }.getOrNull()
+                    val host = uri?.getQueryParameter("host")?.takeIf { it.isNotBlank() }
+                    val port = uri?.getQueryParameter("port")?.toIntOrNull()
+                    val secret = uri?.getQueryParameter("secret")?.takeIf { it.isNotBlank() }
+                    val baseUrl = (serverState as? ServerState.Running)?.baseUrl
+                    if (uri?.scheme == "caster-pc" && host != null && port != null && secret != null && baseUrl != null) {
+                        val key = PcWifiFileBridge.authKey(context)
+                        val q = "phone=" + java.net.URLEncoder.encode(Build.MODEL ?: "Android", "UTF-8") +
+                            "&key=" + java.net.URLEncoder.encode(key, "UTF-8") +
+                            "&server=" + java.net.URLEncoder.encode(baseUrl, "UTF-8") +
+                            "&secret=" + java.net.URLEncoder.encode(secret, "UTF-8")
+                        val ok = runCatching {
+                            val conn = java.net.URL("http://$host:$port/pair?$q").openConnection() as java.net.HttpURLConnection
+                            conn.connectTimeout = 3000
+                            conn.readTimeout = 3000
+                            val code = conn.responseCode
+                            conn.disconnect()
+                            code == 200
+                        }.getOrDefault(false)
+                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                            Toast.makeText(
+                                context,
+                                if (ok) "QR scanned — connecting…" else "Could not reach PC over Wi-Fi",
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                        }
+                    } else {
+                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                            Toast.makeText(context, "Invalid Caster PC QR code", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }
+            },
+        )
+    }
+
+    if (showPairCodeDialog) {
+        val code = remember { PcWifiFileBridge.pairCode(context) }
+        AlertDialog(
+            onDismissRequest = { showPairCodeDialog = false },
+            title = { Text("Link PC Desktop App") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "Install and open Caster PC Remote on Windows (.exe) or Linux (.deb), then enter this access code or send a pair request:",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = scheme.primaryContainer,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            code.chunked(3).joinToString(" "),
+                            style = MaterialTheme.typography.headlineMedium,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 3.sp,
+                            color = scheme.onPrimaryContainer,
+                            modifier = Modifier.padding(vertical = 14.dp, horizontal = 16.dp),
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = { showPairCodeDialog = false },
+                    shape = RoundedCornerShape(12.dp),
+                ) { Text("Done") }
             },
         )
     }
@@ -1344,21 +1698,67 @@ private fun VolumeControlButton(
 @Composable
 private fun BtDeviceRow(
     paired: List<BondedBtDevice>,
+    activeAddress: String?,
     onConnect: (BondedBtDevice) -> Unit,
     onPairNew: () -> Unit,
 ) {
-    Row(
-        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        paired.forEach { dev ->
-            AssistChip(
-                onClick = { onConnect(dev) },
-                label = { Text(dev.name) },
+    val scheme = MaterialTheme.colorScheme
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (paired.isNotEmpty()) {
+            Text(
+                "PAIRED DEVICES (${paired.size})",
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 0.8.sp,
+                color = scheme.onSurfaceVariant,
             )
+            paired.forEach { dev ->
+                val isActive = dev.address == activeAddress
+                Surface(
+                    onClick = { onConnect(dev) },
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (isActive) LiveGreen.copy(alpha = 0.16f) else scheme.surfaceContainer,
+                    border = BorderStroke(
+                        1.dp,
+                        if (isActive) LiveGreen.copy(alpha = 0.55f) else scheme.outlineVariant.copy(alpha = 0.35f),
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        StatusDot(
+                            color = if (isActive) LiveGreen else scheme.onSurfaceVariant.copy(alpha = 0.45f),
+                            pulsing = isActive,
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                dev.name,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                dev.address,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = scheme.onSurfaceVariant,
+                            )
+                        }
+                        Text(
+                            if (isActive) "Active" else "Connect",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (isActive) LiveGreen else scheme.primary,
+                        )
+                    }
+                }
+            }
         }
         OutlinedButton(onClick = onPairNew, shape = RoundedCornerShape(12.dp)) {
-            Text(if (paired.isEmpty()) "Pair PC" else "+ Pair")
+            Text(if (paired.isEmpty()) "Pair PC" else "+ Pair Another PC")
         }
     }
 }
@@ -1667,6 +2067,284 @@ private val MediaMuteIcon: ImageVector by lazy {
             lineTo(9.91f, 6.09f)
             lineTo(12f, 8.18f)
             verticalLineTo(4f)
+            close()
+        }
+    }.build()
+}
+
+@Composable
+private fun PcActionTile(
+    label: String,
+    icon: ImageVector,
+    accent: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val scheme = MaterialTheme.colorScheme
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(14.dp),
+        color = accent.copy(alpha = 0.12f),
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.45f)),
+        modifier = modifier,
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            Surface(
+                shape = CircleShape,
+                color = accent.copy(alpha = 0.2f),
+                modifier = Modifier.size(28.dp),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(16.dp))
+                }
+            }
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = scheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+private val EnterCodeIcon: ImageVector by lazy {
+    ImageVector.Builder("EnterCode", 24.dp, 24.dp, 24f, 24f).apply {
+        path(fill = SolidColor(Color.Black)) {
+            moveTo(20f, 5f)
+            horizontalLineTo(4f)
+            curveTo(2.9f, 5f, 2.01f, 5.9f, 2.01f, 7f)
+            lineTo(2f, 17f)
+            curveTo(2f, 18.1f, 2.9f, 19f, 4f, 19f)
+            horizontalLineTo(20f)
+            curveTo(21.1f, 19f, 22f, 18.1f, 22f, 17f)
+            verticalLineTo(7f)
+            curveTo(22f, 5.9f, 21.1f, 5f, 20f, 5f)
+            close()
+            moveTo(11f, 8f)
+            horizontalLineTo(13f)
+            verticalLineTo(10f)
+            horizontalLineTo(11f)
+            verticalLineTo(8f)
+            close()
+            moveTo(11f, 11f)
+            horizontalLineTo(13f)
+            verticalLineTo(13f)
+            horizontalLineTo(11f)
+            verticalLineTo(11f)
+            close()
+            moveTo(8f, 8f)
+            horizontalLineTo(10f)
+            verticalLineTo(10f)
+            horizontalLineTo(8f)
+            verticalLineTo(8f)
+            close()
+            moveTo(8f, 11f)
+            horizontalLineTo(10f)
+            verticalLineTo(13f)
+            horizontalLineTo(8f)
+            verticalLineTo(11f)
+            close()
+            moveTo(16f, 17f)
+            horizontalLineTo(8f)
+            verticalLineTo(15f)
+            horizontalLineTo(16f)
+            verticalLineTo(17f)
+            close()
+            moveTo(16f, 13f)
+            horizontalLineTo(14f)
+            verticalLineTo(11f)
+            horizontalLineTo(16f)
+            verticalLineTo(13f)
+            close()
+            moveTo(16f, 10f)
+            horizontalLineTo(14f)
+            verticalLineTo(8f)
+            horizontalLineTo(16f)
+            verticalLineTo(10f)
+            close()
+        }
+    }.build()
+}
+
+private val QrScanIcon: ImageVector by lazy {
+    ImageVector.Builder("QrScan", 24.dp, 24.dp, 24f, 24f).apply {
+        path(fill = SolidColor(Color.Black)) {
+            moveTo(3f, 11f)
+            horizontalLineTo(11f)
+            verticalLineTo(3f)
+            horizontalLineTo(3f)
+            verticalLineTo(11f)
+            close()
+            moveTo(5f, 5f)
+            horizontalLineTo(9f)
+            verticalLineTo(9f)
+            horizontalLineTo(5f)
+            verticalLineTo(5f)
+            close()
+            moveTo(3f, 21f)
+            horizontalLineTo(11f)
+            verticalLineTo(13f)
+            horizontalLineTo(3f)
+            verticalLineTo(21f)
+            close()
+            moveTo(5f, 15f)
+            horizontalLineTo(9f)
+            verticalLineTo(19f)
+            horizontalLineTo(5f)
+            verticalLineTo(15f)
+            close()
+            moveTo(13f, 3f)
+            verticalLineTo(11f)
+            horizontalLineTo(21f)
+            verticalLineTo(3f)
+            horizontalLineTo(13f)
+            close()
+            moveTo(19f, 9f)
+            horizontalLineTo(15f)
+            verticalLineTo(5f)
+            horizontalLineTo(19f)
+            verticalLineTo(9f)
+            close()
+            moveTo(13f, 13f)
+            horizontalLineTo(15f)
+            verticalLineTo(15f)
+            horizontalLineTo(13f)
+            verticalLineTo(13f)
+            close()
+            moveTo(15f, 15f)
+            horizontalLineTo(17f)
+            verticalLineTo(17f)
+            horizontalLineTo(15f)
+            verticalLineTo(15f)
+            close()
+            moveTo(17f, 17f)
+            horizontalLineTo(19f)
+            verticalLineTo(19f)
+            horizontalLineTo(17f)
+            verticalLineTo(17f)
+            close()
+            moveTo(19f, 19f)
+            horizontalLineTo(21f)
+            verticalLineTo(21f)
+            horizontalLineTo(19f)
+            verticalLineTo(21f)
+            close()
+            moveTo(19f, 13f)
+            horizontalLineTo(21f)
+            verticalLineTo(15f)
+            horizontalLineTo(19f)
+            verticalLineTo(13f)
+            close()
+        }
+    }.build()
+}
+
+private val MyCodeIcon: ImageVector by lazy {
+    ImageVector.Builder("MyCode", 24.dp, 24.dp, 24f, 24f).apply {
+        path(fill = SolidColor(Color.Black)) {
+            moveTo(12.65f, 10f)
+            curveTo(11.83f, 7.67f, 9.61f, 6f, 7f, 6f)
+            curveTo(3.69f, 6f, 1f, 8.69f, 1f, 12f)
+            reflectiveCurveTo(3.69f, 18f, 7f, 18f)
+            curveTo(9.61f, 18f, 11.83f, 16.33f, 12.65f, 14f)
+            horizontalLineTo(17f)
+            verticalLineTo(18f)
+            horizontalLineTo(21f)
+            verticalLineTo(14f)
+            horizontalLineTo(23f)
+            verticalLineTo(10f)
+            horizontalLineTo(12.65f)
+            close()
+            moveTo(7f, 14f)
+            curveTo(5.9f, 14f, 5f, 13.1f, 5f, 12f)
+            reflectiveCurveTo(5.9f, 10f, 7f, 10f)
+            reflectiveCurveTo(9f, 10.9f, 9f, 12f)
+            reflectiveCurveTo(8.1f, 14f, 7f, 14f)
+            close()
+        }
+    }.build()
+}
+
+private val ScanRadarIcon: ImageVector by lazy {
+    ImageVector.Builder("ScanRadar", 24.dp, 24.dp, 24f, 24f).apply {
+        path(fill = SolidColor(Color.Black)) {
+            moveTo(12f, 2f)
+            curveTo(6.48f, 2f, 2f, 6.48f, 2f, 12f)
+            reflectiveCurveTo(6.48f, 22f, 12f, 22f)
+            reflectiveCurveTo(22f, 17.52f, 22f, 12f)
+            reflectiveCurveTo(17.52f, 2f, 12f, 2f)
+            close()
+            moveTo(12f, 20f)
+            curveTo(7.59f, 20f, 4f, 16.41f, 4f, 12f)
+            reflectiveCurveTo(7.59f, 4f, 12f, 4f)
+            reflectiveCurveTo(20f, 7.59f, 20f, 12f)
+            reflectiveCurveTo(16.41f, 20f, 12f, 20f)
+            close()
+            moveTo(12f, 7f)
+            curveTo(9.24f, 7f, 7f, 9.24f, 7f, 12f)
+            reflectiveCurveTo(9.24f, 17f, 12f, 17f)
+            reflectiveCurveTo(17f, 14.76f, 17f, 12f)
+            reflectiveCurveTo(14.76f, 7f, 12f, 7f)
+            close()
+            moveTo(12f, 14f)
+            curveTo(10.9f, 14f, 10f, 13.1f, 10f, 12f)
+            reflectiveCurveTo(10.9f, 10f, 12f, 10f)
+            reflectiveCurveTo(14f, 10.9f, 14f, 12f)
+            reflectiveCurveTo(13.1f, 14f, 12f, 14f)
+            close()
+        }
+    }.build()
+}
+
+private val IpEditIcon: ImageVector by lazy {
+    ImageVector.Builder("IpEdit", 24.dp, 24.dp, 24f, 24f).apply {
+        path(fill = SolidColor(Color.Black)) {
+            moveTo(3f, 17.25f)
+            verticalLineTo(21f)
+            horizontalLineTo(6.75f)
+            lineTo(17.81f, 9.94f)
+            lineTo(14.06f, 6.19f)
+            lineTo(3f, 17.25f)
+            close()
+            moveTo(20.71f, 7.04f)
+            curveTo(21.1f, 6.65f, 21.1f, 6.02f, 20.71f, 5.63f)
+            lineTo(18.37f, 3.29f)
+            curveTo(17.98f, 2.9f, 17.35f, 2.9f, 16.96f, 3.29f)
+            lineTo(15.13f, 5.12f)
+            lineTo(18.88f, 8.87f)
+            lineTo(20.71f, 7.04f)
+            close()
+        }
+    }.build()
+}
+
+private val SwitchModeIcon: ImageVector by lazy {
+    ImageVector.Builder("SwitchMode", 24.dp, 24.dp, 24f, 24f).apply {
+        path(fill = SolidColor(Color.Black)) {
+            moveTo(6.99f, 11f)
+            lineTo(3f, 15f)
+            lineTo(6.99f, 19f)
+            verticalLineTo(16f)
+            horizontalLineTo(14f)
+            verticalLineTo(14f)
+            horizontalLineTo(6.99f)
+            verticalLineTo(11f)
+            close()
+            moveTo(21f, 9f)
+            lineTo(17.01f, 5f)
+            verticalLineTo(8f)
+            horizontalLineTo(10f)
+            verticalLineTo(10f)
+            horizontalLineTo(17.01f)
+            verticalLineTo(13f)
+            lineTo(21f, 9f)
             close()
         }
     }.build()

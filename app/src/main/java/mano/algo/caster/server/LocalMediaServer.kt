@@ -127,6 +127,12 @@ class LocalMediaServer(
                     .put("pw", ShareSettings.state.value.password.isNotEmpty()),
             )
             "/api/pair/status" -> return pairStatus(session.parameters["id"]?.firstOrNull().orEmpty())
+            "/api/pc-remote/ping" -> return json(
+                JSONObject().put("app", "caster").put("name", Build.MODEL ?: "Android").put("pcRemote", true),
+            )
+            "/api/pc-remote/pair" -> return pcRemotePair(session)
+            "/api/pc-remote/pair/status" -> return pcRemotePairStatus(session)
+            "/api/pc-remote/pair/code" -> return pcRemotePairCode(session)
             "/api/speed" -> return speedChunk()
             "/upnp/desc.xml" -> return upnpDeviceDescription()
             "/upnp/cds.xml" -> return upnpContentDirectoryScpd()
@@ -149,7 +155,6 @@ class LocalMediaServer(
             path == "/api/list" -> listMedia(kind, token, query, sort)
             path == "/api/remote" -> remote(session)
             path == "/api/remote/stream" -> remoteStream(session)
-            path == "/api/pc-remote/receiver" -> servePcReceiver(session, token)
             path == "/api/pc-remote/events" -> pcRemoteEvents(session)
             path == "/api/resume" -> resumeList(token)
             path == "/api/playlists" -> playlists(session)
@@ -472,6 +477,8 @@ img.onerror=()=>{s.style.display='block';s.textContent='Waiting for Live Mirrorâ
         return json(
             JSONObject().put("scope", scope).put("extras", ShareSettings.state.value.shareExtras)
                 .put("allow_download", ShareSettings.state.value.allowDownload)
+                .put("pc_app_win", ShareSettings.state.value.pcAppWindowsUrl)
+                .put("pc_app_linux", ShareSettings.state.value.pcAppLinuxUrl)
                 .put("kind", kind).put("videos", items).put("truncated", truncated),
         )
     }
@@ -763,38 +770,53 @@ img.onerror=()=>{s.style.display='block';s.textContent='Waiting for Live Mirrorâ
         return json(JSONObject().put("cmds", cmds))
     }
 
+    private fun pcRemotePair(session: IHTTPSession): Response {
+        val name = session.parameters["name"]?.firstOrNull()?.takeIf { it.isNotBlank() } ?: "PC App"
+        val ip = session.remoteIpAddress?.takeIf { it.isNotBlank() }.orEmpty()
+        val id = session.parameters["id"]?.firstOrNull()?.takeIf { it.isNotBlank() } ?: "$ip|$name"
+        val code = session.parameters["code"]?.firstOrNull().orEmpty()
+        mano.algo.caster.remote.PcWifiFileBridge.requestPair(id, name, ip, code)
+        return json(JSONObject().put("status", "pending").put("id", id))
+    }
+
+    private fun pcRemotePairStatus(session: IHTTPSession): Response {
+        val id = session.parameters["id"]?.firstOrNull().orEmpty()
+        return when (mano.algo.caster.remote.PcWifiFileBridge.pairStatus(id)) {
+            mano.algo.caster.remote.PcWifiFileBridge.PairOutcome.APPROVED -> {
+                val key = mano.algo.caster.remote.PcWifiFileBridge.authKey(appContext)
+                json(JSONObject().put("status", "approved").put("key", key))
+            }
+            mano.algo.caster.remote.PcWifiFileBridge.PairOutcome.DENIED -> {
+                json(JSONObject().put("status", "denied"))
+            }
+            mano.algo.caster.remote.PcWifiFileBridge.PairOutcome.PENDING -> {
+                json(JSONObject().put("status", "pending"))
+            }
+        }
+    }
+
+    private fun pcRemotePairCode(session: IHTTPSession): Response {
+        val code = session.parameters["code"]?.firstOrNull()
+        if (!mano.algo.caster.remote.PcWifiFileBridge.verifyPairCode(appContext, code)) {
+            return error(Response.Status.UNAUTHORIZED, "invalid_code")
+        }
+        val key = mano.algo.caster.remote.PcWifiFileBridge.authKey(appContext)
+        return json(JSONObject().put("status", "approved").put("key", key))
+    }
+
     private fun pcRemoteEvents(session: IHTTPSession): Response {
+        val name = session.parameters["name"]?.firstOrNull()?.takeIf { it.isNotBlank() } ?: "PC App"
+        val ip = session.remoteIpAddress?.takeIf { it.isNotBlank() }.orEmpty()
+        val pcId = "$ip|$name"
         if (session.parameters["bye"]?.firstOrNull() == "1") {
-            mano.algo.caster.remote.PcWifiFileBridge.markStopped()
+            mano.algo.caster.remote.PcWifiFileBridge.markStopped(pcId)
             return json(JSONObject().put("commands", JSONArray()))
         }
-        val name = session.parameters["name"]?.firstOrNull()
-        mano.algo.caster.remote.PcWifiFileBridge.markAlive(name)
-        val cmds = mano.algo.caster.remote.PcWifiFileBridge.drainOrWait(2_500L)
+        mano.algo.caster.remote.PcWifiFileBridge.markAlive(pcId, name, ip)
+        val cmds = mano.algo.caster.remote.PcWifiFileBridge.drainOrWait(pcId, 5_000L)
         val arr = JSONArray()
         cmds.forEach { arr.put(it) }
         return json(JSONObject().put("commands", arr))
-    }
-
-    private fun servePcReceiver(session: IHTTPSession, token: String?): Response {
-        val os = session.parameters["os"]?.firstOrNull()?.lowercase() ?: "win"
-        val hostHeader = session.headers["host"]?.takeIf { it.isNotBlank() }
-        val baseUrl = if (hostHeader != null) {
-            "http://$hostHeader"
-        } else {
-            (MediaServerService.state.value as? ServerState.Running)?.baseUrl
-                ?: "http://${hostname ?: "127.0.0.1"}:$listeningPort"
-        }
-        val persistentKey = mano.algo.caster.remote.PcWifiFileBridge.authKey(appContext)
-        val (fileName, body) = if (os == "win") {
-            "caster-pc-remote.bat" to mano.algo.caster.remote.PcRemoteScripts.windowsBat(baseUrl, persistentKey)
-        } else {
-            "caster-pc-remote.sh" to mano.algo.caster.remote.PcRemoteScripts.unixSh(baseUrl, persistentKey)
-        }
-        return newFixedLengthResponse(Response.Status.OK, "application/octet-stream", body).apply {
-            addHeader("Content-Disposition", "attachment; filename=\"$fileName\"")
-            addHeader("Cache-Control", "no-store")
-        }
     }
 
     /** Server-Sent Events stream for instant remote-control command delivery. */

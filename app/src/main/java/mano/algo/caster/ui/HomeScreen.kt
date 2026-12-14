@@ -59,10 +59,17 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import mano.algo.caster.cast.CastController
@@ -81,7 +88,11 @@ import mano.algo.caster.server.ShareSelection
 import mano.algo.caster.server.SleepTimer
 import mano.algo.caster.server.WatchPartyManager
 import mano.algo.caster.tv.TvRemote
+import mano.algo.caster.ui.theme.FtpAmber
+import mano.algo.caster.ui.theme.Indigo40
 import mano.algo.caster.ui.theme.LiveGreen
+import mano.algo.caster.ui.theme.TelnetEmerald
+import mano.algo.caster.ui.theme.VncViolet
 import mano.algo.caster.ui.theme.WarnAmber
 import mano.algo.caster.ui.theme.WebDavCyan
 
@@ -187,82 +198,157 @@ fun HomeScreen(
             ) { PairingCard(request, selection, onApprove, onDeny) }
         }
 
-        // Sharing choose area with integrated compact Start / Stop sharing control
+        // Hero Broadcast Studio Card
+        val connectedCount = devices.count { it.label != PairingManager.CHROMECAST_LABEL }
         Surface(
-            shape = RoundedCornerShape(24.dp),
+            shape = RoundedCornerShape(26.dp),
             color = if (running) Color.Transparent else scheme.surfaceContainerHigh,
             border = BorderStroke(
                 1.dp,
-                if (running) WebDavCyan.copy(alpha = 0.55f) else scheme.outlineVariant.copy(alpha = 0.5f),
+                if (running) SolidColor(WebDavCyan.copy(alpha = 0.55f))
+                else Brush.linearGradient(listOf(Indigo40.copy(alpha = 0.35f), WebDavCyan.copy(alpha = 0.35f))),
             ),
             modifier = Modifier.fillMaxWidth(),
         ) {
-            Row(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .then(if (running) Modifier.background(HeroBrush) else Modifier)
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    .then(
+                        if (running) Modifier.background(HeroBrush)
+                        else Modifier.background(
+                            Brush.linearGradient(
+                                listOf(
+                                    Indigo40.copy(alpha = 0.10f),
+                                    WebDavCyan.copy(alpha = 0.06f),
+                                ),
+                            ),
+                        ),
+                    )
+                    .padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = if (running) Color.White.copy(alpha = 0.16f) else scheme.surfaceContainerHighest,
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            StatusDot(
+                                color = if (running) LiveGreen else scheme.onSurfaceVariant.copy(alpha = 0.55f),
+                                pulsing = running,
+                            )
+                            Text(
+                                if (running) "BROADCASTING" else "STUDIO IDLE",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 0.9.sp,
+                                color = if (running) Color.White else scheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+
+                    if (running) {
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = Color.White.copy(alpha = 0.14f),
+                        ) {
+                            Text(
+                                if (connectedCount == 0) "Waiting for screens"
+                                else "$connectedCount screen${if (connectedCount == 1) "" else "s"} live",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color.White.copy(alpha = 0.92f),
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            )
+                        }
+                    }
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
                         if (running) "Media Sharing is On" else "Share Media over Wi-Fi",
-                        style = MaterialTheme.typography.titleSmall,
+                        style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold,
                         color = if (running) Color.White else scheme.onSurface,
                     )
                     Text(
-                        if (running) "Choose what TVs & browsers can play below" else "Tap Start to share videos, photos or music",
+                        if (running) "TVs and browsers on your Wi-Fi can stream your selected library."
+                        else "Stream videos, photos, and music directly to any TV or browser.",
                         style = MaterialTheme.typography.bodySmall,
-                        color = if (running) Color.White.copy(alpha = 0.8f) else scheme.onSurfaceVariant,
+                        color = if (running) Color.White.copy(alpha = 0.84f) else scheme.onSurfaceVariant,
                     )
                 }
-                if (running) {
-                    Surface(
-                        onClick = { showConnect = true },
-                        shape = CircleShape,
-                        color = Color.White.copy(alpha = 0.16f),
-                        contentColor = Color.White,
-                        modifier = Modifier.size(38.dp),
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(Icons.Filled.Info, contentDescription = "Connect a screen", modifier = Modifier.size(18.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    when (state) {
+                        ServerState.Stopped, is ServerState.Error -> Button(
+                            onClick = onStart,
+                            shape = RoundedCornerShape(15.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Indigo40,
+                                contentColor = Color.White,
+                            ),
+                            contentPadding = PaddingValues(horizontal = 18.dp, vertical = 12.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Start Sharing", fontWeight = FontWeight.SemiBold)
                         }
+                        is ServerState.Running -> {
+                            Button(
+                                onClick = { showConnect = true },
+                                shape = RoundedCornerShape(15.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = Color.White,
+                                    contentColor = Indigo40,
+                                ),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 11.dp),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Icon(Icons.Filled.Info, contentDescription = null, modifier = Modifier.size(17.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Connect Screen", fontWeight = FontWeight.Bold)
+                            }
+                            Button(
+                                onClick = onStop,
+                                shape = RoundedCornerShape(15.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = Color.White.copy(alpha = 0.18f),
+                                    contentColor = Color.White,
+                                ),
+                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 11.dp),
+                            ) {
+                                Icon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Stop", fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                        ServerState.Starting -> OutlinedButton(
+                            onClick = onStop,
+                            shape = RoundedCornerShape(15.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) { Text("Starting… Cancel") }
                     }
-                }
-                when (state) {
-                    ServerState.Stopped, is ServerState.Error -> Button(
-                        onClick = onStart,
-                        shape = RoundedCornerShape(14.dp),
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-                    ) {
-                        Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Start")
-                    }
-                    is ServerState.Running -> Button(
-                        onClick = onStop,
-                        shape = RoundedCornerShape(14.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = Color.White.copy(alpha = 0.18f),
-                            contentColor = Color.White,
-                        ),
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-                    ) {
-                        Icon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Stop")
-                    }
-                    ServerState.Starting -> OutlinedButton(
-                        onClick = onStop,
-                        shape = RoundedCornerShape(14.dp),
-                    ) { Text("Cancel") }
                 }
             }
         }
 
-        // Quick Hub Grid placed right below "Share Media over Wi-Fi"
+        HomeSectionLabel("STUDIO TOOLS")
+
+        // Stylish Bento Quick Hub Grid placed right below the Hero Broadcast card
         QuickHubGrid(
             running = running,
             mirrorCardOpen = mirrorCardOpen || mirrorOn,
@@ -294,6 +380,8 @@ fun HomeScreen(
                 )
             }
         }
+
+        HomeSectionLabel("MEDIA LIBRARY")
 
         LibrarySection(
             selection = selection,
@@ -484,39 +572,29 @@ private fun QuickHubGrid(
     onToggleMirrorCard: () -> Unit,
     onStop: () -> Unit,
 ) {
-    val sleepMs by SleepTimer.remainingMs.collectAsStateWithLifecycle()
     val mirrorOn by LiveMirrorServer.active.collectAsStateWithLifecycle()
     val partyState by WatchPartyManager.state.collectAsStateWithLifecycle()
-    val playlists by PlaylistStore.playlists.collectAsStateWithLifecycle()
     val uploads by FileDropManager.recent.collectAsStateWithLifecycle()
 
-    var showSleepDialog by remember { mutableStateOf(false) }
-    var showPlaylistsDialog by remember { mutableStateOf(false) }
     var showUploadsDialog by remember { mutableStateOf(false) }
 
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             HubGridTile(
                 title = "Live Mirror",
-                subtitle = if (mirrorOn) "Streaming" else if (running) "Screen / Cam" else "Start share first",
+                subtitle = if (mirrorOn) "Streaming now" else if (running) "Screen or cam" else "Start share first",
+                icon = HubMirrorIcon,
+                accent = WebDavCyan,
                 active = mirrorCardOpen || mirrorOn,
                 enabled = running,
                 onClick = onToggleMirrorCard,
                 modifier = Modifier.weight(1f),
             )
             HubGridTile(
-                title = "Sleep Timer",
-                subtitle = sleepMs?.let { "${(it / 60_000L) + 1}m left" } ?: "Off",
-                active = sleepMs != null,
-                enabled = true,
-                onClick = { showSleepDialog = true },
-                modifier = Modifier.weight(1f),
-            )
-        }
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            HubGridTile(
                 title = "Watch Party",
-                subtitle = if (partyState.active) "Live sync" else "Sync browsers",
+                subtitle = if (partyState.active) "Live sync on" else "Sync browsers",
+                icon = HubPartyIcon,
+                accent = VncViolet,
                 active = partyState.active,
                 enabled = running,
                 onClick = {
@@ -525,98 +603,63 @@ private fun QuickHubGrid(
                 },
                 modifier = Modifier.weight(1f),
             )
-            HubGridTile(
-                title = "Playlists",
-                subtitle = "${playlists.size} saved",
-                active = playlists.isNotEmpty(),
-                enabled = true,
-                onClick = { showPlaylistsDialog = true },
-                modifier = Modifier.weight(1f),
-            )
-            HubGridTile(
-                title = "Uploads",
-                subtitle = "${uploads.size} received",
-                active = uploads.isNotEmpty(),
-                enabled = true,
-                onClick = { showUploadsDialog = true },
-                modifier = Modifier.weight(1f),
-            )
         }
-    }
-
-    if (showSleepDialog) {
-        AlertDialog(
-            onDismissRequest = { showSleepDialog = false },
-            title = { Text("Sleep timer") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Pause playback and stop sharing after:")
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf(15, 30, 60).forEach { mins ->
-                            OutlinedButton(onClick = {
-                                SleepTimer.start(mins) {
-                                    if (CastController.state.value.playing) CastController.togglePlayback()
-                                    RemoteControl.all.value.forEach { RemoteControl.send(it.deviceId, "pause") }
-                                    onStop()
-                                }
-                                showSleepDialog = false
-                            }) { Text("${mins}m") }
-                        }
+        Surface(
+            onClick = { showUploadsDialog = true },
+            shape = RoundedCornerShape(18.dp),
+            color = if (uploads.isNotEmpty()) Indigo40.copy(alpha = 0.12f) else MaterialTheme.colorScheme.surfaceContainerHigh,
+            border = BorderStroke(
+                1.dp,
+                if (uploads.isNotEmpty()) Indigo40.copy(alpha = 0.45f)
+                else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.42f),
+            ),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = Indigo40.copy(alpha = 0.16f),
+                    modifier = Modifier.size(34.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(HubUploadIcon, contentDescription = null, tint = Indigo40, modifier = Modifier.size(18.dp))
                     }
                 }
-            },
-            confirmButton = {
-                if (sleepMs != null) {
-                    TextButton(onClick = {
-                        SleepTimer.cancel()
-                        showSleepDialog = false
-                    }) { Text("Turn off") }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        "Received Uploads",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        if (uploads.isEmpty()) "Files sent from paired browsers appear here"
+                        else "${uploads.size} file${if (uploads.size == 1) "" else "s"} received · Tap to view",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
-            },
-            dismissButton = { TextButton(onClick = { showSleepDialog = false }) { Text("Close") } },
-        )
-    }
-
-    if (showPlaylistsDialog) {
-        var newName by remember { mutableStateOf("") }
-        AlertDialog(
-            onDismissRequest = { showPlaylistsDialog = false },
-            title = { Text("Playlists") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        OutlinedTextField(
-                            value = newName,
-                            onValueChange = { newName = it },
-                            placeholder = { Text("New playlist") },
-                            singleLine = true,
-                            modifier = Modifier.weight(1f),
+                if (uploads.isNotEmpty()) {
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = Indigo40.copy(alpha = 0.18f),
+                    ) {
+                        Text(
+                            "${uploads.size}",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = Indigo40,
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
                         )
-                        Button(onClick = {
-                            if (newName.isNotBlank()) {
-                                PlaylistStore.create(newName)
-                                newName = ""
-                            }
-                        }) { Text("Add") }
-                    }
-                    if (playlists.isEmpty()) {
-                        Text("No playlists yet.", style = MaterialTheme.typography.bodySmall)
-                    } else {
-                        playlists.forEach { pl ->
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                Text("${pl.name} (${pl.items.size})", modifier = Modifier.weight(1f))
-                                TextButton(onClick = { PlaylistStore.delete(pl.id) }) { Text("Delete") }
-                            }
-                        }
                     }
                 }
-            },
-            confirmButton = { TextButton(onClick = { showPlaylistsDialog = false }) { Text("Done") } },
-        )
+            }
+        }
     }
 
     if (showUploadsDialog) {
@@ -648,9 +691,23 @@ private fun QuickHubGrid(
 }
 
 @Composable
+private fun HomeSectionLabel(text: String) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.labelSmall,
+        fontWeight = FontWeight.Bold,
+        letterSpacing = 1.2.sp,
+        color = MaterialTheme.colorScheme.primary,
+        modifier = Modifier.padding(top = 2.dp),
+    )
+}
+
+@Composable
 private fun HubGridTile(
     title: String,
     subtitle: String,
+    icon: ImageVector,
+    accent: Color,
     active: Boolean,
     enabled: Boolean,
     onClick: () -> Unit,
@@ -660,19 +717,39 @@ private fun HubGridTile(
     Surface(
         onClick = onClick,
         enabled = enabled,
-        shape = RoundedCornerShape(18.dp),
-        color = if (active) WebDavCyan.copy(alpha = 0.14f) else scheme.surfaceContainerHigh,
-        border = BorderStroke(1.dp, if (active) WebDavCyan.copy(alpha = 0.6f) else scheme.outlineVariant.copy(alpha = 0.42f)),
+        shape = RoundedCornerShape(20.dp),
+        color = if (active) accent.copy(alpha = 0.14f) else scheme.surfaceContainerHigh,
+        border = BorderStroke(1.dp, if (active) accent.copy(alpha = 0.6f) else scheme.outlineVariant.copy(alpha = 0.42f)),
         modifier = modifier,
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
+            modifier = Modifier.padding(horizontal = 13.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (active) {
-                    Box(Modifier.size(7.dp).background(LiveGreen, CircleShape))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(11.dp),
+                    color = accent.copy(alpha = if (enabled) 0.16f else 0.08f),
+                    modifier = Modifier.size(32.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = null,
+                            tint = if (enabled) accent else accent.copy(alpha = 0.45f),
+                            modifier = Modifier.size(17.dp),
+                        )
+                    }
                 }
+                if (active) {
+                    StatusDot(color = LiveGreen, pulsing = true)
+                }
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
                     title,
                     style = MaterialTheme.typography.labelLarge,
@@ -680,13 +757,174 @@ private fun HubGridTile(
                     color = if (enabled) scheme.onSurface else scheme.onSurface.copy(alpha = 0.45f),
                     maxLines = 1,
                 )
+                Text(
+                    subtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (enabled) scheme.onSurfaceVariant else scheme.onSurfaceVariant.copy(alpha = 0.45f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
-            Text(
-                subtitle,
-                style = MaterialTheme.typography.labelSmall,
-                color = if (enabled) scheme.onSurfaceVariant else scheme.onSurfaceVariant.copy(alpha = 0.45f),
-                maxLines = 1,
-            )
         }
     }
+}
+
+private val HubMirrorIcon: ImageVector by lazy {
+    ImageVector.Builder("HubMirror", 24.dp, 24.dp, 24f, 24f).apply {
+        path(fill = SolidColor(Color.Black)) {
+            moveTo(21f, 3f)
+            horizontalLineTo(3f)
+            curveTo(1.9f, 3f, 1f, 3.9f, 1f, 5f)
+            verticalLineTo(8f)
+            horizontalLineTo(3f)
+            verticalLineTo(5f)
+            horizontalLineTo(21f)
+            verticalLineTo(19f)
+            horizontalLineTo(14f)
+            verticalLineTo(21f)
+            horizontalLineTo(21f)
+            curveTo(22.1f, 21f, 23f, 20.1f, 23f, 19f)
+            verticalLineTo(5f)
+            curveTo(23f, 3.9f, 22.1f, 3f, 21f, 3f)
+            close()
+            moveTo(1f, 18f)
+            verticalLineTo(21f)
+            horizontalLineTo(4f)
+            curveTo(4f, 19.34f, 2.66f, 18f, 1f, 18f)
+            close()
+            moveTo(1f, 14f)
+            verticalLineTo(16f)
+            curveTo(3.76f, 16f, 6f, 18.24f, 6f, 21f)
+            horizontalLineTo(8f)
+            curveTo(8f, 17.13f, 4.87f, 14f, 1f, 14f)
+            close()
+            moveTo(1f, 10f)
+            verticalLineTo(12f)
+            curveTo(5.97f, 12f, 10f, 16.03f, 10f, 21f)
+            horizontalLineTo(12f)
+            curveTo(12f, 14.92f, 7.07f, 10f, 1f, 10f)
+            close()
+        }
+    }.build()
+}
+
+private val HubTimerIcon: ImageVector by lazy {
+    ImageVector.Builder("HubTimer", 24.dp, 24.dp, 24f, 24f).apply {
+        path(fill = SolidColor(Color.Black)) {
+            moveTo(15f, 1f)
+            horizontalLineTo(9f)
+            verticalLineTo(3f)
+            horizontalLineTo(15f)
+            verticalLineTo(1f)
+            close()
+            moveTo(11f, 14f)
+            horizontalLineTo(13f)
+            verticalLineTo(8f)
+            horizontalLineTo(11f)
+            verticalLineTo(14f)
+            close()
+            moveTo(19.03f, 7.39f)
+            lineTo(20.45f, 5.97f)
+            curveTo(20.02f, 5.46f, 19.55f, 4.98f, 19.04f, 4.56f)
+            lineTo(17.62f, 5.98f)
+            curveTo(16.07f, 4.74f, 14.12f, 4f, 12f, 4f)
+            curveTo(7.03f, 4f, 3f, 8.03f, 3f, 13f)
+            reflectiveCurveTo(7.03f, 22f, 12f, 22f)
+            reflectiveCurveTo(21f, 17.97f, 21f, 13f)
+            curveTo(21f, 10.88f, 20.26f, 8.93f, 19.03f, 7.39f)
+            close()
+            moveTo(12f, 20f)
+            curveTo(8.13f, 20f, 5f, 16.87f, 5f, 13f)
+            reflectiveCurveTo(8.13f, 6f, 12f, 6f)
+            reflectiveCurveTo(19f, 9.13f, 19f, 13f)
+            reflectiveCurveTo(15.87f, 20f, 12f, 20f)
+            close()
+        }
+    }.build()
+}
+
+private val HubPartyIcon: ImageVector by lazy {
+    ImageVector.Builder("HubParty", 24.dp, 24.dp, 24f, 24f).apply {
+        path(fill = SolidColor(Color.Black)) {
+            moveTo(16f, 11f)
+            curveTo(17.66f, 11f, 18.99f, 9.66f, 18.99f, 8f)
+            reflectiveCurveTo(17.66f, 5f, 16f, 5f)
+            curveTo(14.34f, 5f, 13f, 6.34f, 13f, 8f)
+            reflectiveCurveTo(14.34f, 11f, 16f, 11f)
+            close()
+            moveTo(8f, 11f)
+            curveTo(9.66f, 11f, 10.99f, 9.66f, 10.99f, 8f)
+            reflectiveCurveTo(9.66f, 5f, 8f, 5f)
+            curveTo(6.34f, 5f, 5f, 6.34f, 5f, 8f)
+            reflectiveCurveTo(6.34f, 11f, 8f, 11f)
+            close()
+            moveTo(8f, 13f)
+            curveTo(5.67f, 13f, 1f, 14.17f, 1f, 16.5f)
+            verticalLineTo(19f)
+            horizontalLineTo(15f)
+            verticalLineTo(16.5f)
+            curveTo(15f, 14.17f, 10.33f, 13f, 8f, 13f)
+            close()
+            moveTo(16f, 13f)
+            curveTo(15.71f, 13f, 15.38f, 13.02f, 15.03f, 13.05f)
+            curveTo(16.19f, 13.89f, 17f, 15.02f, 17f, 16.5f)
+            verticalLineTo(19f)
+            horizontalLineTo(23f)
+            verticalLineTo(16.5f)
+            curveTo(23f, 14.17f, 18.33f, 13f, 16f, 13f)
+            close()
+        }
+    }.build()
+}
+
+private val HubPlaylistIcon: ImageVector by lazy {
+    ImageVector.Builder("HubPlaylist", 24.dp, 24.dp, 24f, 24f).apply {
+        path(fill = SolidColor(Color.Black)) {
+            moveTo(4f, 10f)
+            horizontalLineTo(16f)
+            verticalLineTo(12f)
+            horizontalLineTo(4f)
+            verticalLineTo(10f)
+            close()
+            moveTo(4f, 6f)
+            horizontalLineTo(16f)
+            verticalLineTo(8f)
+            horizontalLineTo(4f)
+            verticalLineTo(6f)
+            close()
+            moveTo(4f, 14f)
+            horizontalLineTo(12f)
+            verticalLineTo(16f)
+            horizontalLineTo(4f)
+            verticalLineTo(14f)
+            close()
+            moveTo(14f, 14f)
+            verticalLineTo(20f)
+            lineTo(19f, 17f)
+            lineTo(14f, 14f)
+            close()
+        }
+    }.build()
+}
+
+private val HubUploadIcon: ImageVector by lazy {
+    ImageVector.Builder("HubUpload", 24.dp, 24.dp, 24f, 24f).apply {
+        path(fill = SolidColor(Color.Black)) {
+            moveTo(19f, 9f)
+            horizontalLineTo(15f)
+            verticalLineTo(3f)
+            horizontalLineTo(9f)
+            verticalLineTo(9f)
+            horizontalLineTo(5f)
+            lineTo(12f, 16f)
+            lineTo(19f, 9f)
+            close()
+            moveTo(5f, 18f)
+            verticalLineTo(20f)
+            horizontalLineTo(19f)
+            verticalLineTo(18f)
+            horizontalLineTo(5f)
+            close()
+        }
+    }.build()
 }

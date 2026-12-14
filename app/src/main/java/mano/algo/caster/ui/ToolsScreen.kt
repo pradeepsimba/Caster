@@ -158,6 +158,16 @@ fun ToolsScreen(
                     OutlinedButton(onClick = { showProbeBox = !showProbeBox }) {
                         Text(if (showProbeBox) "Hide Probe" else "Port Probe")
                     }
+                    if (hosts.isNotEmpty() && !scanning) {
+                        OutlinedButton(onClick = {
+                            LanScanner.clear()
+                            hostQuery = ""
+                            hostFilter = "All"
+                            probeResult = null
+                        }) {
+                            Text("Clear")
+                        }
+                    }
                     if (hosts.isNotEmpty()) {
                         Text(
                             "${filteredHosts.size}/${hosts.size} devices",

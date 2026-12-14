@@ -41,6 +41,10 @@ data class ShareSelection(
     val allowDownload: Boolean = true,
     /** Trusted Wi-Fi SSIDs where sharing auto-starts automatically. */
     val trustedWifiSsids: Set<String> = emptySet(),
+    /** Optional shared download link for the Windows (.exe) PC Remote desktop app. */
+    val pcAppWindowsUrl: String = "",
+    /** Optional shared download link for the Linux (.deb) PC Remote desktop app. */
+    val pcAppLinuxUrl: String = "",
 )
 
 /**
@@ -69,6 +73,8 @@ object ShareSettings {
     private const val KEY_PASSWORD = "password"
     private const val KEY_ALLOW_DOWNLOAD = "allow_download"
     private const val KEY_TRUSTED_SSIDS = "trusted_ssids"
+    private const val KEY_PC_APP_WIN = "pc_app_win_url"
+    private const val KEY_PC_APP_LINUX = "pc_app_linux_url"
 
     const val DEFAULT_HOSTNAME = MdnsResponder.DEFAULT_HOSTNAME
     private val HOSTNAME = Regex("^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$")
@@ -129,6 +135,8 @@ object ShareSettings {
                 password = p.getString(KEY_PASSWORD, "").orEmpty(),
                 allowDownload = p.getBoolean(KEY_ALLOW_DOWNLOAD, true),
                 trustedWifiSsids = p.getStringSet(KEY_TRUSTED_SSIDS, emptySet()).orEmpty(),
+                pcAppWindowsUrl = p.getString(KEY_PC_APP_WIN, "").orEmpty(),
+                pcAppLinuxUrl = p.getString(KEY_PC_APP_LINUX, "").orEmpty(),
             )
             instanceId = p.getString(KEY_INSTANCE_ID, null) ?: ByteArray(6).also(java.security.SecureRandom()::nextBytes)
                 .joinToString("") { "%02x".format(it) }
@@ -144,6 +152,16 @@ object ShareSettings {
 
     fun setTrustedWifiSsids(ssids: Set<String>) {
         _state.update { it.copy(trustedWifiSsids = ssids.map { s -> s.trim() }.filter { s -> s.isNotEmpty() }.toSet()) }
+        persist()
+    }
+
+    fun setPcAppLinks(windowsUrl: String, linuxUrl: String) {
+        _state.update {
+            it.copy(
+                pcAppWindowsUrl = windowsUrl.trim(),
+                pcAppLinuxUrl = linuxUrl.trim(),
+            )
+        }
         persist()
     }
 
@@ -334,6 +352,8 @@ object ShareSettings {
             ?.putString(KEY_PASSWORD, s.password)
             ?.putBoolean(KEY_ALLOW_DOWNLOAD, s.allowDownload)
             ?.putStringSet(KEY_TRUSTED_SSIDS, s.trustedWifiSsids)
+            ?.putString(KEY_PC_APP_WIN, s.pcAppWindowsUrl)
+            ?.putString(KEY_PC_APP_LINUX, s.pcAppLinuxUrl)
             ?.apply()
     }
 }

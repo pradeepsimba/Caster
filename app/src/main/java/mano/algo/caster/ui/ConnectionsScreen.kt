@@ -640,22 +640,6 @@ private fun ConnectionCard(
                 )
             }
 
-            Surface(
-                onClick = onConnect,
-                shape = CircleShape,
-                color = badgeColor.copy(alpha = 0.16f),
-                modifier = Modifier.size(34.dp),
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        Icons.Default.PlayArrow,
-                        contentDescription = "Connect",
-                        tint = badgeColor,
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
-            }
-
             Box {
                 IconButton(onClick = { menuOpen = true }) {
                     Icon(Icons.Default.MoreVert, contentDescription = "More options", tint = scheme.onSurfaceVariant)

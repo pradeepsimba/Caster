@@ -9,26 +9,56 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
-import mano.algo.caster.server.RemoteControl
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
 import java.security.SecureRandom
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.Executors
 
 /**
- * Wi-Fi bridge for controlling a PC running Caster's lightweight receiver script.
- * The PC script long-polls `/api/pc-remote/events` on [mano.algo.caster.server.LocalMediaServer]
- * and executes mouse, keyboard, and media events locally.
+ * Wi-Fi bridge for controlling a PC running the standalone Caster PC Remote desktop application.
+ * The PC app authenticates via pairing approval or 6-digit access code, then long-polls
+ * `/api/pc-remote/events` on [mano.algo.caster.server.LocalMediaServer] for mouse, keyboard,
+ * and media events.
  */
 object PcWifiFileBridge {
+    data class RunningPc(
+        val id: String,
+        val name: String,
+        val ip: String,
+        val lastSeenMs: Long,
+    )
+
+    data class PairRequest(
+        val id: String,
+        val name: String,
+        val ip: String,
+        val requestedAt: Long,
+        val code: String = "",
+    )
+
+    enum class PairOutcome { PENDING, APPROVED, DENIED }
+
     sealed class State {
-        data class WaitingForPc(val receiverRunning: Boolean = false) : State()
-        data class Connected(val pcName: String, val lastSeenMs: Long) : State()
+        data class WaitingForPc(
+            val runningDevices: List<RunningPc> = emptyList(),
+        ) : State() {
+            val receiverRunning: Boolean get() = runningDevices.isNotEmpty()
+        }
+
+        data class Connected(
+            val pcName: String,
+            val lastSeenMs: Long,
+            val activeId: String = "",
+            val activeIp: String = "",
+            val runningDevices: List<RunningPc> = emptyList(),
+        ) : State()
     }
 
-    private const val STALE_MS = 7_500L
+    private const val STALE_MS = 10_000L
+    private const val PAIR_EXPIRY_MS = 90_000L
     private const val MAX_QUEUED = 64
     private const val PREFS_NAME = "pc_remote_prefs"
     private const val KEY_AUTH = "pc_remote_key"
@@ -36,18 +66,20 @@ object PcWifiFileBridge {
     private val queue = ConcurrentLinkedQueue<String>()
     private val waiter = Any()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val activeDevices = ConcurrentHashMap<String, RunningPc>()
+    private val pairOutcomes = ConcurrentHashMap<String, PairOutcome>()
 
-    private val _state = MutableStateFlow<State>(State.WaitingForPc(false))
+    private val _state = MutableStateFlow<State>(State.WaitingForPc())
     val state: StateFlow<State> = _state.asStateFlow()
 
-    @Volatile
-    private var lastPollAt = 0L
+    private val _pendingPair = MutableStateFlow<PairRequest?>(null)
+    val pendingPair: StateFlow<PairRequest?> = _pendingPair.asStateFlow()
 
     @Volatile
-    private var lastBackgroundPollAt = 0L
+    private var cachedPairCode: String? = null
 
     @Volatile
-    private var connectedName = "PC Receiver"
+    private var selectedId: String? = null
 
     @Volatile
     private var paused = false
@@ -56,18 +88,7 @@ object PcWifiFileBridge {
         scope.launch {
             while (true) {
                 delay(1_000L)
-                val now = System.currentTimeMillis()
-                val last = lastPollAt
-                val running = lastBackgroundPollAt > 0L && now - lastBackgroundPollAt <= STALE_MS
-                if (last > 0L && now - last > STALE_MS) {
-                    if (_state.value != State.WaitingForPc(running)) {
-                        _state.value = State.WaitingForPc(running)
-                    }
-                } else if (_state.value is State.WaitingForPc) {
-                    if (_state.value != State.WaitingForPc(running)) {
-                        _state.value = State.WaitingForPc(running)
-                    }
-                }
+                pruneAndPublish()
             }
         }
     }
@@ -88,61 +109,171 @@ object PcWifiFileBridge {
         return key == authKey(context)
     }
 
-    /** Marks the PC receiver as alive (called by `/api/pc-remote/events`). */
-    fun markAlive(pcName: String?) {
+    /** Marks a PC receiver as alive (called by `/api/pc-remote/events`). */
+    fun markAlive(pcId: String, pcName: String?, ip: String?) {
         val now = System.currentTimeMillis()
-        lastBackgroundPollAt = now
-        val label = pcName?.takeIf { it.isNotBlank() } ?: connectedName
-        connectedName = label
-        if (paused) {
-            if (_state.value != State.WaitingForPc(true)) {
-                _state.value = State.WaitingForPc(true)
+        val cleanName = pcName?.takeIf { it.isNotBlank() } ?: "PC Receiver"
+        val cleanIp = ip?.takeIf { it.isNotBlank() } ?: ""
+        activeDevices[pcId] = RunningPc(id = pcId, name = cleanName, ip = cleanIp, lastSeenMs = now)
+        if (!paused) {
+            val curId = selectedId
+            val curDev = curId?.let { activeDevices[it] }
+            if (curDev == null || now - curDev.lastSeenMs > STALE_MS) {
+                selectedId = pcId
             }
-            return
         }
-        lastPollAt = now
-        _state.value = State.Connected(label, now)
+        pruneAndPublish(now)
     }
 
-    fun markStopped() {
-        lastPollAt = 0L
-        lastBackgroundPollAt = 0L
-        queue.clear()
+    /** Legacy single-device overload for tests/callers without an explicit ID. */
+    fun markAlive(pcName: String?) {
+        val cleanName = pcName?.takeIf { it.isNotBlank() } ?: "PC Receiver"
+        markAlive(pcId = cleanName, pcName = cleanName, ip = "")
+    }
+
+    fun markStopped(pcId: String? = null) {
+        if (pcId == null) {
+            activeDevices.clear()
+            selectedId = null
+            queue.clear()
+        } else {
+            activeDevices.remove(pcId)
+            if (selectedId == pcId) {
+                selectedId = null
+                queue.clear()
+            }
+        }
         synchronized(waiter) { (waiter as Object).notifyAll() }
-        _state.value = State.WaitingForPc(false)
+        pruneAndPublish()
     }
 
     fun resume() {
         paused = false
     }
 
+    fun selectDevice(pcId: String): Boolean {
+        val now = System.currentTimeMillis()
+        val dev = activeDevices[pcId] ?: return false
+        if (now - dev.lastSeenMs > STALE_MS) {
+            activeDevices.remove(pcId)
+            pruneAndPublish(now)
+            return false
+        }
+        paused = false
+        selectedId = pcId
+        queue.clear()
+        synchronized(waiter) { (waiter as Object).notifyAll() }
+        pruneAndPublish(now)
+        return true
+    }
+
     fun tryReconnect(): Boolean {
         paused = false
         val now = System.currentTimeMillis()
-        if (lastBackgroundPollAt > 0L && now - lastBackgroundPollAt <= STALE_MS) {
-            lastPollAt = now
-            _state.value = State.Connected(connectedName, now)
-            return true
+        val alive = aliveList(now)
+        if (alive.isEmpty()) {
+            pruneAndPublish(now)
+            return false
         }
-        return false
+        val cur = selectedId?.let { id -> alive.firstOrNull { it.id == id } }
+        selectedId = (cur ?: alive.first()).id
+        synchronized(waiter) { (waiter as Object).notifyAll() }
+        pruneAndPublish(now)
+        return true
     }
 
     fun disconnect() {
         paused = true
-        lastPollAt = 0L
         queue.clear()
         synchronized(waiter) { (waiter as Object).notifyAll() }
-        val running = lastBackgroundPollAt > 0L && System.currentTimeMillis() - lastBackgroundPollAt <= STALE_MS
-        _state.value = State.WaitingForPc(running)
+        pruneAndPublish()
     }
 
-    /** Tells any open Caster webpage on the PC to auto-download the receiver script. */
-    fun triggerAutoDownloadOnWebClients(): Int {
-        val clients = RemoteControl.all.value
-        clients.forEach { st ->
-            RemoteControl.send(st.deviceId, "download-pc-remote")
+    private fun aliveList(now: Long = System.currentTimeMillis()): List<RunningPc> {
+        activeDevices.entries.removeIf { now - it.value.lastSeenMs > STALE_MS }
+        return activeDevices.values
+            .sortedWith(compareBy<RunningPc> { it.name.lowercase() }.thenBy { it.ip })
+    }
+
+    private fun pruneAndPublish(now: Long = System.currentTimeMillis()) {
+        val running = aliveList(now)
+        val sel = selectedId?.let { id -> running.firstOrNull { it.id == id } }
+        val next: State = if (!paused && sel != null) {
+            State.Connected(
+                pcName = sel.name,
+                lastSeenMs = sel.lastSeenMs,
+                activeId = sel.id,
+                activeIp = sel.ip,
+                runningDevices = running,
+            )
+        } else {
+            State.WaitingForPc(runningDevices = running)
         }
-        return clients.size
+        if (_state.value != next) {
+            _state.value = next
+        }
+    }
+
+    /** Returns a stable 6-digit pairing code for manual PC app authentication. */
+    @Synchronized
+    fun pairCode(context: Context): String {
+        cachedPairCode?.let { return it }
+        val key = authKey(context)
+        val digits = key.take(8).toLongOrNull(16) ?: 482910L
+        val code = "%06d".format((digits % 1_000_000L).toInt())
+        cachedPairCode = code
+        return code
+    }
+
+    fun verifyPairCode(context: Context, code: String?): Boolean {
+        val clean = code?.trim().orEmpty()
+        if (clean.length != 6) return false
+        return clean == pairCode(context)
+    }
+
+    fun requestPair(id: String, name: String, ip: String, code: String = "") {
+        val cleanId = id.trim().ifEmpty { "$ip|$name" }
+        val cleanName = name.trim().ifEmpty { "PC App" }
+        val cleanCode = code.trim()
+        pairOutcomes[cleanId] = PairOutcome.PENDING
+        _pendingPair.value = PairRequest(
+            id = cleanId,
+            name = cleanName,
+            ip = ip,
+            requestedAt = System.currentTimeMillis(),
+            code = cleanCode,
+        )
+    }
+
+    fun approveWithCode(enteredCode: String): Boolean {
+        val clean = enteredCode.trim().replace(" ", "")
+        if (clean.length != 6) return false
+        val req = _pendingPair.value ?: return false
+        if (req.code.isNotEmpty() && req.code != clean) return false
+        pairOutcomes[req.id] = PairOutcome.APPROVED
+        _pendingPair.value = null
+        return true
+    }
+
+    fun approvePair() {
+        val req = _pendingPair.value ?: return
+        pairOutcomes[req.id] = PairOutcome.APPROVED
+        _pendingPair.value = null
+    }
+
+    fun denyPair() {
+        val req = _pendingPair.value ?: return
+        pairOutcomes[req.id] = PairOutcome.DENIED
+        _pendingPair.value = null
+    }
+
+    fun pairStatus(id: String): PairOutcome {
+        val req = _pendingPair.value
+        if (req != null && System.currentTimeMillis() - req.requestedAt > PAIR_EXPIRY_MS) {
+            pairOutcomes[req.id] = PairOutcome.DENIED
+            _pendingPair.value = null
+        }
+        return pairOutcomes[id] ?: PairOutcome.PENDING
     }
 
     fun sendMouseMove(dx: Int, dy: Int) {
@@ -187,17 +318,63 @@ object PcWifiFileBridge {
         synchronized(waiter) { (waiter as Object).notifyAll() }
     }
 
-    fun drainOrWait(waitMs: Long): List<String> {
-        drain().takeIf { it.isNotEmpty() }?.let { return it }
-        if (waitMs <= 0L) return emptyList()
-        synchronized(waiter) {
+    fun drainOrWait(pcId: String, waitMs: Long): List<String> {
+        fun isActiveSelected(): Boolean = !paused && selectedId == pcId
+        if (isActiveSelected()) {
             drain().takeIf { it.isNotEmpty() }?.let { return it }
-            runCatching { (waiter as Object).wait(waitMs) }
         }
-        return drain()
+        if (waitMs <= 0L) return emptyList()
+        val deadline = System.currentTimeMillis() + waitMs
+        synchronized(waiter) {
+            while (true) {
+                if (isActiveSelected()) {
+                    drain().takeIf { it.isNotEmpty() }?.let { return it }
+                }
+                val rem = deadline - System.currentTimeMillis()
+                if (rem <= 0L) break
+                runCatching { (waiter as Object).wait(rem) }
+            }
+        }
+        return if (isActiveSelected()) drain() else emptyList()
     }
 
-    private fun drain(): List<String> = generateSequence { queue.poll() }.toList()
+    fun drainOrWait(waitMs: Long): List<String> {
+        val target = selectedId ?: return emptyList()
+        return drainOrWait(target, waitMs)
+    }
+
+    private fun drain(): List<String> {
+        val raw = generateSequence { queue.poll() }.toList()
+        if (raw.size <= 1) return raw
+        val merged = ArrayList<String>(raw.size)
+        var accDx = 0
+        var accDy = 0
+        fun flushMove() {
+            if (accDx != 0 || accDy != 0) {
+                merged.add("m:$accDx,$accDy")
+                accDx = 0
+                accDy = 0
+            }
+        }
+        for (cmd in raw) {
+            if (cmd.startsWith("m:")) {
+                val comma = cmd.indexOf(',', 2)
+                if (comma > 2) {
+                    val dx = cmd.substring(2, comma).toIntOrNull()
+                    val dy = cmd.substring(comma + 1).toIntOrNull()
+                    if (dx != null && dy != null) {
+                        accDx += dx
+                        accDy += dy
+                        continue
+                    }
+                }
+            }
+            flushMove()
+            merged.add(cmd)
+        }
+        flushMove()
+        return merged
+    }
 }
 
 /**
@@ -206,9 +383,19 @@ object PcWifiFileBridge {
  * them directly over USB HID with zero PC software or configuration.
  */
 object PcWifiDongleController {
+    data class DongleDevice(
+        val host: String,
+        val port: Int = DEFAULT_PORT,
+        val name: String = host,
+        val online: Boolean = false,
+    ) {
+        val address: String get() = if (port == DEFAULT_PORT) host else "$host:$port"
+    }
+
     const val DEFAULT_PORT = 4210
     private const val PREFS_NAME = "pc_dongle_prefs"
     private const val KEY_HOST = "dongle_host"
+    private const val KEY_SAVED_LIST = "dongle_saved_list"
     private const val DISCOVER_REQ = "CASTER_HID_DISCOVER"
     private const val DISCOVER_ACK = "CASTER_HID_DONGLE"
 
@@ -225,6 +412,9 @@ object PcWifiDongleController {
     private val _state = MutableStateFlow<State>(State.Unconfigured)
     val state: StateFlow<State> = _state.asStateFlow()
 
+    private val _devices = MutableStateFlow<List<DongleDevice>>(emptyList())
+    val devices: StateFlow<List<DongleDevice>> = _devices.asStateFlow()
+
     @Volatile
     private var targetHost: String? = null
 
@@ -238,6 +428,7 @@ object PcWifiDongleController {
     private var socket: DatagramSocket? = null
 
     fun init(context: Context) {
+        loadSaved(context)
         if (_state.value is State.Connected) return
         val saved = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .getString(KEY_HOST, null)
@@ -248,16 +439,47 @@ object PcWifiDongleController {
         }
     }
 
-    fun connect(context: Context, hostInput: String) {
+    private fun loadSaved(context: Context): List<DongleDevice> {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val raw = prefs.getString(KEY_SAVED_LIST, null).orEmpty()
+        val parsed = raw.split(";").mapNotNull { entry ->
+            val trimmed = entry.trim()
+            if (trimmed.isEmpty()) return@mapNotNull null
+            val parts = trimmed.split("|")
+            val addrParts = parts[0].split(":")
+            val host = addrParts[0].trim()
+            if (host.isEmpty()) return@mapNotNull null
+            val port = addrParts.getOrNull(1)?.toIntOrNull() ?: DEFAULT_PORT
+            val name = parts.getOrNull(1)?.takeIf { it.isNotBlank() } ?: host
+            DongleDevice(host = host, port = port, name = name, online = false)
+        }
+        if (_devices.value.isEmpty() && parsed.isNotEmpty()) {
+            _devices.value = parsed
+        }
+        return parsed
+    }
+
+    private fun saveDevice(context: Context, dev: DongleDevice) {
+        val merged = (_devices.value.filterNot { it.host == dev.host && it.port == dev.port } + dev)
+            .sortedBy { it.name.lowercase() }
+        _devices.value = merged
+        val encoded = merged.joinToString(";") { "${it.address}|${it.name.replace(";", "").replace("|", "")}" }
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_HOST, dev.address)
+            .putString(KEY_SAVED_LIST, encoded)
+            .apply()
+    }
+
+    fun connect(context: Context, hostInput: String, name: String? = null) {
         val trimmed = hostInput.trim()
         if (trimmed.isEmpty()) return
         val parts = trimmed.split(":")
         val host = parts[0].trim()
         val port = parts.getOrNull(1)?.toIntOrNull() ?: DEFAULT_PORT
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit()
-            .putString(KEY_HOST, if (port == DEFAULT_PORT) host else "$host:$port")
-            .apply()
+        val existingName = _devices.value.firstOrNull { it.host == host && it.port == port }?.name
+        val label = name?.takeIf { it.isNotBlank() } ?: existingName ?: host
+        saveDevice(context, DongleDevice(host = host, port = port, name = label, online = true))
         scope.launch {
             runCatching {
                 val addr = InetAddress.getByName(host)
@@ -283,28 +505,44 @@ object PcWifiDongleController {
     fun discover(context: Context) {
         _state.value = State.Searching
         scope.launch {
-            var foundHost: String? = null
-            var foundPort = DEFAULT_PORT
+            val found = linkedMapOf<String, DongleDevice>()
             runCatching {
                 DatagramSocket().use { sock ->
                     sock.broadcast = true
-                    sock.soTimeout = 1_500
                     val req = DISCOVER_REQ.toByteArray(Charsets.UTF_8)
                     val bcast = InetAddress.getByName("255.255.255.255")
                     sock.send(DatagramPacket(req, req.size, bcast, DEFAULT_PORT))
+                    val deadline = System.currentTimeMillis() + 1_500L
                     val buf = ByteArray(128)
-                    val resp = DatagramPacket(buf, buf.size)
-                    sock.receive(resp)
-                    val msg = String(resp.data, 0, resp.length, Charsets.UTF_8).trim()
-                    if (msg.startsWith(DISCOVER_ACK)) {
-                        foundHost = resp.address.hostAddress
-                        foundPort = msg.substringAfter(":", "").toIntOrNull() ?: DEFAULT_PORT
+                    while (true) {
+                        val rem = (deadline - System.currentTimeMillis()).toInt()
+                        if (rem <= 0) break
+                        sock.soTimeout = rem
+                        val resp = DatagramPacket(buf, buf.size)
+                        try {
+                            sock.receive(resp)
+                        } catch (_: java.net.SocketTimeoutException) {
+                            break
+                        }
+                        val msg = String(resp.data, 0, resp.length, Charsets.UTF_8).trim()
+                        if (msg.startsWith(DISCOVER_ACK)) {
+                            val host = resp.address.hostAddress ?: continue
+                            val segs = msg.split(":")
+                            val port = segs.getOrNull(1)?.toIntOrNull() ?: DEFAULT_PORT
+                            val label = segs.getOrNull(2)?.takeIf { it.isNotBlank() } ?: host
+                            val key = "$host:$port"
+                            found[key] = DongleDevice(host = host, port = port, name = label, online = true)
+                        }
                     }
                 }
             }
-            val host = foundHost
-            if (host != null) {
-                connect(context, if (foundPort == DEFAULT_PORT) host else "$host:$foundPort")
+            val saved = loadSaved(context)
+            val merged = (found.values + saved.filter { s -> found["${s.host}:${s.port}"] == null })
+                .sortedWith(compareByDescending<DongleDevice> { it.online }.thenBy { it.name.lowercase() })
+            _devices.value = merged
+            val firstOnline = found.values.firstOrNull()
+            if (firstOnline != null) {
+                connect(context, firstOnline.address, firstOnline.name)
             } else {
                 _state.value = State.Error("No dongle found — enter IP")
             }

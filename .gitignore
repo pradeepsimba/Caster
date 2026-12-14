@@ -20,3 +20,5 @@ key
 gradlew
 keystore.properties
 *.log
+*.exe
+*.apk

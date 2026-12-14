@@ -108,12 +108,18 @@ fun SettingsScreen(
         modifier = modifier
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 18.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(18.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         // 1. TOP HERO: Web connection address & quick actions
         AddressHeroCard(state = state, onCopy = onCopy, onShare = onShare)
 
-        // 2. SHARING & AUTOMATION
+        // 2. PC REMOTE APP LINKS
+        SectionHeader("PC Remote App Links")
+        SettingsGroup {
+            PcAppLinksSection()
+        }
+
+        // 3. SHARING & AUTOMATION
         SectionHeader("Sharing & Automation")
         SettingsGroup {
             SettingsSwitchRow(
@@ -153,7 +159,7 @@ fun SettingsScreen(
             TrustedWifiRow()
         }
 
-        // 3. SECURITY & PRIVACY
+        // 4. SECURITY & PRIVACY
         SectionHeader("Security & Privacy")
         SettingsGroup {
             AppLockRow(
@@ -192,8 +198,8 @@ fun SettingsScreen(
             )
         }
 
-        // 4. NETWORK & ADVANCED
-        SectionHeader("Network & Advanced")
+        // 5. NETWORK & SERVER
+        SectionHeader("Network & Server")
         SettingsGroup {
             SpeedTestRow(
                 state = state,
@@ -217,7 +223,7 @@ fun SettingsScreen(
             )
         }
 
-        // 5. SYSTEM & DIAGNOSTICS
+        // 6. SYSTEM & DIAGNOSTICS
         SectionHeader("System & About")
         SettingsGroup {
             AboutRow()
@@ -234,14 +240,102 @@ fun SettingsScreen(
 // ---------------------------------------------------------------------------
 
 @Composable
+private fun PcAppLinksSection() {
+    val context = LocalContext.current
+    val focus = LocalFocusManager.current
+    val selection by ShareSettings.state.collectAsStateWithLifecycle()
+    var winUrl by remember(selection.pcAppWindowsUrl) { mutableStateOf(selection.pcAppWindowsUrl) }
+    var linuxUrl by remember(selection.pcAppLinuxUrl) { mutableStateOf(selection.pcAppLinuxUrl) }
+    val changed = winUrl.trim() != selection.pcAppWindowsUrl || linuxUrl.trim() != selection.pcAppLinuxUrl
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 18.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                "Shared PC App Links",
+                style = MaterialTheme.typography.bodyLarge,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+                "Add download links for Windows (.exe) and Linux (.deb) to show them on the web page.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        OutlinedTextField(
+            value = winUrl,
+            onValueChange = { winUrl = it },
+            label = { Text("Windows (.exe) link") },
+            placeholder = { Text("https://…/Caster.exe") },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next),
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        OutlinedTextField(
+            value = linuxUrl,
+            onValueChange = { linuxUrl = it },
+            label = { Text("Linux (.deb) link") },
+            placeholder = { Text("https://…/caster-pc-remote_1.0.0_all.deb") },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Done),
+            keyboardActions = KeyboardActions(
+                onDone = {
+                    focus.clearFocus()
+                    ShareSettings.setPcAppLinks(winUrl, linuxUrl)
+                    android.widget.Toast.makeText(context, "PC app links saved", android.widget.Toast.LENGTH_SHORT).show()
+                },
+            ),
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            if (selection.pcAppWindowsUrl.isNotEmpty() || selection.pcAppLinuxUrl.isNotEmpty()) {
+                OutlinedButton(
+                    onClick = {
+                        winUrl = ""
+                        linuxUrl = ""
+                        ShareSettings.setPcAppLinks("", "")
+                        focus.clearFocus()
+                        android.widget.Toast.makeText(context, "PC app links cleared", android.widget.Toast.LENGTH_SHORT).show()
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                ) {
+                    Text("Clear")
+                }
+            }
+            Spacer(modifier = Modifier.weight(1f))
+            Button(
+                onClick = {
+                    focus.clearFocus()
+                    ShareSettings.setPcAppLinks(winUrl, linuxUrl)
+                    android.widget.Toast.makeText(context, "PC app links saved", android.widget.Toast.LENGTH_SHORT).show()
+                },
+                enabled = changed,
+                shape = RoundedCornerShape(12.dp),
+            ) {
+                Text("Save Links")
+            }
+        }
+    }
+}
+
+@Composable
 private fun SectionHeader(title: String) {
     Text(
         text = title.uppercase(),
-        style = MaterialTheme.typography.labelMedium,
+        style = MaterialTheme.typography.labelSmall,
         fontWeight = FontWeight.Bold,
         letterSpacing = 1.2.sp,
         color = MaterialTheme.colorScheme.primary,
-        modifier = Modifier.padding(start = 6.dp, top = 4.dp),
+        modifier = Modifier.padding(start = 4.dp, top = 2.dp),
     )
 }
 
@@ -946,7 +1040,7 @@ private fun AboutRow() {
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text("Caster Local Media Server", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            Text("Caster Local Media Server", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
             Surface(
                 shape = RoundedCornerShape(8.dp),
                 color = MaterialTheme.colorScheme.secondaryContainer,

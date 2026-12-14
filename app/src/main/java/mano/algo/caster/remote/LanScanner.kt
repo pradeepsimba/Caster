@@ -69,6 +69,11 @@ object LanScanner {
     private val _hosts = MutableStateFlow<List<LanHost>>(emptyList())
     val hosts: StateFlow<List<LanHost>> = _hosts.asStateFlow()
 
+    fun clear() {
+        _hosts.value = emptyList()
+        _progress.value = 0f
+    }
+
     fun portLabel(port: Int): String = when (port) {
         21 -> "FTP"
         22 -> "SSH"

@@ -3839,82 +3839,27 @@ private fun DevicesPanel(
                 }
             }
 
-            if (primaryTv != null) {
-                TvDeviceCard(
-                    name = primaryTv.kind ?: "Smart TV",
-                    subtitle = "Saved · Tap to connect",
-                    primary = true,
-                    onClick = { onConnect(primaryTv.address) },
-                    onForget = { onForget(primaryTv.address) },
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                TextButton(onClick = { showManualDialog = true }) {
+                    Text("Add TV by IP", color = scheme.onSurfaceVariant)
+                }
+                IconButton(
+                    onClick = { if (!scanning) onScan() },
+                    enabled = !scanning,
                 ) {
-                    if (primaryTv.mac != null) {
-                        OutlinedButton(
-                            onClick = { onWake(primaryTv.address, null) },
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(14.dp),
-                        ) { Text("Turn on with Wake-on-LAN") }
+                    if (scanning) {
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
                     } else {
-                        TextButton(onClick = { macFor = primaryTv.address }) {
-                            Text("Set up Wake-on-LAN", color = scheme.onSurfaceVariant)
-                        }
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        TextButton(onClick = { showManualDialog = true }) {
-                            Text("Add IP", style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant)
-                        }
-                        IconButton(
-                            onClick = { if (!scanning) onScan() },
-                            enabled = !scanning,
-                        ) {
-                            if (scanning) {
-                                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                            } else {
-                                Icon(Icons.Filled.Refresh, contentDescription = "Scan Wi-Fi for TVs", tint = scheme.primary)
-                            }
-                        }
-                    }
-                }
-            } else {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    TextButton(onClick = { showManualDialog = true }) {
-                        Text("Add TV by IP", color = scheme.onSurfaceVariant)
-                    }
-                    IconButton(
-                        onClick = { if (!scanning) onScan() },
-                        enabled = !scanning,
-                    ) {
-                        if (scanning) {
-                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                        } else {
-                            Icon(Icons.Filled.Refresh, contentDescription = "Scan Wi-Fi for TVs", tint = scheme.primary)
-                        }
+                        Icon(Icons.Filled.Refresh, contentDescription = "Scan Wi-Fi for TVs", tint = scheme.primary)
                     }
                 }
             }
 
-            val otherSaved = saved.filter { it.address != primaryTv?.address }
-            otherSaved.forEach { device ->
-                TvDeviceCard(
-                    name = device.kind ?: "Smart TV",
-                    subtitle = "Saved · Tap to connect",
-                    primary = false,
-                    onClick = { onConnect(device.address) },
-                    onForget = { onForget(device.address) },
-                )
-            }
-
-            val allSavedAddresses = saved.map { it.address }.toSet() + listOfNotNull(primaryTv?.address)
-            val discoveredOther = found.filter { it.address !in allSavedAddresses }
-            discoveredOther.forEach { device ->
+            found.forEach { device ->
                 TvDeviceCard(
                     name = device.kind ?: "Smart TV",
                     subtitle = "On Wi-Fi · Tap to connect",
