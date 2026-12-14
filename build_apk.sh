@@ -15,6 +15,6 @@ done
 
 chmod +x gradlew
 ./gradlew --stop
-./gradlew :app:assembleRelease
+./gradlew :app:assembleRelease --max-workers=1 --no-parallel
 APK=$(ls -t app/build/outputs/apk/release/*.apk 2>/dev/null | head -n 1)
 [ -n "$APK" ] && echo "Output APK: $PWD/$APK"

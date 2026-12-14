@@ -1,34 +1,53 @@
 package mano.algo.caster.ui
 
+import android.Manifest
+import android.app.Activity
+import android.content.pm.PackageManager
+import android.media.projection.MediaProjectionManager
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateContentSize
-import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -36,35 +55,35 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import mano.algo.caster.cast.CastController
+import mano.algo.caster.server.CameraMirrorController
+import mano.algo.caster.server.FileDropManager
+import mano.algo.caster.server.KnownDevice
+import mano.algo.caster.server.LiveMirrorServer
 import mano.algo.caster.server.PairRequest
+import mano.algo.caster.server.PairedDevice
+import mano.algo.caster.server.PairingManager
+import mano.algo.caster.server.PlaylistStore
+import mano.algo.caster.server.RemoteControl
+import mano.algo.caster.server.ScreenMirrorService
 import mano.algo.caster.server.ServerState
+import mano.algo.caster.server.ShareSelection
+import mano.algo.caster.server.SleepTimer
+import mano.algo.caster.server.WatchPartyManager
+import mano.algo.caster.tv.TvRemote
 import mano.algo.caster.ui.theme.LiveGreen
 import mano.algo.caster.ui.theme.WarnAmber
-import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material3.IconButton
-import mano.algo.caster.server.PairedDevice
-import mano.algo.caster.server.ShareSelection
-import mano.algo.caster.server.KnownDevice
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material3.Surface
-import androidx.compose.ui.geometry.Offset
-import mano.algo.caster.ui.theme.HeroEnd
-import mano.algo.caster.ui.theme.HeroStart
-import androidx.compose.foundation.border
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.material.icons.filled.Info
-import androidx.compose.foundation.layout.offset
+import mano.algo.caster.ui.theme.WebDavCyan
 
 /**
  * The Home page, kept to what matters: whether sharing is on, one big button, how many screens are watching, and the
@@ -100,6 +119,7 @@ fun HomeScreen(
     onAllowAccess: () -> Unit,
     onLimitScreen: (KnownDevice) -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenDrawer: () -> Unit = {},
     onPhotoFoldersMode: () -> Unit = {},
     onPhotoSelectedMode: () -> Unit = {},
     onChoosePhotos: () -> Unit = {},
@@ -114,177 +134,164 @@ fun HomeScreen(
     onSaveMusicFolders: (Set<Long>) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
+    val context = LocalContext.current
     val scheme = MaterialTheme.colorScheme
     val running = state is ServerState.Running
-    val screens = devices.count { it.label != mano.algo.caster.server.PairingManager.CHROMECAST_LABEL }
-    var showConnect by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
-    LaunchedEffect(running) { if (!running) showConnect = false } // a closed-and-reopened share starts without the dialog
+    var showConnect by rememberSaveable { mutableStateOf(false) }
+    var mirrorCardOpen by rememberSaveable { mutableStateOf(false) }
+    val mirrorOn by LiveMirrorServer.active.collectAsStateWithLifecycle()
+
+    LaunchedEffect(running) {
+        if (!running) {
+            showConnect = false
+            mirrorCardOpen = false
+            CameraMirrorController.stop()
+            ScreenMirrorService.stop(context)
+        }
+    }
     if (showConnect && state is ServerState.Running) {
         ConnectScreenDialog(state) { showConnect = false }
     }
 
     Column(
-        modifier = modifier.verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        modifier = modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Caster", style = MaterialTheme.typography.headlineLarge, modifier = Modifier.weight(1f))
-            when (state) {
-                is ServerState.Running -> StatusPill("Live", LiveGreen, pulsing = true)
-                is ServerState.Error -> StatusPill("Problem", scheme.error, pulsing = false)
-                ServerState.Starting -> StatusPill("Starting", WarnAmber, pulsing = true)
-                ServerState.Stopped -> StatusPill("Off", scheme.outline, pulsing = false)
-            }
-            IconButton(onClick = onOpenSettings) {
-                Icon(Icons.Filled.Settings, contentDescription = "Settings", tint = scheme.onSurfaceVariant)
+        // Error banner only when needed
+        if (state is ServerState.Error) {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = scheme.errorContainer,
+                contentColor = scheme.onErrorContainer,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(state.message, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                    TextButton(onClick = onStart) { Text("Retry") }
+                }
             }
         }
 
-        // A pending request goes first: it is the thing the user has to act on right now.
-        // (Only composed while there is a request: an always-present empty slot would still add a gap above the card.)
+        // Pending pairing request only when a device asks to connect
         if (running && request != null) {
             AnimatedVisibility(
-                visibleState = remember { MutableTransitionState(false).apply { targetState = true } },
+                visible = true,
                 enter = expandVertically() + fadeIn(),
             ) { PairingCard(request, selection, onApprove, onDeny) }
         }
 
-        // The big card: a deep gradient while sharing, so "live" is obvious at a glance; soft and plain when off.
-        val background: Brush = when (state) {
-            is ServerState.Running -> HeroBrush
-            is ServerState.Error -> SolidColor(scheme.errorContainer)
-            else -> Brush.verticalGradient(listOf(scheme.primary.copy(alpha = 0.14f), scheme.surfaceContainerLow))
-        }
-        Card(
-            modifier = Modifier.fillMaxWidth().animateContentSize(),
-            shape = CardShape,
-            colors = CardDefaults.cardColors(
-                containerColor = Color.Transparent,
-                contentColor = when (state) {
-                    is ServerState.Running -> Color.White
-                    is ServerState.Error -> scheme.onErrorContainer
-                    else -> scheme.onSurface
-                },
+        // Sharing choose area with integrated compact Start / Stop sharing control
+        Surface(
+            shape = RoundedCornerShape(24.dp),
+            color = if (running) Color.Transparent else scheme.surfaceContainerHigh,
+            border = BorderStroke(
+                1.dp,
+                if (running) WebDavCyan.copy(alpha = 0.55f) else scheme.outlineVariant.copy(alpha = 0.5f),
             ),
-            border = if (running) null else BorderStroke(1.dp, scheme.outlineVariant.copy(alpha = 0.6f)),
+            modifier = Modifier.fillMaxWidth(),
         ) {
-            Column(
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(background)
-                    // While sharing, a soft light in the top corner gives the deep gradient some depth.
-                    .then(
-                        if (running) {
-                            Modifier.background(
-                                Brush.radialGradient(
-                                    listOf(Color.White.copy(alpha = 0.18f), Color.Transparent),
-                                    center = Offset(Float.POSITIVE_INFINITY, 0f),
-                                    radius = 700f,
-                                ),
-                            )
-                        } else Modifier,
-                    )
-                    .padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
+                    .then(if (running) Modifier.background(HeroBrush) else Modifier)
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                // The logo, a title and one line, side by side: the card stays small. While sharing, an info button sits in the top corner.
-                Box(modifier = Modifier.fillMaxWidth()) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                    PulsingLogo(rings = running, ringColor = Color.White, size = 84.dp)
-                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(
-                            when (state) {
-                                is ServerState.Running -> "Sharing is on"
-                                is ServerState.Error -> "Can't share right now"
-                                ServerState.Starting -> "Starting…"
-                                ServerState.Stopped -> "Share your videos"
-                            },
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        Text(
-                            when (state) {
-                                is ServerState.Running -> when (screens) {
-                                    0 -> "Ready for a screen to connect"
-                                    1 -> "1 screen is connected"
-                                    else -> "$screens screens are connected"
-                                }
-                                is ServerState.Error -> state.message
-                                ServerState.Starting -> "Getting ready…"
-                                ServerState.Stopped -> "On any TV or computer"
-                            },
-                            style = MaterialTheme.typography.bodyMedium,
-                            modifier = Modifier.alpha(0.85f),
-                        )
-                    }
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        if (running) "Media Sharing is On" else "Share Media over Wi-Fi",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = if (running) Color.White else scheme.onSurface,
+                    )
+                    Text(
+                        if (running) "Choose what TVs & browsers can play below" else "Tap Start to share videos, photos or music",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (running) Color.White.copy(alpha = 0.8f) else scheme.onSurfaceVariant,
+                    )
                 }
-                if (state is ServerState.Running) {
-                    // How to connect a screen (the QR code and steps), kept out of the way as a small round "i".
+                if (running) {
                     Surface(
                         onClick = { showConnect = true },
-                        modifier = Modifier.align(Alignment.TopEnd).offset(x = 6.dp, y = (-6).dp).size(38.dp),
                         shape = CircleShape,
-                        color = Color.White.copy(alpha = 0.22f),
+                        color = Color.White.copy(alpha = 0.16f),
                         contentColor = Color.White,
-                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.45f)),
+                        modifier = Modifier.size(38.dp),
                     ) {
                         Box(contentAlignment = Alignment.Center) {
-                            Icon(Icons.Filled.Info, contentDescription = "Connect a screen", modifier = Modifier.size(22.dp))
+                            Icon(Icons.Filled.Info, contentDescription = "Connect a screen", modifier = Modifier.size(18.dp))
                         }
                     }
                 }
-                }
-
                 when (state) {
-                    ServerState.Stopped, is ServerState.Error -> {
-                        Button(
-                            onClick = onStart,
-                            modifier = Modifier.fillMaxWidth().height(50.dp),
-                            shape = RoundedCornerShape(16.dp),
-                        ) {
-                            Icon(Icons.Filled.PlayArrow, contentDescription = null)
-                            Spacer(Modifier.width(8.dp))
-                            Text("Start sharing", style = MaterialTheme.typography.titleSmall)
-                        }
-                        // After an error (Wi-Fi lost, say) the service may still be alive and holding the phone awake: it can be stopped here.
-                        if (state is ServerState.Error) {
-                            TextButton(onClick = onStop, modifier = Modifier.fillMaxWidth()) { Text("Stop sharing") }
-                        }
+                    ServerState.Stopped, is ServerState.Error -> Button(
+                        onClick = onStart,
+                        shape = RoundedCornerShape(14.dp),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                    ) {
+                        Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Start")
                     }
-                    is ServerState.Running -> {
-                        val stopSource = remember { MutableInteractionSource() }
-                        // Stop: a wide pill in soft red glass. It is easy to find, but it does not shout.
-                        Surface(
-                            onClick = onStop,
-                            interactionSource = stopSource,
-                            modifier = Modifier.fillMaxWidth().height(48.dp).pressScale(stopSource),
-                            shape = CircleShape,
-                            color = Color(0xFFFF5A5F).copy(alpha = 0.26f),
+                    is ServerState.Running -> Button(
+                        onClick = onStop,
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Color.White.copy(alpha = 0.18f),
                             contentColor = Color.White,
-                            border = BorderStroke(1.dp, Color(0xFFFF9AA0).copy(alpha = 0.6f)),
-                        ) {
-                            Row(
-                                horizontalArrangement = Arrangement.Center,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Icon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(20.dp))
-                                Spacer(Modifier.width(8.dp))
-                                Text("Stop sharing", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                            }
-                        }
+                        ),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                    ) {
+                        Icon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Stop")
                     }
-                    ServerState.Starting -> {
-                        FilledTonalButton(
-                            onClick = onStop,
-                            modifier = Modifier.fillMaxWidth().height(46.dp),
-                            shape = RoundedCornerShape(16.dp),
-                        ) {
-                            Icon(Icons.Filled.Close, contentDescription = null)
-                            Spacer(Modifier.width(8.dp))
-                            Text("Cancel", style = MaterialTheme.typography.titleSmall)
-                        }
-                    }
+                    ServerState.Starting -> OutlinedButton(
+                        onClick = onStop,
+                        shape = RoundedCornerShape(14.dp),
+                    ) { Text("Cancel") }
                 }
+            }
+        }
+
+        // Quick Hub Grid placed right below "Share Media over Wi-Fi"
+        QuickHubGrid(
+            running = running,
+            mirrorCardOpen = mirrorCardOpen || mirrorOn,
+            onToggleMirrorCard = {
+                if (mirrorCardOpen || mirrorOn) {
+                    CameraMirrorController.stop()
+                    ScreenMirrorService.stop(context)
+                    mirrorCardOpen = false
+                } else {
+                    mirrorCardOpen = true
+                }
+            },
+            onStop = onStop,
+        )
+
+        AnimatedVisibility(
+            visible = running && (mirrorCardOpen || mirrorOn),
+            enter = expandVertically() + fadeIn(),
+            exit = shrinkVertically(),
+        ) {
+            if (state is ServerState.Running) {
+                LiveMirrorCard(
+                    baseUrl = state.baseUrl,
+                    onClose = {
+                        CameraMirrorController.stop()
+                        ScreenMirrorService.stop(context)
+                        mirrorCardOpen = false
+                    },
+                )
             }
         }
 
@@ -313,28 +320,373 @@ fun HomeScreen(
             onSaveMusicFolders = onSaveMusicFolders,
         )
 
-        YourScreensSection(
-            known = known,
-            devices = devices,
-            running = running,
-            // A screen tapped while sharing is off turns sharing on; while it is on, the connect window opens.
-            onTap = {
-                when (state) {
-                    ServerState.Stopped, is ServerState.Error -> onStart()
-                    is ServerState.Running -> showConnect = true
-                    ServerState.Starting -> Unit
-                }
-            },
-            onDisconnect = onDisconnect,
-            onDisconnectAll = onDisconnectAll,
-            onClear = onClearScreens,
-            onLimit = onLimitScreen,
-        )
+        if (known.isNotEmpty() || devices.any { it.label != PairingManager.CHROMECAST_LABEL }) {
+            YourScreensSection(
+                known = known,
+                devices = devices,
+                running = running,
+                onTap = {
+                    when (state) {
+                        ServerState.Stopped, is ServerState.Error -> onStart()
+                        is ServerState.Running -> showConnect = true
+                        ServerState.Starting -> Unit
+                    }
+                },
+                onDisconnect = onDisconnect,
+                onDisconnectAll = onDisconnectAll,
+                onClear = onClearScreens,
+                onLimit = onLimitScreen,
+            )
+        }
 
         if (running) CastCard(onChooseVideo = onCastChoose)
 
         warnings.forEach { SetupWarningCard(it) }
         if (!batteryUnrestricted) BatteryCard(onAllowBackground, onAppSettings)
         Spacer(Modifier.height(8.dp))
+    }
+}
+
+@Composable
+private fun LiveMirrorCard(
+    baseUrl: String,
+    onClose: () -> Unit,
+) {
+    val context = LocalContext.current
+    val screenActive by LiveMirrorServer.screenActive.collectAsStateWithLifecycle()
+    val cameraRunning by CameraMirrorController.running.collectAsStateWithLifecycle()
+    val cameraLens by CameraMirrorController.lens.collectAsStateWithLifecycle()
+    val tvState by TvRemote.state.collectAsStateWithLifecycle()
+    val castState by CastController.state.collectAsStateWithLifecycle()
+
+    val screenLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
+        val data = res.data
+        if (res.resultCode == Activity.RESULT_OK && data != null) {
+            CameraMirrorController.stop()
+            ScreenMirrorService.start(context, res.resultCode, data)
+        } else {
+            Toast.makeText(context, "Screen capture permission cancelled", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    var pendingLens by remember { mutableStateOf(CameraMirrorController.Lens.BACK) }
+    val cameraPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) {
+            ScreenMirrorService.stop(context)
+            CameraMirrorController.start(context, pendingLens)
+        } else {
+            Toast.makeText(context, "Camera permission is required for Camera stream", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    fun startCamera(lens: CameraMirrorController.Lens) {
+        pendingLens = lens
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+            ScreenMirrorService.stop(context)
+            CameraMirrorController.start(context, lens)
+        } else {
+            cameraPermLauncher.launch(Manifest.permission.CAMERA)
+        }
+    }
+
+    Card(
+        shape = RoundedCornerShape(22.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+        border = BorderStroke(1.dp, WebDavCyan.copy(alpha = 0.45f)),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Live Mirror", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        when {
+                            screenActive -> "Streaming Screen · Live on Web & Cast"
+                            cameraRunning -> "Streaming ${if (cameraLens == CameraMirrorController.Lens.FRONT) "Front" else "Back"} Camera · Live"
+                            else -> "Choose Screen or Camera to start live feed"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (screenActive || cameraRunning) LiveGreen else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                IconButton(onClick = onClose) {
+                    Icon(Icons.Filled.Close, contentDescription = "Stop Live Mirror")
+                }
+            }
+
+            // Source selector chips
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                FilterChip(
+                    selected = screenActive,
+                    onClick = {
+                        val mgr = context.getSystemService(MediaProjectionManager::class.java)
+                        screenLauncher.launch(mgr.createScreenCaptureIntent())
+                    },
+                    label = { Text("Screen") },
+                )
+                FilterChip(
+                    selected = cameraRunning && cameraLens == CameraMirrorController.Lens.BACK,
+                    onClick = { startCamera(CameraMirrorController.Lens.BACK) },
+                    label = { Text("Back Camera") },
+                )
+                FilterChip(
+                    selected = cameraRunning && cameraLens == CameraMirrorController.Lens.FRONT,
+                    onClick = { startCamera(CameraMirrorController.Lens.FRONT) },
+                    label = { Text("Front Camera") },
+                )
+            }
+
+            // Feed destinations: Chromecast & Connected TV/Web
+            if (screenActive || cameraRunning) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = {
+                            CastController.init(context)
+                            if (castState.device == null) {
+                                CastController.requestChooser()
+                            } else {
+                                val token = PairingManager.issueLocal(PairingManager.CHROMECAST_LABEL)
+                                val url = "$baseUrl/api/live.mjpeg?t=$token"
+                                if (CastController.castExternalUrl(url, "Caster Live Mirror", "multipart/x-mixed-replace")) {
+                                    Toast.makeText(context, "Streaming live feed to ${castState.device}", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        },
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(12.dp),
+                    ) {
+                        Text(if (castState.device != null) "Cast Live" else "Pick Chromecast")
+                    }
+                    if (tvState is TvRemote.State.Connected) {
+                        OutlinedButton(
+                            onClick = {
+                                val token = PairingManager.issueLocal(PairingManager.CHROMECAST_LABEL)
+                                TvRemote.openUrl("$baseUrl/mirror?t=$token")
+                                Toast.makeText(context, "Opened Live Mirror on TV", Toast.LENGTH_SHORT).show()
+                            },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(12.dp),
+                        ) { Text("Show on TV") }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun QuickHubGrid(
+    running: Boolean,
+    mirrorCardOpen: Boolean,
+    onToggleMirrorCard: () -> Unit,
+    onStop: () -> Unit,
+) {
+    val sleepMs by SleepTimer.remainingMs.collectAsStateWithLifecycle()
+    val mirrorOn by LiveMirrorServer.active.collectAsStateWithLifecycle()
+    val partyState by WatchPartyManager.state.collectAsStateWithLifecycle()
+    val playlists by PlaylistStore.playlists.collectAsStateWithLifecycle()
+    val uploads by FileDropManager.recent.collectAsStateWithLifecycle()
+
+    var showSleepDialog by remember { mutableStateOf(false) }
+    var showPlaylistsDialog by remember { mutableStateOf(false) }
+    var showUploadsDialog by remember { mutableStateOf(false) }
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            HubGridTile(
+                title = "Live Mirror",
+                subtitle = if (mirrorOn) "Streaming" else if (running) "Screen / Cam" else "Start share first",
+                active = mirrorCardOpen || mirrorOn,
+                enabled = running,
+                onClick = onToggleMirrorCard,
+                modifier = Modifier.weight(1f),
+            )
+            HubGridTile(
+                title = "Sleep Timer",
+                subtitle = sleepMs?.let { "${(it / 60_000L) + 1}m left" } ?: "Off",
+                active = sleepMs != null,
+                enabled = true,
+                onClick = { showSleepDialog = true },
+                modifier = Modifier.weight(1f),
+            )
+        }
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            HubGridTile(
+                title = "Watch Party",
+                subtitle = if (partyState.active) "Live sync" else "Sync browsers",
+                active = partyState.active,
+                enabled = running,
+                onClick = {
+                    if (partyState.active) WatchPartyManager.stop()
+                    else WatchPartyManager.start(0L, "v", "Watch Party", "Host")
+                },
+                modifier = Modifier.weight(1f),
+            )
+            HubGridTile(
+                title = "Playlists",
+                subtitle = "${playlists.size} saved",
+                active = playlists.isNotEmpty(),
+                enabled = true,
+                onClick = { showPlaylistsDialog = true },
+                modifier = Modifier.weight(1f),
+            )
+            HubGridTile(
+                title = "Uploads",
+                subtitle = "${uploads.size} received",
+                active = uploads.isNotEmpty(),
+                enabled = true,
+                onClick = { showUploadsDialog = true },
+                modifier = Modifier.weight(1f),
+            )
+        }
+    }
+
+    if (showSleepDialog) {
+        AlertDialog(
+            onDismissRequest = { showSleepDialog = false },
+            title = { Text("Sleep timer") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Pause playback and stop sharing after:")
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(15, 30, 60).forEach { mins ->
+                            OutlinedButton(onClick = {
+                                SleepTimer.start(mins) {
+                                    if (CastController.state.value.playing) CastController.togglePlayback()
+                                    RemoteControl.all.value.forEach { RemoteControl.send(it.deviceId, "pause") }
+                                    onStop()
+                                }
+                                showSleepDialog = false
+                            }) { Text("${mins}m") }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                if (sleepMs != null) {
+                    TextButton(onClick = {
+                        SleepTimer.cancel()
+                        showSleepDialog = false
+                    }) { Text("Turn off") }
+                }
+            },
+            dismissButton = { TextButton(onClick = { showSleepDialog = false }) { Text("Close") } },
+        )
+    }
+
+    if (showPlaylistsDialog) {
+        var newName by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showPlaylistsDialog = false },
+            title = { Text("Playlists") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedTextField(
+                            value = newName,
+                            onValueChange = { newName = it },
+                            placeholder = { Text("New playlist") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Button(onClick = {
+                            if (newName.isNotBlank()) {
+                                PlaylistStore.create(newName)
+                                newName = ""
+                            }
+                        }) { Text("Add") }
+                    }
+                    if (playlists.isEmpty()) {
+                        Text("No playlists yet.", style = MaterialTheme.typography.bodySmall)
+                    } else {
+                        playlists.forEach { pl ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text("${pl.name} (${pl.items.size})", modifier = Modifier.weight(1f))
+                                TextButton(onClick = { PlaylistStore.delete(pl.id) }) { Text("Delete") }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showPlaylistsDialog = false }) { Text("Done") } },
+        )
+    }
+
+    if (showUploadsDialog) {
+        AlertDialog(
+            onDismissRequest = { showUploadsDialog = false },
+            title = { Text("Received uploads") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (uploads.isEmpty()) {
+                        Text("No files uploaded from paired screens yet. Use 'Upload to phone' in the web player.")
+                    } else {
+                        uploads.take(10).forEach { rec ->
+                            Text(
+                                "${rec.fileName} (${formatBytes(rec.sizeBytes)}) · ${rec.fromDevice}\n${rec.savedLocation}",
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showUploadsDialog = false }) { Text("Done") } },
+            dismissButton = {
+                if (uploads.isNotEmpty()) {
+                    TextButton(onClick = { FileDropManager.clearRecent() }) { Text("Clear") }
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun HubGridTile(
+    title: String,
+    subtitle: String,
+    active: Boolean,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val scheme = MaterialTheme.colorScheme
+    Surface(
+        onClick = onClick,
+        enabled = enabled,
+        shape = RoundedCornerShape(18.dp),
+        color = if (active) WebDavCyan.copy(alpha = 0.14f) else scheme.surfaceContainerHigh,
+        border = BorderStroke(1.dp, if (active) WebDavCyan.copy(alpha = 0.6f) else scheme.outlineVariant.copy(alpha = 0.42f)),
+        modifier = modifier,
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (active) {
+                    Box(Modifier.size(7.dp).background(LiveGreen, CircleShape))
+                }
+                Text(
+                    title,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (enabled) scheme.onSurface else scheme.onSurface.copy(alpha = 0.45f),
+                    maxLines = 1,
+                )
+            }
+            Text(
+                subtitle,
+                style = MaterialTheme.typography.labelSmall,
+                color = if (enabled) scheme.onSurfaceVariant else scheme.onSurfaceVariant.copy(alpha = 0.45f),
+                maxLines = 1,
+            )
+        }
     }
 }

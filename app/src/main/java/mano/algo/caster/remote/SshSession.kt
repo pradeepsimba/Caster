@@ -158,6 +158,7 @@ object SshSession {
                 ConnectionStore.appContext?.let {
                     CrashLog.note(it, "SSH connected to ${normalizedProfile.host}:${normalizedProfile.port}")
                 }
+                startSavedTunnels(session, normalizedProfile.sshTunnels)
                 startReader(mine, inStream, shell, normalizedProfile)
             } catch (e: Throwable) {
                 if (mine != generation) return@launch
@@ -349,6 +350,54 @@ object SshSession {
         }
     }
 
+    suspend fun renameEntry(oldPath: String, newPath: String): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            sftpMutex.withLock {
+                ensureSftpLocked().rename(oldPath, newPath)
+            }
+            listDirectory(_sftpPath.value)
+        }
+    }
+
+    data class PortForward(val localPort: Int, val remoteHost: String, val remotePort: Int)
+
+    private val _portForwards = MutableStateFlow<List<PortForward>>(emptyList())
+    val portForwards: StateFlow<List<PortForward>> = _portForwards.asStateFlow()
+
+    suspend fun startPortForward(localPort: Int, remoteHost: String, remotePort: Int): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val session = synchronized(this) { jschSession }?.takeIf { it.isConnected }
+                ?: error("SSH session not connected")
+            val bound = session.setPortForwardingL(localPort, remoteHost, remotePort)
+            val pf = PortForward(bound, remoteHost, remotePort)
+            _portForwards.value = _portForwards.value.filterNot { it.localPort == bound } + pf
+            Unit
+        }
+    }
+
+    suspend fun stopPortForward(localPort: Int): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val session = synchronized(this) { jschSession }
+            if (session != null && session.isConnected) {
+                runCatching { session.delPortForwardingL(localPort) }
+            }
+            _portForwards.value = _portForwards.value.filterNot { it.localPort == localPort }
+            Unit
+        }
+    }
+
+    /** Generates an RSA 2048-bit SSH key pair (private PEM, public OpenSSH). */
+    fun generateRsaKeyPair(comment: String = "caster@android"): Pair<String, String> {
+        val jsch = JSch()
+        val kp = com.jcraft.jsch.KeyPair.genKeyPair(jsch, com.jcraft.jsch.KeyPair.RSA, 2048)
+        val priv = java.io.ByteArrayOutputStream()
+        val pub = java.io.ByteArrayOutputStream()
+        kp.writePrivateKey(priv)
+        kp.writePublicKey(pub, comment)
+        kp.dispose()
+        return priv.toString(Charsets.UTF_8.name()) to pub.toString(Charsets.UTF_8.name())
+    }
+
     private fun ensureSftpLocked(): ChannelSftp {
         val session = synchronized(this) { jschSession }
             ?.takeIf { it.isConnected }
@@ -366,6 +415,70 @@ object SshSession {
             }
         }
         return channel
+    }
+
+    /** Runs a one-shot command on a separate SSH exec channel without disturbing the interactive shell. */
+    suspend fun execCommand(command: String, timeoutMs: Int = 10_000): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val session = synchronized(this@SshSession) { jschSession }
+                ?.takeIf { it.isConnected }
+                ?: error("SSH session not connected")
+            val ch = session.openChannel("exec") as com.jcraft.jsch.ChannelExec
+            ch.setCommand(command)
+            val outBuf = ByteArrayOutputStream()
+            val errBuf = ByteArrayOutputStream()
+            ch.outputStream = null
+            val stdout = ch.inputStream
+            val stderr = ch.errStream
+            ch.connect(timeoutMs)
+            try {
+                val tmp = ByteArray(8192)
+                val start = System.currentTimeMillis()
+                while (true) {
+                    var readAny = false
+                    while (stdout.available() > 0) {
+                        val n = stdout.read(tmp)
+                        if (n <= 0) break
+                        outBuf.write(tmp, 0, n)
+                        readAny = true
+                    }
+                    while (stderr.available() > 0) {
+                        val n = stderr.read(tmp)
+                        if (n <= 0) break
+                        errBuf.write(tmp, 0, n)
+                        readAny = true
+                    }
+                    if (ch.isClosed) break
+                    if (System.currentTimeMillis() - start > timeoutMs) break
+                    if (!readAny) Thread.sleep(15)
+                }
+            } finally {
+                runCatching { ch.disconnect() }
+            }
+            val res = outBuf.toString(Charsets.UTF_8.name())
+            val err = errBuf.toString(Charsets.UTF_8.name())
+            if (res.isNotBlank()) res else err.ifBlank { "(no output)" }
+        }
+    }
+
+    private fun startSavedTunnels(session: Session, raw: String) {
+        if (raw.isBlank()) return
+        raw.split(',').map { it.trim() }.filter { it.isNotEmpty() }.forEach { spec ->
+            // Format: L:localPort:remoteHost:remotePort or localPort:remoteHost:remotePort
+            val parts = spec.removePrefix("L:").removePrefix("l:").split(':')
+            if (parts.size == 3) {
+                val lp = parts[0].toIntOrNull()
+                val rh = parts[1].trim()
+                val rp = parts[2].toIntOrNull()
+                if (lp != null && rh.isNotEmpty() && rp != null) {
+                    runCatching {
+                        val bound = session.setPortForwardingL(lp, rh, rp)
+                        val pf = PortForward(bound, rh, rp)
+                        _portForwards.value = _portForwards.value.filterNot { it.localPort == bound } + pf
+                    }
+                }
+            }
+        }
     }
 
     fun disconnect() {
@@ -391,6 +504,7 @@ object SshSession {
         sftpChannel = null
         runCatching { jschSession?.disconnect() }
         jschSession = null
+        _portForwards.value = emptyList()
     }
 
     private class SshUserInfo(

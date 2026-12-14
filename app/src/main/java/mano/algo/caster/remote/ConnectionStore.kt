@@ -19,6 +19,10 @@ import javax.crypto.spec.GCMParameterSpec
 enum class RemoteProtocol(val label: String, val defaultPort: Int) {
     SSH("SSH / SFTP", 22),
     RDP("RDP (Desktop)", 3389),
+    VNC("VNC (Desktop)", 5900),
+    TELNET("Telnet / Raw", 23),
+    WEBDAV("WebDAV", 8080),
+    FTP("FTP (Files)", 21),
 }
 
 /** Authentication mechanism for a remote profile. */
@@ -46,6 +50,9 @@ data class ConnectionProfile(
     val rdpWidth: Int = 1920,
     val rdpHeight: Int = 1080,
     val lastConnectedMs: Long = 0L,
+    val macAddress: String = "",
+    val sshTunnels: String = "",
+    val useHttps: Boolean = false,
 ) {
     fun displayTitle(): String = name.ifBlank { "$username@$host" }
 
@@ -89,6 +96,9 @@ internal object ConnectionCodec {
                 p.rdpWidth.toString(),
                 p.rdpHeight.toString(),
                 p.lastConnectedMs.toString(),
+                escape(p.macAddress),
+                escape(p.sshTunnels),
+                p.useHttps.toString(),
             ).joinToString(FIELD_SEP.toString())
         }
 
@@ -115,6 +125,9 @@ internal object ConnectionCodec {
                 rdpWidth = parts[11].toIntOrNull()?.coerceIn(640, 3840) ?: 1920,
                 rdpHeight = parts[12].toIntOrNull()?.coerceIn(480, 2160) ?: 1080,
                 lastConnectedMs = parts[13].toLongOrNull() ?: 0L,
+                macAddress = if (parts.size > 14) unescape(parts[14]) else "",
+                sshTunnels = if (parts.size > 15) unescape(parts[15]) else "",
+                useHttps = if (parts.size > 16) parts[16].toBooleanStrictOrNull() ?: false else false,
             )
         }
     }

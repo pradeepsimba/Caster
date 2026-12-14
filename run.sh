@@ -62,19 +62,21 @@ build_and_launch() {
 
     # Push APK to device temp storage for fast, silent local installation (bypasses wireless streaming hangs & prompts)
     TMP_APK="/data/local/tmp/app-debug.apk"
-    adb -s "$SERIAL" push "$APK_PATH" "$TMP_APK" || return 1
+    if adb -s "$SERIAL" push "$APK_PATH" "$TMP_APK"; then
+        # Install for current user with replace, test allow, and auto-grant permissions
+        INSTALL_OUT=$(adb -s "$SERIAL" shell "pm install -r -t -d -g --user current $TMP_APK" 2>&1)
+        echo "$INSTALL_OUT"
 
-    # Install for current user with replace, test allow, and auto-grant permissions
-    INSTALL_OUT=$(adb -s "$SERIAL" shell "pm install -r -t -d -g --user current $TMP_APK" 2>&1)
-    echo "$INSTALL_OUT"
+        # In case the app was uninstalled for current user but preserved in multi-user / guest profile
+        if ! adb -s "$SERIAL" shell pm path mano.algo.caster >/dev/null 2>&1; then
+            adb -s "$SERIAL" shell pm install-existing --user current mano.algo.caster >/dev/null 2>&1 || true
+        fi
 
-    # In case the app was uninstalled for current user but preserved in multi-user / guest profile
-    if ! adb -s "$SERIAL" shell pm path mano.algo.caster >/dev/null 2>&1; then
-        adb -s "$SERIAL" shell pm install-existing --user current mano.algo.caster >/dev/null 2>&1 || true
+        # Clean up temporary APK
+        adb -s "$SERIAL" shell rm -f "$TMP_APK"
+    else
+        echo "adb push failed; falling back to direct adb install..."
     fi
-
-    # Clean up temporary APK
-    adb -s "$SERIAL" shell rm -f "$TMP_APK"
 
     if ! adb -s "$SERIAL" shell pm path mano.algo.caster >/dev/null 2>&1; then
         echo "Direct pm install did not complete. Retrying adb install fallback..."

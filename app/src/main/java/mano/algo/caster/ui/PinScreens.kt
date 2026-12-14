@@ -79,7 +79,14 @@ fun PinPad(prompt: String, error: String?, okLabel: String = "OK", scroll: Boole
 /** What stands in front of the app while a PIN is set and it has not been typed. Wrong tries make the owner wait. */
 @Composable
 fun LockScreen(attempt: (String) -> PinLock.Attempt, onUnlocked: () -> Unit) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val biometricReady = remember(context) { PinLock.canUseBiometric(context) && PinLock.isBiometricEnabled(context) }
     var error by remember { mutableStateOf<String?>(null) }
+    androidx.compose.runtime.LaunchedEffect(biometricReady) {
+        if (biometricReady) {
+            PinLock.authenticateBiometric(context, onSuccess = onUnlocked, onError = { error = it })
+        }
+    }
     Column(
         modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(24.dp), // scrolls: a phone in landscape is short
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -93,6 +100,12 @@ fun LockScreen(attempt: (String) -> PinLock.Attempt, onUnlocked: () -> Unit) {
                 PinLock.Attempt.Ok -> onUnlocked()
                 PinLock.Attempt.Wrong -> error = "That PIN is wrong"
                 is PinLock.Attempt.Wait -> error = "Too many tries. Wait ${result.ms / 1000 + 1} s"
+            }
+        }
+        if (biometricReady) {
+            Spacer(Modifier.height(16.dp))
+            TextButton(onClick = { PinLock.authenticateBiometric(context, onSuccess = onUnlocked, onError = { error = it }) }) {
+                Text("Unlock with Fingerprint / Face")
             }
         }
     }

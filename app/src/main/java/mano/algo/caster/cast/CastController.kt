@@ -291,6 +291,42 @@ object CastController {
         return true
     }
 
+    /** Casts an arbitrary HTTP/HTTPS or relayed stream URL to the currently connected Chromecast. */
+    fun castExternalUrl(url: String, title: String, mimeType: String = "video/mp4"): Boolean {
+        if (!hasActiveConnection()) {
+            _state.value = _state.value.copy(error = "Not connected to a Chromecast. Choose one first.")
+            return false
+        }
+        val media = MediaInfo.Builder(url)
+            .setStreamType(MediaInfo.STREAM_TYPE_BUFFERED)
+            .setContentType(mimeType)
+            .setMetadata(
+                MediaMetadata(MediaMetadata.MEDIA_TYPE_MOVIE).apply {
+                    putString(MediaMetadata.KEY_TITLE, title.ifBlank { "Stream" })
+                },
+            )
+            .build()
+        val gmsClient = client
+        if (gmsClient != null) {
+            gmsClient.load(MediaLoadRequestData.Builder().setMediaInfo(media).setAutoplay(true).build())
+            return true
+        }
+        val direct = directSession ?: return false
+        val json = JSONObject().apply {
+            put("contentId", url)
+            put("streamType", "BUFFERED")
+            put("contentType", mimeType)
+            put("metadata", JSONObject().apply {
+                put("metadataType", 1)
+                put("title", title.ifBlank { "Stream" })
+            })
+        }
+        background.launch {
+            runCatching { direct.load(json, autoplay = true, currentTimeSec = 0.0) }
+        }
+        return true
+    }
+
     private data class ResolvedMedia(
         val contentUrl: String,
         val thumbUrl: String,

@@ -28,6 +28,8 @@ data class PairedDevice(
     val expiresAt: Long = 0L,
     /** True when this screen may only see some of the shared videos. */
     val limited: Boolean = false,
+    /** Per-screen upload bandwidth cap in kilobits/sec (0 = unlimited). */
+    val bandwidthLimitKbps: Int = 0,
 )
 
 /** A screen that was approved at some time, remembered so it can be listed (not its token: that dies with the sharing session). */
@@ -41,6 +43,8 @@ data class KnownDevice(
     val photoLimit: Set<Long>? = null,
     /** The only music tracks this screen may see (null: none when limited, or all shared when unlimited). */
     val musicLimit: Set<Long>? = null,
+    /** Per-screen upload bandwidth cap in kilobits/sec (0 = unlimited). */
+    val bandwidthLimitKbps: Int = 0,
 ) {
     fun hasAnyLimit(): Boolean = limit != null || photoLimit != null || musicLimit != null
 }
@@ -85,6 +89,7 @@ object PairingManager {
         @Volatile var limit: Set<Long>? = null,
         @Volatile var photoLimit: Set<Long>? = null,
         @Volatile var musicLimit: Set<Long>? = null,
+        @Volatile var bandwidthLimitKbps: Int = 0,
     ) {
         @Volatile var lastSeen: Long = pairedAt
         @Volatile var published: Long = pairedAt
@@ -116,7 +121,7 @@ object PairingManager {
         historyContext = context.applicationContext
         _known.value = context.applicationContext.getSharedPreferences(HISTORY_PREFS, android.content.Context.MODE_PRIVATE)
             .getString(HISTORY_KEY, "").orEmpty().lines().mapNotNull { line ->
-                val parts = line.split('\t', limit = 6)
+                val parts = line.split('\t', limit = 7)
                 val time = parts.getOrNull(0)?.toLongOrNull() ?: return@mapNotNull null
                 when {
                     parts.size >= 4 && parts[2].isNotBlank() -> KnownDevice(
@@ -124,6 +129,7 @@ object PairingManager {
                         limit = parseLimit(parts[3]),
                         photoLimit = parts.getOrNull(4)?.let(::parseLimit),
                         musicLimit = parts.getOrNull(5)?.let(::parseLimit),
+                        bandwidthLimitKbps = parts.getOrNull(6)?.toIntOrNull()?.coerceAtLeast(0) ?: 0,
                     )
                     parts.size == 3 && parts[2].isNotBlank() -> KnownDevice(parts[1], parts[2], time)
                     // The older format had no id: the name stood in for it.
@@ -157,6 +163,7 @@ object PairingManager {
                     formatLimit(it.limit),
                     formatLimit(it.photoLimit),
                     formatLimit(it.musicLimit),
+                    it.bandwidthLimitKbps.toString(),
                 ).joinToString("\t")
             })?.apply()
     }
@@ -254,12 +261,14 @@ object PairingManager {
         val limit = knownMatch?.limit
         val photoLimit = knownMatch?.photoLimit
         val musicLimit = knownMatch?.musicLimit
+        val bwLimit = knownMatch?.bandwidthLimitKbps ?: 0
         clients[token] = Client(
             id = randomHex(4), label = request.label, pairedAt = now, clientId = cid,
             expiresAt = if (durationMs > 0) now + durationMs else 0L,
             limit = limit, photoLimit = photoLimit, musicLimit = musicLimit,
+            bandwidthLimitKbps = bwLimit,
         )
-        saveKnown(trimKnown(listOf(KnownDevice(cid, label, now, limit, photoLimit, musicLimit)) + _known.value.filter { it.clientId != cid }))
+        saveKnown(trimKnown(listOf(KnownDevice(cid, label, now, limit, photoLimit, musicLimit, bwLimit)) + _known.value.filter { it.clientId != cid }))
         outcomes[request.id] = PairStatus.Approved(token)
         _pending.value = null
         publishDevices()
@@ -365,6 +374,18 @@ object PairingManager {
         publishDevices()
     }
 
+    /** Sets per-screen bandwidth cap in kilobits/sec (0 = unlimited). */
+    @Synchronized
+    fun setBandwidthLimit(clientId: String, kbps: Int) {
+        val clean = kbps.coerceAtLeast(0)
+        saveKnown(_known.value.map { if (it.clientId == clientId) it.copy(bandwidthLimitKbps = clean) else it })
+        clients.values.filter { it.clientId == clientId }.forEach { it.bandwidthLimitKbps = clean }
+        publishDevices()
+    }
+
+    fun bandwidthLimitForToken(token: String?): Int =
+        if (token == null) 0 else (clients[token]?.bandwidthLimitKbps ?: 0)
+
     fun limitOf(clientId: String): Set<Long>? = _known.value.firstOrNull { it.clientId == clientId }?.limit
 
     /** True when the connected screen [deviceId] is allowed to see video [videoId] under its "Limit" settings. */
@@ -426,7 +447,7 @@ object PairingManager {
 
     private fun publishDevices() {
         _devices.value = clients.values
-            .map { PairedDevice(it.id, it.label, it.pairedAt, it.lastSeen, it.clientId, it.expiresAt, it.hasAnyLimit()) }
+            .map { PairedDevice(it.id, it.label, it.pairedAt, it.lastSeen, it.clientId, it.expiresAt, it.hasAnyLimit(), it.bandwidthLimitKbps) }
             .sortedByDescending { it.pairedAt }
     }
 

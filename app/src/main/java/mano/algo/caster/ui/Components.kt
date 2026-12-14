@@ -26,7 +26,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -66,10 +66,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 
 /** The corner size every card in the app shares. */
-val CardShape = RoundedCornerShape(28.dp)
+val CardShape = RoundedCornerShape(24.dp)
 
 /**
- * The app's one card style: a softly tinted surface with a hairline edge instead of a shadow. [high] is one step
+ * The app's one card style: a softly tinted surface with a subtle luminous hairline edge. [high] is one step
  * lighter, for cards that sit on top of the plain ones.
  */
 @Composable
@@ -82,8 +82,8 @@ fun CasterCard(
     Card(
         modifier = modifier,
         shape = CardShape,
-        colors = CardDefaults.cardColors(containerColor = if (high) scheme.surfaceContainerHigh else scheme.surfaceContainerLow),
-        border = BorderStroke(1.dp, scheme.outlineVariant.copy(alpha = 0.6f)),
+        colors = CardDefaults.cardColors(containerColor = if (high) scheme.surfaceContainerHigh else scheme.surfaceContainer),
+        border = BorderStroke(1.dp, scheme.outlineVariant.copy(alpha = 0.55f)),
         content = content,
     )
 }
@@ -184,16 +184,16 @@ fun StatusDot(color: Color, pulsing: Boolean) {
 fun StatusPill(label: String, color: Color, pulsing: Boolean) {
     Surface(
         shape = RoundedCornerShape(50),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+        color = color.copy(alpha = 0.13f),
+        border = BorderStroke(1.dp, color.copy(alpha = 0.38f)),
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
         ) {
             StatusDot(color, pulsing)
-            Text(label, style = MaterialTheme.typography.labelLarge)
+            Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurface)
         }
     }
 }
@@ -240,7 +240,7 @@ fun PairingCard(
     onDeny: () -> Unit,
 ) {
     val haptic = LocalHapticFeedback.current
-    var access by rememberSaveable { mutableStateOf(0L) }
+    var access by rememberSaveable { androidx.compose.runtime.mutableLongStateOf(0L) }
     var videoMode by rememberSaveable { mutableStateOf(selection.mode) }
     var photoMode by rememberSaveable { mutableStateOf(selection.photoMode) }
     var musicMode by rememberSaveable { mutableStateOf(selection.musicMode) }
@@ -351,46 +351,64 @@ fun PairingCard(
 class SetupWarning(val title: String, val text: String, val button: String, val onClick: () -> Unit)
 
 @Composable
-fun SetupWarningCard(warning: SetupWarning) {
+private fun NoteCard(
+    title: String,
+    text: String,
+    actions: @Composable () -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
     Card(
         shape = CardShape,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer),
+        colors = CardDefaults.cardColors(containerColor = scheme.surfaceContainerHigh),
+        border = BorderStroke(1.dp, scheme.primary.copy(alpha = 0.28f)),
     ) {
-        Row(modifier = Modifier.padding(18.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-            Icon(Icons.Filled.Warning, contentDescription = null, tint = MaterialTheme.colorScheme.onTertiaryContainer)
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(warning.title, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onTertiaryContainer)
-                Text(warning.text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onTertiaryContainer)
-                Button(onClick = warning.onClick, shape = RoundedCornerShape(14.dp)) { Text(warning.button) }
+        Row(
+            modifier = Modifier.padding(16.dp),
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            verticalAlignment = Alignment.Top,
+        ) {
+            Surface(
+                shape = CircleShape,
+                color = scheme.primary.copy(alpha = 0.14f),
+                modifier = Modifier.size(34.dp),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        Icons.Filled.Info,
+                        contentDescription = null,
+                        tint = scheme.primary,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.weight(1f)) {
+                Text(title, style = MaterialTheme.typography.titleSmall, color = scheme.onSurface)
+                Text(text, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+                actions()
             }
         }
     }
 }
 
 @Composable
-fun BatteryCard(onAllow: () -> Unit, onSettings: () -> Unit) {
-    Card(
-        shape = CardShape,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer),
+fun SetupWarningCard(warning: SetupWarning) {
+    NoteCard(
+        title = warning.title,
+        text = warning.text,
     ) {
-        Row(modifier = Modifier.padding(18.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-            Icon(Icons.Filled.Warning, contentDescription = null, tint = MaterialTheme.colorScheme.onTertiaryContainer)
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(
-                    "Keep sharing when the screen is off",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onTertiaryContainer,
-                )
-                Text(
-                    "Some phones freeze apps when the screen turns off, which stops sharing. Allow background running to prevent it.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onTertiaryContainer,
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Button(onClick = onAllow, shape = RoundedCornerShape(14.dp)) { Text("Allow background") }
-                    TextButton(onClick = onSettings) { Text("Battery settings") }
-                }
-            }
+        Button(onClick = warning.onClick, shape = RoundedCornerShape(14.dp)) { Text(warning.button) }
+    }
+}
+
+@Composable
+fun BatteryCard(onAllow: () -> Unit, onSettings: () -> Unit) {
+    NoteCard(
+        title = "Keep sharing when the screen is off",
+        text = "Some phones freeze apps when the screen turns off, which stops sharing. Allow background running to prevent it.",
+    ) {
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Button(onClick = onAllow, shape = RoundedCornerShape(14.dp)) { Text("Allow background") }
+            TextButton(onClick = onSettings) { Text("Battery settings") }
         }
     }
 }

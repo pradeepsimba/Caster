@@ -594,6 +594,18 @@ object RdpSession {
         q.trySend(RdpProtocol.buildUnicodeInputPdu(userId, shareId, release = true, codeUnit = code))
     }
 
+    /** Types clipboard text into the remote session via Unicode input PDUs. */
+    fun sendClipboardText(text: String) {
+        if (text.isEmpty()) return
+        for (ch in text.take(2048)) {
+            if (ch == '\n') {
+                sendKey(0x1C) // Enter scancode
+            } else {
+                sendUnicode(ch)
+            }
+        }
+    }
+
     fun disconnect() {
         synchronized(this) {
             generation++

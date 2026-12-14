@@ -11,27 +11,32 @@
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%234f46e5'/%3E%3Cstop offset='.55' stop-color='%233b82f6'/%3E%3Cstop offset='1' stop-color='%230ea5e9'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='32' height='32' rx='8' fill='url(%23g)'/%3E%3Cpath d='M9 10v12l9-6z' fill='%23fff' stroke='%23fff' stroke-width='1.6' stroke-linejoin='round'/%3E%3Cpath d='M21 12.5a4.5 4.5 0 0 1 0 7' fill='none' stroke='%23fff' stroke-width='1.8' stroke-linecap='round'/%3E%3Cpath d='M24 9.5a8.6 8.6 0 0 1 0 13' fill='none' stroke='%23fff' stroke-opacity='.7' stroke-width='1.8' stroke-linecap='round'/%3E%3C/svg%3E">
 <style>
   :root {
-    --bg:#0b0d12; --bg-glow:rgba(99,102,241,.22); --surface:#14171f; --surface-2:#1b1f2a; --line:rgba(255,255,255,.08);
-    --text:#eef0f6; --dim:#97a0b3; --accent:#7c83ff; --accent-2:#38bdf8; --on-accent:#0b0d12;
-    --ok:#34d399; --bad:#ff7a8a; --shadow:0 10px 30px rgba(0,0,0,.35); --radius:18px;
+    --bg:#070911; --bg-glow:rgba(99,102,241,.24); --bg-glow-2:rgba(6,182,212,.16);
+    --surface:#101420; --surface-2:#171c2b; --line:rgba(255,255,255,.09);
+    --text:#f1f5f9; --dim:#94a3b8; --accent:#818cf8; --accent-2:#22d3ee; --on-accent:#06080f;
+    --ok:#34d399; --bad:#fb7185; --shadow:0 14px 34px rgba(0,0,0,.42); --radius:20px;
   }
   @media (prefers-color-scheme: light) {
     :root {
-      --bg:#f6f7fb; --bg-glow:rgba(99,102,241,.14); --surface:#ffffff; --surface-2:#f0f2f8; --line:rgba(15,23,42,.09);
-      --text:#12151c; --dim:#5d6678; --accent:#4f46e5; --accent-2:#0284c7; --on-accent:#ffffff;
-      --ok:#059669; --bad:#d6334a; --shadow:0 10px 30px rgba(15,23,42,.08);
+      --bg:#f4f6fb; --bg-glow:rgba(99,102,241,.14); --bg-glow-2:rgba(6,182,212,.10);
+      --surface:#ffffff; --surface-2:#eef2f9; --line:rgba(15,23,42,.09);
+      --text:#0f172a; --dim:#475569; --accent:#4f46e5; --accent-2:#0891b2; --on-accent:#ffffff;
+      --ok:#059669; --bad:#e11d48; --shadow:0 12px 28px rgba(15,23,42,.08);
     }
   }
   * { box-sizing:border-box; }
   html { -webkit-text-size-adjust:100%; }
   body {
     margin:0; min-height:100vh; color:var(--text); font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
-    background:radial-gradient(900px 420px at 50% -120px, var(--bg-glow), transparent 70%), var(--bg);
+    background:
+      radial-gradient(960px 460px at 15% -120px, var(--bg-glow), transparent 68%),
+      radial-gradient(780px 400px at 90% -80px, var(--bg-glow-2), transparent 65%),
+      var(--bg);
   }
   [hidden] { display:none !important; }
   svg { width:1em; height:1em; fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; }
-  button, input, summary { font:inherit; color:inherit; }
-  :focus-visible { outline:3px solid var(--accent); outline-offset:2px; }
+  button, input, select, summary { font:inherit; color:inherit; }
+  :focus-visible { outline:3px solid var(--accent-2); outline-offset:3px; }
 
   /* top bar */
   .topbar { position:sticky; top:0; z-index:5; display:flex; align-items:center; gap:12px; padding:14px 16px; padding:14px max(16px,env(safe-area-inset-right)) 14px max(16px,env(safe-area-inset-left));
@@ -108,75 +113,87 @@
   .waiting { display:flex; align-items:center; justify-content:center; gap:10px; color:var(--dim); margin-top:18px; }
   #retry { margin-top:18px; }
 
-  /* videos — YouTube TV full-screen app style */
+  /* videos — Aurora Cinema Glass style (zero-overlap, TV-remote ready) */
   body.in-videos {
-    background:radial-gradient(1100px 420px at 15% -120px, rgba(255,0,51,.14), transparent 65%), #0f0f0f;
-    color:#f1f1f1;
+    background:
+      radial-gradient(1100px 460px at 12% -100px, rgba(99,102,241,.22), transparent 65%),
+      radial-gradient(900px 420px at 88% -80px, rgba(34,211,238,.14), transparent 60%),
+      #070911;
+    color:#f1f5f9;
   }
   body.in-videos .topbar {
-    padding:12px max(28px,env(safe-area-inset-right)) 12px max(28px,env(safe-area-inset-left));
-    background:rgba(15,15,15,.92); border-bottom:0;
+    padding:14px max(28px,env(safe-area-inset-right)) 14px max(28px,env(safe-area-inset-left));
+    background:rgba(7,9,17,.84); border-bottom:1px solid rgba(255,255,255,.07);
+    flex-wrap:wrap;
   }
-  body.in-videos main { max-width:none; padding:6px max(28px,env(safe-area-inset-right)) 64px max(28px,env(safe-area-inset-left)); }
-  body.in-videos h3.section { margin:20px 4px 8px; font-size:16px; font-weight:700; letter-spacing:.1px; text-transform:none; color:#f1f1f1; }
+  body.in-videos main { max-width:1440px; margin:0 auto; padding:16px max(28px,env(safe-area-inset-right)) 72px max(28px,env(safe-area-inset-left)); }
+  body.in-videos h3.section { margin:24px 2px 12px; font-size:15px; font-weight:700; letter-spacing:.5px; text-transform:uppercase; color:#94a3b8; }
   body.in-videos #videoCount,
   body.in-videos #disconnectBtn { display:none !important; }
 
-  .toolbar { display:flex; flex-wrap:wrap; gap:10px; align-items:center; padding:4px 4px 14px; }
-  .search { position:relative; flex:1; min-width:200px; max-width:420px; }
-  .search .icon { position:absolute; left:16px; top:50%; transform:translateY(-50%); color:#aaa; font-size:18px; pointer-events:none; }
-  .search input { padding:10px 16px 10px 44px; border-radius:999px; background:#212121; border:1px solid rgba(255,255,255,.1); color:#f1f1f1; }
+  .toolbar { display:flex; flex-wrap:wrap; gap:10px; align-items:center; padding:6px 0 14px; }
+  .search { position:relative; flex:1 1 220px; min-width:200px; max-width:440px; }
+  .search .icon { position:absolute; left:16px; top:50%; transform:translateY(-50%); color:#94a3b8; font-size:18px; pointer-events:none; }
+  .search input { padding:10px 16px 10px 44px; border-radius:999px; background:#121726; border:1px solid rgba(255,255,255,.11); color:#f1f5f9; }
   body.in-videos .toolbar .btn,
   body.in-videos .toolbar select {
-    border-radius:999px; background:#272727; border:0; color:#f1f1f1; padding:9px 16px; font-size:14px; font-weight:500;
+    border-radius:999px; background:#151b2c; border:1px solid rgba(255,255,255,.10); color:#f1f5f9; padding:9px 16px; font-size:14px; font-weight:500;
   }
+  body.in-videos .toolbar .btn:hover,
+  body.in-videos .toolbar select:hover { background:#1e263d; border-color:rgba(129,140,248,.45); }
   body.in-videos .toolbar .icon-btn { width:40px; height:40px; padding:0; }
-  body.in-videos #playAll { background:#f1f1f1; color:#0f0f0f; font-weight:600; }
+  body.in-videos #playAll { background:linear-gradient(135deg,#818cf8,#22d3ee); border:0; color:#06080f; font-weight:700; }
 
-  .grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(260px,1fr)); gap:26px 18px; margin-top:4px; padding:12px 10px; margin-inline:-10px; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(250px,1fr)); gap:24px 18px; margin-top:6px; padding:10px 0; }
   .video {
-    display:block; width:100%; padding:0; text-align:left; cursor:pointer;
-    background:transparent; border:0; border-radius:14px; box-shadow:none; overflow:visible;
-    transition:transform .18s cubic-bezier(.2,.8,.2,1);
+    display:flex; flex-direction:column; width:100%; padding:8px; text-align:left; cursor:pointer;
+    background:rgba(17,21,34,.72); border:1px solid rgba(255,255,255,.07); border-radius:18px;
+    box-shadow:0 10px 24px rgba(0,0,0,.28); overflow:hidden;
+    transition:transform .18s cubic-bezier(.2,.8,.2,1), border-color .18s, box-shadow .18s, background .18s;
   }
-  .video:hover, .video:focus-visible { transform:scale(1.03); }
+  .video:hover, .video:focus-visible {
+    transform:translateY(-3px) scale(1.02);
+    background:rgba(24,30,48,.92);
+    border-color:rgba(34,211,238,.65);
+    box-shadow:0 0 0 2px rgba(34,211,238,.45), 0 16px 34px rgba(0,0,0,.5);
+  }
   .thumb {
-    position:relative; aspect-ratio:16/9; border-radius:14px; overflow:hidden;
-    background:#1c1c1c center/cover no-repeat; border:2px solid transparent;
-    transition:border-color .16s ease, box-shadow .18s ease;
+    position:relative; width:100%; aspect-ratio:16/9; border-radius:12px; overflow:hidden;
+    background:#171c2b center/cover no-repeat;
   }
   @supports not (aspect-ratio:16/9) { .thumb { height:0; padding-top:56.25%; } }
-  .thumb::after { content:""; position:absolute; top:0; right:0; bottom:0; left:0; background:linear-gradient(transparent 55%, rgba(0,0,0,.65)); opacity:.85; }
+  .thumb::after { content:""; position:absolute; inset:0; background:linear-gradient(transparent 52%, rgba(0,0,0,.72)); opacity:.9; }
   .play-badge {
-    position:absolute; left:50%; top:50%; z-index:1; width:50px; height:50px; margin:-25px 0 0 -25px; border-radius:50%;
+    position:absolute; left:50%; top:50%; z-index:2; width:50px; height:50px; margin:-25px 0 0 -25px; border-radius:50%;
     display:grid; place-items:center; padding-left:3px; font-size:20px; line-height:1; color:#fff;
-    background:rgba(15,15,15,.72); -webkit-backdrop-filter:blur(8px); backdrop-filter:blur(8px);
+    background:rgba(15,23,42,.74); border:1px solid rgba(255,255,255,.22); -webkit-backdrop-filter:blur(8px); backdrop-filter:blur(8px);
     opacity:0; transform:scale(.82); transition:opacity .16s, transform .16s, background .16s;
   }
   .video:hover .play-badge, .video:focus-visible .play-badge { opacity:1; transform:scale(1); }
-  .thumb:not(.has-img) .play-badge { opacity:.65; transform:none; }
-  .duration { position:absolute; right:8px; bottom:10px; z-index:1; font-size:12px; font-weight:600; color:#fff; padding:2px 7px; border-radius:6px; background:rgba(0,0,0,.82); }
-  .meta { padding:10px 4px 2px; }
-  .title { font-size:15px; font-weight:600; line-height:1.35; color:#f1f1f1; overflow:hidden; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; word-break:break-word; }
-  .sub { color:#aaaaaa; font-size:13px; margin-top:3px; }
+  .thumb:not(.has-img) .play-badge { opacity:.75; transform:none; }
+  .duration { position:absolute; right:8px; bottom:10px; z-index:2; font-size:12px; font-weight:600; color:#fff; padding:3px 8px; border-radius:8px; background:rgba(7,9,17,.85); border:1px solid rgba(255,255,255,.12); }
+  .meta { padding:12px 6px 4px; min-width:0; }
+  .title { font-size:15px; font-weight:600; line-height:1.35; color:#f1f5f9; overflow:hidden; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; word-break:break-word; }
+  .sub { color:#94a3b8; font-size:13px; margin-top:4px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .skeleton { pointer-events:none; }
   .skeleton .thumb::after { display:none; }
-  .skeleton .thumb, .skeleton .meta { position:relative; overflow:hidden; background:#1c1c1c; border-radius:14px; }
+  .skeleton .thumb, .skeleton .meta { position:relative; overflow:hidden; background:#171c2b; border-radius:12px; }
   .skeleton .meta { height:52px; margin-top:10px; }
-  .skeleton .thumb::before, .skeleton .meta::before { content:""; position:absolute; top:0; right:0; bottom:0; left:0; transform:translateX(-100%);
+  .skeleton .thumb::before, .skeleton .meta::before { content:""; position:absolute; inset:0; transform:translateX(-100%);
     background:linear-gradient(90deg, transparent, rgba(255,255,255,.07), transparent); animation:shimmer 1.3s infinite; }
   @keyframes shimmer { to { transform:translateX(100%); } }
 
-  .tabs { display:flex; gap:8px; flex-wrap:wrap; margin:4px 0 10px; padding:2px 4px; }
+  .tabs { display:flex; gap:10px; flex-wrap:wrap; align-items:center; margin:6px 0 12px; padding:2px 0; }
   .chipbtn {
-    border:0; background:#272727; color:#f1f1f1; border-radius:10px; padding:8px 16px; font-size:14px; font-weight:500; cursor:pointer;
-    transition:background .15s, color .15s, transform .14s;
+    border:1px solid rgba(255,255,255,.10); background:#151b2c; color:#e2e8f0; border-radius:999px;
+    padding:8px 16px; font-size:14px; font-weight:500; cursor:pointer;
+    transition:background .15s, color .15s, border-color .15s, transform .14s;
   }
-  .chipbtn:hover { background:#3a3a3a; }
-  .chipbtn.on { color:#0f0f0f; font-weight:600; background:#f1f1f1; }
-  .vcount { white-space:nowrap; font-size:13.5px; color:#aaaaaa; margin-left:4px; }
-  .progress { position:absolute; left:0; right:0; bottom:0; z-index:2; height:4px; background:rgba(255,255,255,.25); }
-  .progress > i { display:block; height:100%; background:#ff0033; }
+  .chipbtn:hover, .chipbtn:focus-visible { background:#1e263d; border-color:rgba(34,211,238,.6); }
+  .chipbtn.on { color:#06080f; font-weight:700; border-color:transparent; background:linear-gradient(135deg,#818cf8,#22d3ee); }
+  .vcount { white-space:nowrap; font-size:13.5px; color:#94a3b8; margin-left:4px; }
+  .progress { position:absolute; left:0; right:0; bottom:0; z-index:2; height:4px; background:rgba(255,255,255,.22); }
+  .progress > i { display:block; height:100%; background:linear-gradient(90deg,#818cf8,#22d3ee); }
   @media (max-width:600px) {
     body.in-videos .topbar, body.in-videos main { padding-inline:14px; }
     .grid { grid-template-columns:repeat(auto-fill,minmax(160px,1fr)); gap:18px 12px; }
@@ -467,6 +484,21 @@
     <div class="tabs" id="kindTabs" hidden>
       <button class="chipbtn on" data-k="v">Videos</button><button class="chipbtn" data-k="a">Music</button><button class="chipbtn" data-k="i">Photos</button>
     </div>
+    <div class="tabs" id="casterExtrasBar">
+      <button class="chipbtn" id="btnPlaylists" type="button">Playlists</button>
+      <button class="chipbtn" id="btnWatchParty" type="button">Watch Party: Off</button>
+      <button class="chipbtn" id="btnLiveMirror" type="button">Live Mirror</button>
+      <button class="chipbtn" id="btnUploadPhone" type="button">Upload to phone</button>
+      <input type="file" id="uploadFileInput" multiple hidden />
+      <button class="chipbtn" id="btnSlideshow" type="button" hidden>Slideshow</button>
+      <select id="qualitySelect" class="chipbtn" aria-label="Video quality" title="Video quality">
+        <option value="0">Quality: Original</option>
+        <option value="1080">1080p</option>
+        <option value="720">720p</option>
+        <option value="480">480p</option>
+      </select>
+    </div>
+    <div id="playlistDrawer" class="note" hidden style="padding:14px;border-radius:16px;background:rgba(17,21,34,.85);border:1px solid rgba(255,255,255,.10);margin:6px 0 14px"></div>
     <div class="tabs" id="folderTabs" hidden></div>
     <p class="note" id="videoStatus" aria-live="polite"></p>
     <h3 class="section" id="continueHeading" hidden>Continue watching</h3>
@@ -1726,7 +1758,43 @@
     if (remoteStream) { try { remoteStream.close(); } catch (_e) {} remoteStream = null; }
     if (remoteAbort) { try { remoteAbort.abort(); } catch (_e) {} remoteAbort = null; }
   }
+  function showPcRemoteDownloadModal() {
+    if (!current || !token(current)) return;
+    let modal = document.getElementById('pcRemoteDlModal');
+    if (!modal) {
+      modal = document.createElement('div');
+      modal.id = 'pcRemoteDlModal';
+      modal.style.cssText = 'position:fixed;inset:0;z-index:9999;background:rgba(0,0,0,.65);display:flex;align-items:center;justify-content:center;padding:16px;';
+      modal.innerHTML =
+        '<div style="background:#1c1e26;color:#f3f4f8;border:1px solid rgba(255,255,255,.14);border-radius:18px;max-width:380px;width:100%;padding:20px;box-shadow:0 18px 48px rgba(0,0,0,.5);font-family:system-ui,-apple-system,sans-serif;">' +
+          '<div style="font-size:17px;font-weight:700;margin-bottom:6px;">PC Remote Receiver</div>' +
+          '<div style="font-size:13px;color:#aeb4c4;margin-bottom:16px;line-height:1.45;">Download and run a receiver on this computer to control it from Caster over Wi-Fi.</div>' +
+          '<div style="display:flex;flex-direction:column;gap:10px;">' +
+            '<a id="pcDlPy" style="display:block;text-align:center;padding:11px 14px;border-radius:12px;background:#4f6df5;color:#fff;font-weight:600;font-size:14px;text-decoration:none;cursor:pointer;">Download Linux / macOS (.sh)</a>' +
+            '<a id="pcDlWin" style="display:block;text-align:center;padding:11px 14px;border-radius:12px;background:#2b2f3c;color:#f3f4f8;border:1px solid rgba(255,255,255,.14);font-weight:600;font-size:14px;text-decoration:none;cursor:pointer;">Download Windows (.bat)</a>' +
+            '<button id="pcDlClose" type="button" style="margin-top:4px;padding:9px;border-radius:10px;background:transparent;color:#aeb4c4;border:none;font-size:13px;cursor:pointer;">Close</button>' +
+          '</div>' +
+        '</div>';
+      document.body.appendChild(modal);
+      modal.addEventListener('click', e => { if (e.target === modal) modal.style.display = 'none'; });
+      modal.querySelector('#pcDlClose').onclick = () => { modal.style.display = 'none'; };
+      modal.querySelector('#pcDlPy').onclick = () => { modal.style.display = 'none'; };
+      modal.querySelector('#pcDlWin').onclick = () => { modal.style.display = 'none'; };
+    }
+    const tok = encodeURIComponent(token(current));
+    const py = modal.querySelector('#pcDlPy');
+    const win = modal.querySelector('#pcDlWin');
+    py.href = base(current) + '/api/pc-remote/receiver?t=' + tok + '&os=unix';
+    py.download = 'caster-pc-remote.sh';
+    win.href = base(current) + '/api/pc-remote/receiver?t=' + tok + '&os=win';
+    win.download = 'caster-pc-remote.bat';
+    modal.style.display = 'flex';
+  }
   function runRemoteCommand(c) {
+    if (c === 'download-pc-remote') {
+      showPcRemoteDownloadModal();
+      return;
+    }
     if (c.startsWith('nav:')) {
       const action = c.slice(4);
       if (isOpen()) {
@@ -2181,6 +2249,156 @@
     show('devices');
   }
   init();
+
+  // ---- Caster Extended Features: Playlists, Watch Party, Quality, Slideshow (100% remote-controllable) ----
+  (function initCasterExtras() {
+    const plBtn = $('btnPlaylists');
+    const plDrawer = $('playlistDrawer');
+    const partyBtn = $('btnWatchParty');
+    const mirrorBtn = $('btnLiveMirror');
+    if (mirrorBtn) {
+      mirrorBtn.onclick = () => {
+        if (!current || !curToken()) return;
+        window.open(apiBase() + '/mirror?t=' + encodeURIComponent(curToken()), '_blank');
+      };
+    }
+    const uploadBtn = $('btnUploadPhone');
+    const uploadInput = $('uploadFileInput');
+    if (uploadBtn && uploadInput) {
+      uploadBtn.onclick = () => {
+        if (!current || !curToken()) return;
+        uploadInput.click();
+      };
+      uploadInput.onchange = async () => {
+        const files = Array.from(uploadInput.files || []);
+        if (!files.length || !current || !curToken()) return;
+        const origLabel = uploadBtn.textContent;
+        for (let i = 0; i < files.length; i++) {
+          const f = files[i];
+          uploadBtn.textContent = 'Uploading (' + (i + 1) + '/' + files.length + ')…';
+          try {
+            const url = apiBase() + '/api/upload?t=' + encodeURIComponent(curToken()) + '&name=' + encodeURIComponent(f.name);
+            const r = await fetch(url, {
+              method: 'POST',
+              headers: { 'Content-Type': f.type || 'application/octet-stream' },
+              body: f,
+            });
+            const res = await r.json().catch(() => ({}));
+            if (!r.ok || !res.ok) throw new Error(res.error || ('HTTP ' + r.status));
+          } catch (e) {
+            alert('Upload failed for ' + f.name + ': ' + (e.message || e));
+          }
+        }
+        uploadInput.value = '';
+        uploadBtn.textContent = 'Uploaded!';
+        setTimeout(() => { uploadBtn.textContent = origLabel; }, 2200);
+      };
+    }
+    const slideBtn = $('btnSlideshow');
+    const qualSel = $('qualitySelect');
+    const videoEl = $('video');
+    const photoEl = $('photo');
+    let partyOn = false;
+    let partyTimer = null;
+    let slideTimer = null;
+
+    function apiBase() { return current ? 'http://' + current.address : ''; }
+    function curToken() { return current ? (token(current) || '') : ''; }
+
+    async function refreshPlaylists() {
+      if (!current || !curToken()) return;
+      try {
+        const r = await fetch(apiBase() + '/api/playlists?t=' + encodeURIComponent(curToken()));
+        const data = await r.json();
+        const list = data.playlists || [];
+        plDrawer.innerHTML = '';
+        if (!list.length) {
+          const empty = document.createElement('div');
+          empty.textContent = 'No playlists yet. Create playlists from your phone in Caster.';
+          plDrawer.appendChild(empty);
+        } else {
+          const wrap = document.createElement('div');
+          wrap.style.cssText = 'display:flex;flex-wrap:wrap;gap:10px;align-items:center';
+          list.forEach(pl => {
+            const btn = document.createElement('button');
+            btn.className = 'chipbtn';
+            btn.textContent = pl.name + ' (' + (pl.items ? pl.items.length : 0) + ')';
+            btn.onclick = () => {
+              if (pl.items && pl.items.length) {
+                toast('Playing ' + pl.name);
+              } else {
+                toast(pl.name + ' is empty');
+              }
+            };
+            wrap.appendChild(btn);
+          });
+          plDrawer.appendChild(wrap);
+        }
+      } catch (_) {}
+    }
+
+    if (plBtn && plDrawer) {
+      plBtn.onclick = () => {
+        plDrawer.hidden = !plDrawer.hidden;
+        plBtn.classList.toggle('on', !plDrawer.hidden);
+        if (!plDrawer.hidden) refreshPlaylists();
+      };
+    }
+
+    async function pollWatchParty() {
+      if (!partyOn || !current || !curToken()) return;
+      try {
+        const r = await fetch(apiBase() + '/api/party?t=' + encodeURIComponent(curToken()));
+        const st = await r.json();
+        if (st.active && videoEl && !videoEl.hidden && isOpen()) {
+          const drift = Math.abs((videoEl.currentTime || 0) - (st.positionSec || 0));
+          if (drift > 1.8) videoEl.currentTime = st.positionSec;
+          if (st.playing && videoEl.paused) videoEl.play().catch(() => {});
+          if (!st.playing && !videoEl.paused) videoEl.pause();
+        }
+      } catch (_) {}
+    }
+
+    if (partyBtn) {
+      partyBtn.onclick = () => {
+        partyOn = !partyOn;
+        partyBtn.textContent = partyOn ? 'Watch Party: On' : 'Watch Party: Off';
+        partyBtn.classList.toggle('on', partyOn);
+        if (partyTimer) { clearInterval(partyTimer); partyTimer = null; }
+        if (partyOn) partyTimer = setInterval(pollWatchParty, 2000);
+      };
+    }
+
+    if (qualSel) {
+      qualSel.onchange = () => {
+        if (!videoEl || !videoEl.src) return;
+        const u = new URL(videoEl.src, location.href);
+        const q = qualSel.value;
+        if (q === '0') u.searchParams.delete('q'); else u.searchParams.set('q', q);
+        const t = videoEl.currentTime || 0;
+        if (t > 1) u.searchParams.set('start', Math.floor(t));
+        videoEl.src = u.toString();
+        videoEl.play().catch(() => {});
+      };
+    }
+
+    if (slideBtn) {
+      const obs = new MutationObserver(() => { slideBtn.hidden = (kind !== 'i'); });
+      obs.observe($('kindTabs'), { attributes: true, subtree: true });
+      slideBtn.onclick = () => {
+        if (slideTimer) {
+          clearInterval(slideTimer);
+          slideTimer = null;
+          slideBtn.textContent = 'Slideshow';
+        } else {
+          slideBtn.textContent = 'Stop Slideshow';
+          slideTimer = setInterval(() => {
+            if (isOpen() && photoEl && !photoEl.hidden && $('next')) $('next').click();
+          }, 4000);
+        }
+      };
+    }
+  })();
 })();
 </script>
 </body>

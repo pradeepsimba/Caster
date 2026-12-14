@@ -134,22 +134,41 @@ class LocalMediaServer(
         }
 
         val isUpnpVideo = path.startsWith("/video/") && session.parameters["upnp"]?.firstOrNull() == "1"
-        if (!isUpnpVideo && !PairingManager.isValid(session.parameters["t"]?.firstOrNull())) {
+        val isPcRemote = path == "/api/pc-remote/events" &&
+            mano.algo.caster.remote.PcWifiFileBridge.isValidKey(appContext, session.parameters["k"]?.firstOrNull())
+        if (!isUpnpVideo && !isPcRemote && !PairingManager.isValid(session.parameters["t"]?.firstOrNull())) {
             return error(Response.Status.UNAUTHORIZED, "unauthorized")
         }
         val kind = session.parameters["k"]?.firstOrNull() ?: "v"
         val token = session.parameters["t"]?.firstOrNull()
         val query = session.parameters["q"]?.firstOrNull()
         val sort = session.parameters["sort"]?.firstOrNull()
+        val bandwidthKbps = PairingManager.bandwidthLimitForToken(token)
         return when {
             path == "/api/videos" -> listMedia("v", token, query, sort)
             path == "/api/list" -> listMedia(kind, token, query, sort)
             path == "/api/remote" -> remote(session)
             path == "/api/remote/stream" -> remoteStream(session)
+            path == "/api/pc-remote/receiver" -> servePcReceiver(session, token)
+            path == "/api/pc-remote/events" -> pcRemoteEvents(session)
             path == "/api/resume" -> resumeList(token)
+            path == "/api/playlists" -> playlists(session)
+            path == "/api/party" -> jsonText(WatchPartyManager.state.value.toJson().toString())
+            path == "/api/party/sync" -> partySync(session, token)
+            path == "/api/clipboard" -> handleClipboard(session, token)
+            path == "/api/relay" -> handleRelay(session)
+            path == "/api/mirror/status" -> jsonText("""{"active":${LiveMirrorServer.active.value}}""")
+            path == "/mirror" -> serveMirrorPage(token)
+            path == "/api/upload" -> handleUpload(session, token)
+            path == "/api/live.mjpeg" -> {
+                if (!LiveMirrorServer.active.value) return error(Response.Status.NOT_FOUND, "mirror_off")
+                val stream = LiveMirrorServer.openMjpegStream { PairingManager.isValid(token) && LiveMirrorServer.active.value }
+                newChunkedResponse(Response.Status.OK, "multipart/x-mixed-replace; boundary=${LiveMirrorServer.BOUNDARY}", stream)
+                    .apply { addHeader("Cache-Control", "no-store") }
+            }
             path.startsWith("/api/thumb/") -> thumbnail(mediaUri(path.removePrefix("/api/thumb/"), kind, token), kind)
             path.startsWith("/api/info/") -> videoInfo(mediaUri(path.removePrefix("/api/info/"), "v", token))
-            path.startsWith("/api/sub/") -> subtitles(mediaUri(path.removePrefix("/api/sub/"), "v", token))
+            path.startsWith("/api/sub/") -> subtitles(mediaUri(path.removePrefix("/api/sub/"), "v", token), session.parameters["track"]?.firstOrNull()?.toIntOrNull())
             path.startsWith("/video/") -> {
                 val id = path.removePrefix("/video/").substringBefore('/').toLongOrNull() ?: -1L
                 val uri = if (isUpnpVideo) {
@@ -163,7 +182,9 @@ class LocalMediaServer(
                 if (isDownload && !ShareSettings.state.value.allowDownload) {
                     return error(Response.Status.FORBIDDEN, "downloads_disabled")
                 }
-                val isTranscode = !isDownload && kind == "v" && session.parameters["transcode"]?.firstOrNull() == "1"
+                val maxHeight = session.parameters["q"]?.firstOrNull()?.toIntOrNull() ?: 0
+                val audioTrackIdx = session.parameters["audio"]?.firstOrNull()?.toIntOrNull() ?: -1
+                val isTranscode = !isDownload && kind == "v" && (session.parameters["transcode"]?.firstOrNull() == "1" || maxHeight > 0 || audioTrackIdx >= 0)
                 if (method == Method.GET && kind == "v") recordWatching(token, uri)
                 val stillAllowed = {
                     if (isUpnpVideo) ShareSettings.isAllowed(id)
@@ -181,11 +202,12 @@ class LocalMediaServer(
                         return newFixedLengthResponse(Response.Status.OK, "video/mp4", "")
                             .apply { addHeader("Cache-Control", "no-store") }
                     }
-                    val stream = VideoTranscoder.openStream(appContext, uri, startSec, sessionKey, stillAllowed)
+                    val rawStream = VideoTranscoder.openStream(appContext, uri, startSec, sessionKey, stillAllowed, maxHeight, audioTrackIdx)
+                    val stream = if (bandwidthKbps > 0) ThrottledInputStream(rawStream, bandwidthKbps) else rawStream
                     return newChunkedResponse(Response.Status.OK, "video/mp4", stream)
                         .apply { addHeader("Cache-Control", "no-store") }
                 }
-                serveVideo(uri, session.headers["range"], head = method == Method.HEAD, isDownload = isDownload, stillAllowed = stillAllowed)
+                serveVideo(uri, session.headers["range"], head = method == Method.HEAD, isDownload = isDownload, bandwidthKbps = bandwidthKbps, stillAllowed = stillAllowed)
             }
             else -> error(Response.Status.NOT_FOUND, "not_found")
         }
@@ -197,6 +219,81 @@ class LocalMediaServer(
     private fun tooLargeUnauthenticatedBody(session: IHTTPSession): Response? {
         val declared = session.headers["content-length"]?.trim()?.toLongOrNull() ?: 0L
         return if (declared > MAX_UNAUTH_BODY) error(PAYLOAD_TOO_LARGE, "too_large").also { it.closeConnection(true) } else null
+    }
+
+    private fun serveMirrorPage(token: String?): Response {
+        val safeToken = token.orEmpty()
+        val html = """<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Caster Live Mirror</title>
+<style>html,body{margin:0;height:100%;background:#07090e;color:#e5e7eb;font-family:system-ui,sans-serif;display:flex;align-items:center;justify-content:center;overflow:hidden}
+img{max-width:100vw;max-height:100vh;object-fit:contain;display:block}
+.msg{position:fixed;bottom:16px;left:50%;transform:translateX(-50%);background:rgba(15,23,42,.85);padding:8px 16px;border-radius:999px;font-size:13px;border:1px solid rgba(255,255,255,.12)}</style>
+</head><body>
+<img id="v" src="/api/live.mjpeg?t=${safeToken}" alt="Live Mirror"/>
+<div id="s" class="msg">Live Mirror</div>
+<script>
+const img=document.getElementById('v'),s=document.getElementById('s');
+img.onload=()=>{s.style.display='none'};
+img.onerror=()=>{s.style.display='block';s.textContent='Waiting for Live Mirror…';setTimeout(()=>{img.src='/api/live.mjpeg?t=${safeToken}&r='+Date.now()},1500)};
+</script></body></html>"""
+        return newFixedLengthResponse(Response.Status.OK, "text/html; charset=utf-8", html)
+            .apply { addHeader("Cache-Control", "no-store") }
+    }
+
+    private fun handleClipboard(session: IHTTPSession, token: String?): Response {
+        if (session.method == Method.POST) {
+            val files = HashMap<String, String>()
+            runCatching { session.parseBody(files) }
+            val text = session.parameters["text"]?.firstOrNull()
+                ?: files["postData"]?.let { runCatching { org.json.JSONObject(it).optString("text", "") }.getOrDefault("") }
+                ?: ""
+            if (text.isNotBlank()) ClipboardSync.push(text, "Browser")
+            return jsonText("""{"ok":true}""")
+        }
+        val entry = ClipboardSync.latest.value
+        val obj = org.json.JSONObject().apply {
+            put("text", entry?.text ?: "")
+            put("source", entry?.source ?: "")
+            put("ts", entry?.timestampMs ?: 0L)
+        }
+        return jsonText(obj.toString())
+    }
+
+    private fun handleRelay(session: IHTTPSession): Response {
+        val rawUrl = session.parameters["url"]?.firstOrNull()?.trim()
+            ?: return error(Response.Status.BAD_REQUEST, "missing_url")
+        if (!rawUrl.startsWith("http://", ignoreCase = true) && !rawUrl.startsWith("https://", ignoreCase = true)) {
+            return error(Response.Status.BAD_REQUEST, "unsupported_scheme")
+        }
+        return try {
+            val conn = (java.net.URL(rawUrl).openConnection() as java.net.HttpURLConnection).apply {
+                connectTimeout = 8_000
+                readTimeout = 20_000
+                instanceFollowRedirects = true
+                session.headers["range"]?.let { setRequestProperty("Range", it) }
+                session.parameters["auth"]?.firstOrNull()?.takeIf { it.isNotBlank() }?.let {
+                    setRequestProperty("Authorization", it)
+                }
+            }
+            val code = conn.responseCode
+            val status = when (code) {
+                206 -> Response.Status.PARTIAL_CONTENT
+                in 200..299 -> Response.Status.OK
+                else -> return error(Response.Status.BAD_REQUEST, "upstream_$code")
+            }
+            val mime = conn.contentType?.substringBefore(';')?.trim()?.ifBlank { null } ?: "video/mp4"
+            val len = conn.contentLengthLong
+            val resp = if (len > 0) {
+                newFixedLengthResponse(status, mime, conn.inputStream, len)
+            } else {
+                newChunkedResponse(status, mime, conn.inputStream)
+            }
+            conn.getHeaderField("Content-Range")?.let { resp.addHeader("Content-Range", it) }
+            resp.addHeader("Accept-Ranges", "bytes")
+            resp
+        } catch (e: Exception) {
+            error(Response.Status.INTERNAL_ERROR, e.message ?: "relay_failed")
+        }
     }
 
     private fun pairRequest(session: IHTTPSession): Response {
@@ -439,25 +536,35 @@ class LocalMediaServer(
         infoCache.get(key)?.let { return jsonText(it) }
         val info = JSONObject().put("container", appContext.contentResolver.getType(uri) ?: JSONObject.NULL)
         val audios = JSONArray()
+        val trackArr = JSONArray()
         val extractor = MediaExtractor()
         try {
             extractor.setDataSource(appContext, uri, null)
             for (i in 0 until extractor.trackCount) {
                 val format = extractor.getTrackFormat(i)
                 val mime = format.getString(MediaFormat.KEY_MIME) ?: continue
-                if (mime.startsWith("video/") && !info.has("video")) {
-                    info.put("video", mime)
-                    if (format.containsKey(MediaFormat.KEY_WIDTH)) info.put("width", format.getInteger(MediaFormat.KEY_WIDTH))
-                    if (format.containsKey(MediaFormat.KEY_HEIGHT)) info.put("height", format.getInteger(MediaFormat.KEY_HEIGHT))
-                    if (format.containsKey(MediaFormat.KEY_DURATION)) info.put("durationMs", format.getLong(MediaFormat.KEY_DURATION) / 1000L)
-                } else if (mime.startsWith("audio/")) {
-                    audios.put(mime)
-                    if (!info.has("audio") || mime == MediaFormat.MIMETYPE_AUDIO_AAC) {
-                        info.put("audio", mime)
+                val lang = format.getString(MediaFormat.KEY_LANGUAGE).orEmpty().ifBlank { "und" }
+                when {
+                    mime.startsWith("video/") && !info.has("video") -> {
+                        info.put("video", mime)
+                        if (format.containsKey(MediaFormat.KEY_WIDTH)) info.put("width", format.getInteger(MediaFormat.KEY_WIDTH))
+                        if (format.containsKey(MediaFormat.KEY_HEIGHT)) info.put("height", format.getInteger(MediaFormat.KEY_HEIGHT))
+                        if (format.containsKey(MediaFormat.KEY_DURATION)) info.put("durationMs", format.getLong(MediaFormat.KEY_DURATION) / 1000L)
+                    }
+                    mime.startsWith("audio/") -> {
+                        audios.put(mime)
+                        if (!info.has("audio") || mime == MediaFormat.MIMETYPE_AUDIO_AAC) {
+                            info.put("audio", mime)
+                        }
+                        trackArr.put(JSONObject().put("index", i).put("type", "audio").put("mime", mime).put("language", lang))
+                    }
+                    mime.startsWith("text/") || mime == "application/x-subrip" -> {
+                        trackArr.put(JSONObject().put("index", i).put("type", "subtitle").put("mime", mime).put("language", lang))
                     }
                 }
             }
             if (audios.length() > 0) info.put("audios", audios)
+            if (trackArr.length() > 0) info.put("tracks", trackArr)
         } catch (e: Exception) {
             Log.w(TAG, "Cannot read track info for $uri", e)
         } finally {
@@ -536,11 +643,86 @@ class LocalMediaServer(
      * Looks for `name.srt` / `name.vtt` (also `name.en.srt`) beside the video. Best effort: newer Android
      * hides other apps' non-media files, so this works mainly on older phones and for files the app can read.
      */
-    private fun subtitles(uri: Uri?): Response {
+    private fun subtitles(uri: Uri?, trackIndex: Int? = null): Response {
         if (uri == null) return error(Response.Status.NOT_FOUND, "not_found")
-        val text = SubtitleFinder.vtt(appContext, uri) ?: return error(Response.Status.NOT_FOUND, "no_subtitles")
+        val text = if (trackIndex != null) {
+            SubtitleFinder.extractEmbeddedVtt(appContext, uri, trackIndex)
+        } else {
+            SubtitleFinder.vtt(appContext, uri)
+        } ?: return error(Response.Status.NOT_FOUND, "no_subtitles")
         return newFixedLengthResponse(Response.Status.OK, "text/vtt; charset=utf-8", text)
             .apply { addHeader("Cache-Control", "private, max-age=3600") }
+    }
+
+    private fun playlists(session: IHTTPSession): Response {
+        val p = session.parameters
+        val action = p["action"]?.firstOrNull().orEmpty()
+        when (action) {
+            "create" -> PlaylistStore.create(p["name"]?.firstOrNull().orEmpty())
+            "delete" -> p["id"]?.firstOrNull()?.let(PlaylistStore::delete)
+            "add" -> {
+                val pid = p["id"]?.firstOrNull()
+                val mid = p["mid"]?.firstOrNull()?.toLongOrNull()
+                val kind = p["mk"]?.firstOrNull() ?: "v"
+                val name = p["mname"]?.firstOrNull().orEmpty()
+                if (pid != null && mid != null) PlaylistStore.addItem(pid, PlaylistItem(mid, kind, name))
+            }
+            "remove" -> {
+                val pid = p["id"]?.firstOrNull()
+                val mid = p["mid"]?.firstOrNull()?.toLongOrNull()
+                val kind = p["mk"]?.firstOrNull() ?: "v"
+                if (pid != null && mid != null) PlaylistStore.removeItem(pid, mid, kind)
+            }
+        }
+        return jsonText(JSONObject().put("playlists", PlaylistStore.toJsonArray()).toString())
+    }
+
+    private fun partySync(session: IHTTPSession, token: String?): Response {
+        val p = session.parameters
+        val action = p["action"]?.firstOrNull().orEmpty()
+        val label = PairingManager.clientOf(token)?.second ?: "Guest"
+        when (action) {
+            "stop" -> WatchPartyManager.stop()
+            "start" -> {
+                val mid = p["mid"]?.firstOrNull()?.toLongOrNull() ?: return error(Response.Status.BAD_REQUEST, "missing_id")
+                val kind = p["mk"]?.firstOrNull() ?: "v"
+                val name = p["mname"]?.firstOrNull().orEmpty()
+                val pos = p["pos"]?.firstOrNull()?.toDoubleOrNull() ?: 0.0
+                WatchPartyManager.start(mid, kind, name, label, pos)
+            }
+            else -> {
+                val pos = p["pos"]?.firstOrNull()?.toDoubleOrNull() ?: 0.0
+                val playing = p["playing"]?.firstOrNull() == "1"
+                val mid = p["mid"]?.firstOrNull()?.toLongOrNull()
+                val kind = p["mk"]?.firstOrNull()
+                val name = p["mname"]?.firstOrNull()
+                WatchPartyManager.sync(pos, playing, mid, kind, name, label)
+            }
+        }
+        return jsonText(WatchPartyManager.state.value.toJson().toString())
+    }
+
+    private fun handleUpload(session: IHTTPSession, token: String?): Response {
+        if (session.method != Method.POST) return error(Response.Status.METHOD_NOT_ALLOWED, "post_required")
+        val name = session.parameters["name"]?.firstOrNull()?.takeIf { it.isNotBlank() }
+            ?: "upload_${System.currentTimeMillis()}"
+        val mime = session.headers["content-type"] ?: "application/octet-stream"
+        val length = session.headers["content-length"]?.trim()?.toLongOrNull() ?: -1L
+        if (length > 2L * 1024 * 1024 * 1024) return error(PAYLOAD_TOO_LARGE, "too_large")
+        val from = PairingManager.clientOf(token)?.second ?: "Browser"
+        return try {
+            val rec = FileDropManager.saveUpload(appContext, name, mime, from, session.inputStream, length)
+            jsonText(JSONObject().apply {
+                put("ok", true)
+                put("id", rec.id)
+                put("fileName", rec.fileName)
+                put("sizeBytes", rec.sizeBytes)
+                put("location", rec.savedLocation)
+            }.toString())
+        } catch (e: Exception) {
+            Log.w(TAG, "Upload failed", e)
+            error(Response.Status.INTERNAL_ERROR, "upload_failed")
+        }
     }
 
     /** The page reports what it is playing; the reply carries whatever the phone owner pressed since the last report. */
@@ -579,6 +761,40 @@ class LocalMediaServer(
         val list = if (wait) RemoteControl.drainOrWait(deviceId, 1_200L) else RemoteControl.drain(deviceId)
         list.forEach { cmds.put(it) }
         return json(JSONObject().put("cmds", cmds))
+    }
+
+    private fun pcRemoteEvents(session: IHTTPSession): Response {
+        if (session.parameters["bye"]?.firstOrNull() == "1") {
+            mano.algo.caster.remote.PcWifiFileBridge.markStopped()
+            return json(JSONObject().put("commands", JSONArray()))
+        }
+        val name = session.parameters["name"]?.firstOrNull()
+        mano.algo.caster.remote.PcWifiFileBridge.markAlive(name)
+        val cmds = mano.algo.caster.remote.PcWifiFileBridge.drainOrWait(2_500L)
+        val arr = JSONArray()
+        cmds.forEach { arr.put(it) }
+        return json(JSONObject().put("commands", arr))
+    }
+
+    private fun servePcReceiver(session: IHTTPSession, token: String?): Response {
+        val os = session.parameters["os"]?.firstOrNull()?.lowercase() ?: "win"
+        val hostHeader = session.headers["host"]?.takeIf { it.isNotBlank() }
+        val baseUrl = if (hostHeader != null) {
+            "http://$hostHeader"
+        } else {
+            (MediaServerService.state.value as? ServerState.Running)?.baseUrl
+                ?: "http://${hostname ?: "127.0.0.1"}:$listeningPort"
+        }
+        val persistentKey = mano.algo.caster.remote.PcWifiFileBridge.authKey(appContext)
+        val (fileName, body) = if (os == "win") {
+            "caster-pc-remote.bat" to mano.algo.caster.remote.PcRemoteScripts.windowsBat(baseUrl, persistentKey)
+        } else {
+            "caster-pc-remote.sh" to mano.algo.caster.remote.PcRemoteScripts.unixSh(baseUrl, persistentKey)
+        }
+        return newFixedLengthResponse(Response.Status.OK, "application/octet-stream", body).apply {
+            addHeader("Content-Disposition", "attachment; filename=\"$fileName\"")
+            addHeader("Cache-Control", "no-store")
+        }
     }
 
     /** Server-Sent Events stream for instant remote-control command delivery. */
@@ -658,6 +874,7 @@ class LocalMediaServer(
         rangeHeader: String?,
         head: Boolean,
         isDownload: Boolean = false,
+        bandwidthKbps: Int = 0,
         stillAllowed: () -> Boolean,
     ): Response {
         val afd = try {
@@ -669,7 +886,7 @@ class LocalMediaServer(
         } ?: return error(Response.Status.NOT_FOUND, "not_found")
 
         val mime = runCatching { appContext.contentResolver.getType(uri) }.getOrNull() ?: "video/mp4"
-        val response = serveOpened(afd, mime, rangeHeader, head, stillAllowed)
+        val response = serveOpened(afd, mime, rangeHeader, head, bandwidthKbps, stillAllowed)
         if (isDownload) {
             response.addHeader("Content-Disposition", "attachment")
         }
@@ -677,11 +894,13 @@ class LocalMediaServer(
     }
 
     /** Answers with [afd] (closing it): the whole file, or the one range asked for. */
-    private fun serveOpened(afd: AssetFileDescriptor, mime: String, rangeHeader: String?, head: Boolean, stillAllowed: () -> Boolean): Response {
+    private fun serveOpened(afd: AssetFileDescriptor, mime: String, rangeHeader: String?, head: Boolean, bandwidthKbps: Int, stillAllowed: () -> Boolean): Response {
         val length = fileLength(afd)
         if (length < 0) {
             if (head) { afd.closeQuietly(); return mediaHeaders(newFixedLengthResponse(Response.Status.OK, mime, "")) }
-            return mediaHeaders(newChunkedResponse(Response.Status.OK, mime, afd.createInputStream()))
+            val raw = afd.createInputStream()
+            val stream = if (bandwidthKbps > 0) ThrottledInputStream(raw, bandwidthKbps) else raw
+            return mediaHeaders(newChunkedResponse(Response.Status.OK, mime, stream))
         }
 
         return when (val range = parseRange(rangeHeader, length)) {
@@ -690,8 +909,8 @@ class LocalMediaServer(
                 mediaHeaders(error(Response.Status.RANGE_NOT_SATISFIABLE, "range_not_satisfiable"))
                     .apply { addHeader("Content-Range", "bytes */$length") }
             }
-            RangeResult.Full -> buildBody(afd, mime, Response.Status.OK, 0, length - 1, length, head, stillAllowed)
-            is RangeResult.Partial -> buildBody(afd, mime, Response.Status.PARTIAL_CONTENT, range.start, range.end, length, head, stillAllowed)
+            RangeResult.Full -> buildBody(afd, mime, Response.Status.OK, 0, length - 1, length, head, bandwidthKbps, stillAllowed)
+            is RangeResult.Partial -> buildBody(afd, mime, Response.Status.PARTIAL_CONTENT, range.start, range.end, length, head, bandwidthKbps, stillAllowed)
         }
     }
 
@@ -703,6 +922,7 @@ class LocalMediaServer(
         end: Long,
         totalLength: Long,
         head: Boolean,
+        bandwidthKbps: Int,
         stillAllowed: () -> Boolean,
     ): Response {
         val count = if (totalLength == 0L) 0 else end - start + 1
@@ -710,7 +930,9 @@ class LocalMediaServer(
             afd.closeQuietly()
             newFixedLengthResponse(status, mime, "").apply { addHeader("Content-Length", count.toString()) }
         } else {
-            newFixedLengthResponse(status, mime, RangeInputStream(afd, start, count, stillAllowed), count)
+            val raw = RangeInputStream(afd, start, count, stillAllowed)
+            val stream = if (bandwidthKbps > 0) ThrottledInputStream(raw, bandwidthKbps) else raw
+            newFixedLengthResponse(status, mime, stream, count)
         }
         if (status == Response.Status.PARTIAL_CONTENT) {
             response.addHeader("Content-Range", "bytes $start-$end/$totalLength")

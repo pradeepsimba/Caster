@@ -19,6 +19,7 @@ object PinLock {
     private const val KEY_BLOCKED_UNTIL = "blocked_until"
     private const val KEY_BLOCKED_ELAPSED = "blocked_elapsed"
     private const val KEY_BLOCKED_BOOT = "blocked_boot"
+    private const val KEY_BIOMETRIC = "biometric"
     private const val MAX_WAIT_MS = 5 * 60_000L
     const val MIN_LENGTH = 4
     const val MAX_LENGTH = 8
@@ -116,5 +117,48 @@ object PinLock {
 
     fun clear(context: Context) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().clear().apply()
+    }
+
+    fun isBiometricEnabled(context: Context): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_BIOMETRIC, true)
+
+    fun setBiometricEnabled(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_BIOMETRIC, enabled).apply()
+    }
+
+    fun canUseBiometric(context: Context): Boolean {
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.Q) return false
+        val bm = context.getSystemService(android.hardware.biometrics.BiometricManager::class.java) ?: return false
+        return if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+            bm.canAuthenticate(android.hardware.biometrics.BiometricManager.Authenticators.BIOMETRIC_WEAK) ==
+                android.hardware.biometrics.BiometricManager.BIOMETRIC_SUCCESS
+        } else {
+            @Suppress("DEPRECATION")
+            bm.canAuthenticate() == android.hardware.biometrics.BiometricManager.BIOMETRIC_SUCCESS
+        }
+    }
+
+    fun authenticateBiometric(context: Context, onSuccess: () -> Unit, onError: (String) -> Unit = {}) {
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.P) return
+        val prompt = android.hardware.biometrics.BiometricPrompt.Builder(context)
+            .setTitle("Unlock Caster")
+            .setSubtitle("Use your fingerprint or face")
+            .setNegativeButton("Use PIN", context.mainExecutor) { _, _ -> }
+            .build()
+        prompt.authenticate(
+            android.os.CancellationSignal(),
+            context.mainExecutor,
+            object : android.hardware.biometrics.BiometricPrompt.AuthenticationCallback() {
+                override fun onAuthenticationSucceeded(result: android.hardware.biometrics.BiometricPrompt.AuthenticationResult) {
+                    onSuccess()
+                }
+                override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                    if (errorCode != android.hardware.biometrics.BiometricPrompt.BIOMETRIC_ERROR_USER_CANCELED &&
+                        errorCode != android.hardware.biometrics.BiometricPrompt.BIOMETRIC_ERROR_CANCELED) {
+                        onError(errString.toString())
+                    }
+                }
+            },
+        )
     }
 }

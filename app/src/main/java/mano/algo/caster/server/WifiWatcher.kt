@@ -46,7 +46,7 @@ object WifiWatcher {
         val cm = app.getSystemService(ConnectivityManager::class.java) ?: return
         val intent = pending(app)
         runCatching { cm.unregisterNetworkCallback(intent) } // never twice
-        if (!settings.wifiOffer && !settings.stopOnWifiLost) return
+        if (!settings.wifiOffer && !settings.stopOnWifiLost && settings.trustedWifiSsids.isEmpty()) return
         // Registering reports the Wi-Fi that is already there as if it had just arrived: that one must not become an offer.
         app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putLong(KEY_QUIET_UNTIL, System.currentTimeMillis() + 8_000L).apply()
         runCatching {
@@ -108,6 +108,15 @@ class WifiReceiver : BroadcastReceiver() {
         // "On" includes the problem state: when the Wi-Fi drops the service reports an error but is still alive and holding the phone awake.
         val running = state !is ServerState.Stopped
         if (WifiWatcher.onWifi(app)) {
+            if (settings.trustedWifiSsids.isNotEmpty() && state is ServerState.Stopped) {
+                val wm = app.getSystemService(android.net.wifi.WifiManager::class.java)
+                @Suppress("DEPRECATION")
+                val ssid = wm?.connectionInfo?.ssid?.trim('"')?.takeIf { it != "<unknown ssid>" }.orEmpty()
+                if (ssid.isNotEmpty() && ssid in settings.trustedWifiSsids) {
+                    MediaServerService.start(app)
+                    return
+                }
+            }
             // (An error left on screen is not "sharing": the offer may start it again.)
             if (!settings.wifiOffer || state is ServerState.Running || state == ServerState.Starting) return
             val now = System.currentTimeMillis()

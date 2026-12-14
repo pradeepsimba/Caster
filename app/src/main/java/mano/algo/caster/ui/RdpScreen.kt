@@ -562,6 +562,15 @@ fun RdpScreen(
                                     onDismissRequest = { keysMenuOpen = false },
                                 ) {
                                     DropdownMenuItem(
+                                        text = { Text("Paste phone clipboard") },
+                                        onClick = {
+                                            keysMenuOpen = false
+                                            val cm = context.getSystemService(android.content.ClipboardManager::class.java)
+                                            val clip = cm?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
+                                            if (clip.isNotEmpty()) RdpSession.sendClipboardText(clip)
+                                        },
+                                    )
+                                    DropdownMenuItem(
                                         text = { Text("Ctrl + Alt + Del") },
                                         onClick = {
                                             keysMenuOpen = false

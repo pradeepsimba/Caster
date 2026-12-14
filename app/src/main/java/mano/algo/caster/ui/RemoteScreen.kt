@@ -7,13 +7,16 @@ import android.speech.RecognizerIntent
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -25,6 +28,7 @@ import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -51,6 +55,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -142,7 +147,9 @@ import mano.algo.caster.tv.TvInput
 import mano.algo.caster.tv.TvKey
 import mano.algo.caster.tv.TvRemote
 import mano.algo.caster.tv.WakeOnLan
+import mano.algo.caster.ui.theme.Indigo40
 import mano.algo.caster.ui.theme.LiveGreen
+import mano.algo.caster.ui.theme.WebDavCyan
 import java.util.Locale
 
 // ---- Custom Icons matching the reference remote aesthetic ----------------------------------------
@@ -522,7 +529,7 @@ internal fun capabilitiesFor(
             guide = showTvKeys,
             numpad = showTvKeys,
             inputs = hasTvInputs,
-            inputKey = !isFireTv,
+            inputKey = !isFireTv && !isLg,
             trackpad = !isBroadcast,
             voice = target.link == TvRemote.Link.AndroidTv,
             keyboard = !isBroadcast,
@@ -588,6 +595,8 @@ fun RemoteScreen(
     voiceError: String?,
     onVoiceStart: () -> Boolean,
     onVoiceEnd: () -> Unit,
+    modeSwitcher: (@Composable () -> Unit)? = null,
+    onOverlayOpenChange: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val castState by CastController.state.collectAsStateWithLifecycle()
@@ -597,13 +606,6 @@ fun RemoteScreen(
     val tvKeyboard by TvRemote.tvKeyboard.collectAsStateWithLifecycle()
     val installedApps by TvRemote.installedApps.collectAsStateWithLifecycle()
     val hasCustomAppOrder by TvRemote.hasCustomAppOrder.collectAsStateWithLifecycle()
-
-    LaunchedEffect(savedHost) {
-        if (state is TvRemote.State.Idle && savedHost.isNotBlank()) onConnect(savedHost)
-    }
-    LaunchedEffect(Unit) {
-        if (state is TvRemote.State.Idle && found.isEmpty() && !scanning) onScan()
-    }
 
     val now = System.currentTimeMillis()
     val liveRemotes = remotes
@@ -644,8 +646,13 @@ fun RemoteScreen(
 
     var lowerMode by rememberSaveable { mutableStateOf(LowerMode.DPAD) }
     var showDevicesPanel by rememberSaveable { mutableStateOf(false) }
+    var remoteMinimized by rememberSaveable { mutableStateOf(false) }
     var showInputsSheet by rememberSaveable { mutableStateOf(false) }
     var showPlaylistSheet by rememberSaveable { mutableStateOf(false) }
+
+    LaunchedEffect(activeTarget?.id) {
+        if (activeTarget != null) remoteMinimized = false
+    }
 
     val forceDevices = activeTarget == null || state is TvRemote.State.Connecting || state is TvRemote.State.NeedsPin
     val showingDevices = forceDevices || showDevicesPanel
@@ -659,58 +666,71 @@ fun RemoteScreen(
 
     Box(
         modifier = modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
-            .background(MaterialTheme.colorScheme.surface),
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background),
     ) {
+        // Base layer: always keeps the Remote page visible underneath
         Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
+                .fillMaxSize()
+                .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 10.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            // Top Bar: Power (left) | Inputs / Active Device v (center) | Settings (right)
-            RemoteTopBar(
-                active = activeTarget,
-                multiTarget = targets.size > 1,
-                hasPower = caps.power && !showingDevices,
-                hasInputs = caps.inputs,
-                onPower = { onKey(TvKey.POWER, false) },
-                onOpenInputs = { showInputsSheet = true },
-                onToggleSettings = {
-                    if (!forceDevices) showDevicesPanel = !showDevicesPanel
-                },
-            )
+            modeSwitcher?.invoke()
+            Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
+                DevicesPanel(
+                    state = state,
+                    activeTarget = activeTarget,
+                    savedHost = savedHost,
+                    found = found,
+                    saved = saved,
+                    scanning = scanning,
+                    onWake = onWake,
+                    onForget = onForget,
+                    onOpenRemote = {
+                        showDevicesPanel = false
+                        remoteMinimized = false
+                    },
+                    onConnect = { host ->
+                        onConnect(host)
+                        showDevicesPanel = false
+                        remoteMinimized = false
+                        lowerMode = LowerMode.DPAD
+                    },
+                    onConnectAdb = { host ->
+                        onConnectAdb(host)
+                        showDevicesPanel = false
+                        remoteMinimized = false
+                        lowerMode = LowerMode.DPAD
+                    },
+                    onSubmitPin = onSubmitPin,
+                    onDisconnect = {
+                        onDisconnect()
+                        showDevicesPanel = false
+                    },
+                    onScan = onScan,
+                )
+            }
+        }
 
-            if (showingDevices) {
-                Box(modifier = Modifier.fillMaxWidth().heightIn(min = 300.dp, max = 500.dp)) {
-                    DevicesPanel(
-                        state = state,
-                        savedHost = savedHost,
-                        found = found,
-                        saved = saved,
-                        scanning = scanning,
-                        onWake = onWake,
-                        onForget = onForget,
-                        onConnect = { host ->
-                            onConnect(host)
-                            showDevicesPanel = false
-                            lowerMode = LowerMode.DPAD
-                        },
-                        onConnectAdb = { host ->
-                            onConnectAdb(host)
-                            showDevicesPanel = false
-                            lowerMode = LowerMode.DPAD
-                        },
-                        onSubmitPin = onSubmitPin,
-                        onDisconnect = {
-                            onDisconnect()
-                            showDevicesPanel = false
-                        },
-                        onScan = onScan,
-                    )
-                }
-            } else {
+        // Floating LG ThinQ-style remote overlay when connected
+        val showFloating = activeTarget != null && !forceDevices && !showDevicesPanel && !remoteMinimized
+        LaunchedEffect(showFloating) {
+            onOverlayOpenChange(showFloating)
+        }
+        AnimatedVisibility(
+            visible = showFloating,
+            enter = fadeIn(tween(180)) + slideInVertically(initialOffsetY = { it / 2 }),
+            exit = fadeOut(tween(150)) + slideOutVertically(targetOffsetY = { it / 2 }),
+            modifier = Modifier.matchParentSize(),
+        ) {
+            Box(modifier = Modifier.fillMaxSize()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.28f))
+                        .clickable { remoteMinimized = true },
+                )
                 UnifiedRemoteBody(
                     target = activeTarget,
                     caps = caps,
@@ -720,6 +740,13 @@ fun RemoteScreen(
                     hasCustomAppOrder = hasCustomAppOrder,
                     shareUrl = shareUrl,
                     voiceError = voiceError,
+                    hasPower = caps.power,
+                    hasInputs = caps.inputs,
+                    multiTarget = targets.size > 1,
+                    onPower = { onKey(TvKey.POWER, false) },
+                    onOpenInputs = { showInputsSheet = true },
+                    onOpenDevices = { showDevicesPanel = true },
+                    onHideRemote = { remoteMinimized = true },
                     onEnableVolume = onEnableVolume,
                     onKey = onKey,
                     onTyped = onTyped,
@@ -731,7 +758,7 @@ fun RemoteScreen(
                     onChangeLowerMode = { lowerMode = it },
                     onOpenPlaylist = { showPlaylistSheet = true },
                     tvKeyboard = tvKeyboard,
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxSize(),
                 )
             }
         }
@@ -816,6 +843,7 @@ private fun RemoteTopBar(
     multiTarget: Boolean,
     hasPower: Boolean,
     hasInputs: Boolean,
+    modeSwitcher: (@Composable () -> Unit)?,
     onPower: () -> Unit,
     onOpenInputs: () -> Unit,
     onToggleSettings: () -> Unit,
@@ -824,37 +852,54 @@ private fun RemoteTopBar(
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
+        horizontalArrangement = if (modeSwitcher != null) Arrangement.spacedBy(8.dp) else Arrangement.SpaceBetween,
     ) {
-        // Left: Red Power button (only when device supports Power)
-        if (hasPower) {
-            CircleRemoteButton(
-                label = "Power",
-                size = 42.dp,
-                containerColor = RemotePowerRed,
-                contentColor = Color.White,
-                onClick = onPower,
-            ) {
-                Icon(PowerIcon, contentDescription = "Power", modifier = Modifier.size(20.dp))
-            }
-        } else {
-            Spacer(Modifier.size(42.dp))
+        if (modeSwitcher != null) {
+            modeSwitcher()
         }
 
-        // Center: Inputs / Device switcher pill
+        // Red Power button (only when device supports Power)
+        if (hasPower) {
+            Surface(
+                onClick = onPower,
+                shape = RoundedCornerShape(12.dp),
+                color = RemotePowerRed,
+                contentColor = Color.White,
+                modifier = Modifier.size(40.dp),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(PowerIcon, contentDescription = "Power", modifier = Modifier.size(19.dp))
+                }
+            }
+        } else if (modeSwitcher == null) {
+            Spacer(Modifier.size(40.dp))
+        }
+
+        // Inputs / Device switcher
         Surface(
             onClick = onOpenInputs,
-            shape = RoundedCornerShape(21.dp),
+            shape = RoundedCornerShape(12.dp),
             color = scheme.surfaceContainerHigh,
-            border = BorderStroke(1.dp, scheme.outlineVariant.copy(alpha = 0.45f)),
-            modifier = Modifier.height(42.dp).widthIn(min = 148.dp, max = 200.dp),
+            border = BorderStroke(
+                1.dp,
+                if (active != null) LiveGreen.copy(alpha = 0.4f) else scheme.outlineVariant.copy(alpha = 0.45f),
+            ),
+            modifier = if (modeSwitcher != null) {
+                Modifier.weight(1f).height(40.dp)
+            } else {
+                Modifier.height(40.dp).widthIn(min = 156.dp, max = 216.dp)
+            },
         ) {
             Row(
-                modifier = Modifier.fillMaxSize().padding(horizontal = 14.dp),
+                modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
             ) {
-                Icon(InputPlugIcon, contentDescription = null, tint = scheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                if (active != null) {
+                    StatusDot(color = LiveGreen, pulsing = true)
+                } else {
+                    Icon(InputPlugIcon, contentDescription = null, tint = scheme.onSurfaceVariant, modifier = Modifier.size(17.dp))
+                }
                 Text(
                     text = when {
                         active == null -> "Devices"
@@ -862,25 +907,28 @@ private fun RemoteTopBar(
                         else -> "Inputs"
                     },
                     style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Medium,
+                    fontWeight = FontWeight.SemiBold,
                     color = scheme.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false),
                 )
-                Icon(ChevronDownIcon, contentDescription = null, tint = scheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                Icon(ChevronDownIcon, contentDescription = null, tint = scheme.onSurfaceVariant, modifier = Modifier.size(17.dp))
             }
         }
 
         // Right: Devices archive button
-        CircleRemoteButton(
-            label = "Devices",
-            size = 42.dp,
-            containerColor = scheme.surfaceContainerHigh,
-            contentColor = scheme.onSurface,
+        Surface(
             onClick = onToggleSettings,
+            shape = RoundedCornerShape(12.dp),
+            color = scheme.surfaceContainerHigh,
+            contentColor = scheme.onSurface,
+            border = BorderStroke(1.dp, scheme.outlineVariant.copy(alpha = 0.45f)),
+            modifier = Modifier.size(40.dp),
         ) {
-            Icon(ArchiveIcon, contentDescription = "Devices", modifier = Modifier.size(20.dp))
+            Box(contentAlignment = Alignment.Center) {
+                Icon(ArchiveIcon, contentDescription = "Devices", modifier = Modifier.size(19.dp))
+            }
         }
     }
 }
@@ -907,6 +955,13 @@ private fun UnifiedRemoteBody(
     onRemote: (String, String) -> Unit,
     onChangeLowerMode: (LowerMode) -> Unit,
     onOpenPlaylist: () -> Unit,
+    hasPower: Boolean = false,
+    hasInputs: Boolean = false,
+    multiTarget: Boolean = false,
+    onPower: () -> Unit = {},
+    onOpenInputs: () -> Unit = {},
+    onOpenDevices: () -> Unit = {},
+    onHideRemote: () -> Unit = {},
     tvKeyboard: TvRemote.KeyboardInputState = TvRemote.KeyboardInputState(),
     modifier: Modifier = Modifier,
 ) {
@@ -949,7 +1004,7 @@ private fun UnifiedRemoteBody(
     val keyboardController = LocalSoftwareKeyboardController.current
     val tvHost = (target as? RemoteTarget.Tv)?.host.orEmpty()
     var tvTypedText by rememberSaveable(tvHost) { mutableStateOf("") }
-    var lastHandledKbSeq by rememberSaveable(tvHost) { mutableStateOf(-1) }
+    var lastHandledKbSeq by rememberSaveable(tvHost) { androidx.compose.runtime.mutableIntStateOf(-1) }
     var wasTvKbFocused by rememberSaveable(tvHost) { mutableStateOf(false) }
 
     LaunchedEffect(tvKeyboard.focused, tvKeyboard.seq) {
@@ -978,80 +1033,218 @@ private fun UnifiedRemoteBody(
         }
     }
 
+    val dragAnim = remember { androidx.compose.animation.core.Animatable(0f) }
+    Box(
+        modifier = modifier.fillMaxSize(),
+        contentAlignment = Alignment.BottomCenter,
+    ) {
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .widthIn(max = 390.dp)
+            .padding(horizontal = 10.dp, vertical = 8.dp)
+            .graphicsLayer { translationY = dragAnim.value.coerceAtLeast(0f) },
+        shape = RoundedCornerShape(32.dp),
+        color = scheme.surfaceContainerHigh,
+        shadowElevation = 20.dp,
+        border = BorderStroke(1.dp, scheme.outlineVariant.copy(alpha = 0.5f)),
+    ) {
     Column(
-        modifier = modifier,
+        modifier = Modifier.fillMaxWidth().padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        // 1. Upper Paged Controls (TV / Media / Apps / Keyboard) + Page Dots below
-        if (pages.isNotEmpty()) {
-            HorizontalPager(
-                state = pagerState,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(if (pages.size > 1) 156.dp else 148.dp),
-            ) { index ->
-                when (pages[index]) {
-                    UpperPage.TV -> TvUpperPage(
-                        caps = caps,
-                        volume = volume,
-                        onEnableVolume = onEnableVolume,
-                        onKey = onKey,
-                        onToggleNumpad = {
-                            onChangeLowerMode(if (lowerMode == LowerMode.NUMPAD) LowerMode.DPAD else LowerMode.NUMPAD)
+        // Drag handle + header with smooth pull-down-to-hide gesture
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .pointerInput(Unit) {
+                    detectVerticalDragGestures(
+                        onDragEnd = {
+                            if (dragAnim.value > 80f) {
+                                onHideRemote()
+                            } else {
+                                scope.launch { dragAnim.animateTo(0f, androidx.compose.animation.core.spring()) }
+                            }
+                        },
+                        onDragCancel = {
+                            scope.launch { dragAnim.animateTo(0f, androidx.compose.animation.core.spring()) }
+                        },
+                        onVerticalDrag = { change, dragAmount ->
+                            change.consume()
+                            scope.launch { dragAnim.snapTo((dragAnim.value + dragAmount).coerceAtLeast(0f)) }
                         },
                     )
-                    UpperPage.MEDIA -> MediaUpperPage(
-                        target = target,
-                        caps = caps,
-                        volume = volume,
-                        onEnableVolume = onEnableVolume,
-                        onKey = onKey,
-                        onRemote = onRemote,
+                },
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+        Box(
+            modifier = Modifier
+                .width(36.dp)
+                .height(4.dp)
+                .clip(CircleShape)
+                .background(scheme.onSurfaceVariant.copy(alpha = 0.35f)),
+        )
+
+        // Floating Remote Header: [Power]   [Inputs / Device v]   [Devices/Settings]
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            if (hasPower) {
+                Surface(
+                    onClick = onPower,
+                    shape = CircleShape,
+                    color = RemotePowerRed,
+                    contentColor = Color.White,
+                    modifier = Modifier.size(38.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(PowerIcon, contentDescription = "Power", modifier = Modifier.size(18.dp))
+                    }
+                }
+            } else {
+                Spacer(Modifier.size(38.dp))
+            }
+
+            Surface(
+                onClick = onOpenInputs,
+                shape = RoundedCornerShape(50),
+                color = scheme.surfaceContainerHighest,
+                border = BorderStroke(1.dp, LiveGreen.copy(alpha = 0.4f)),
+                modifier = Modifier.height(36.dp),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    StatusDot(color = LiveGreen, pulsing = true)
+                    Text(
+                        text = when {
+                            target == null -> "Devices"
+                            multiTarget || target !is RemoteTarget.Tv || !hasInputs -> target.label
+                            else -> "Inputs"
+                        },
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = scheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
-                    UpperPage.APPS -> AppsUpperPage(
-                        apps = installedApps,
-                        hasCustomOrder = hasCustomAppOrder,
-                        showVolume = !caps.playPause && !caps.seekButtons && !caps.channels && (caps.volumeButtons || caps.volumeSetup),
-                        caps = caps,
-                        volume = volume,
-                        onEnableVolume = onEnableVolume,
-                        onKey = onKey,
-                        onLaunch = { app -> TvRemote.launchAppById(app.id, app.fallbackApp) },
-                        onReorder = TvRemote::setAppsOrder,
-                        onResetOrder = TvRemote::resetAppsOrder,
-                    )
-                    UpperPage.EXTRA -> ExtraUpperPage(
-                        target = target,
-                        caps = caps,
-                        shareUrl = shareUrl,
-                        tvKeyboard = tvKeyboard,
-                        typed = tvTypedText,
-                        onTypedChange = { new -> tvTypedText = new },
-                        onTyped = onTyped,
-                        onKey = onKey,
-                        onOpenCaster = onOpenCaster,
-                        onOpenBrowser = onOpenBrowser,
-                        onRemote = onRemote,
-                    )
+                    Icon(ChevronDownIcon, contentDescription = null, tint = scheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
                 }
             }
 
-            if (pages.size > 1) {
-                Row(
-                    modifier = Modifier.padding(vertical = 2.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+            Spacer(Modifier.size(38.dp))
+        }
+        }
+        // 1. Upper Paged Controls Deck with Labeled Pill Switcher
+        if (pages.isNotEmpty()) {
+            Surface(
+                shape = RoundedCornerShape(24.dp),
+                color = scheme.surfaceContainer,
+                border = BorderStroke(1.dp, scheme.outlineVariant.copy(alpha = 0.45f)),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    repeat(pages.size) { index ->
-                        val active = pagerState.currentPage == index
-                        Box(
+                    if (pages.size > 1) {
+                        Row(
                             modifier = Modifier
-                                .size(7.dp)
-                                .clip(CircleShape)
-                                .background(if (active) scheme.onSurface.copy(alpha = 0.85f) else scheme.outlineVariant)
-                                .clickable { scope.launch { pagerState.animateScrollToPage(index) } },
-                        )
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(scheme.surfaceContainerHigh)
+                                .padding(3.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            pages.forEachIndexed { index, upperPage ->
+                                val active = pagerState.currentPage == index
+                                val tabLabel = when (upperPage) {
+                                    UpperPage.MEDIA -> "Media"
+                                    UpperPage.TV -> "TV"
+                                    UpperPage.APPS -> "Apps"
+                                    UpperPage.EXTRA -> "More"
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(11.dp))
+                                        .then(
+                                            if (active) {
+                                                Modifier.background(Brush.horizontalGradient(listOf(Indigo40, WebDavCyan)))
+                                            } else Modifier,
+                                        )
+                                        .clickable { scope.launch { pagerState.animateScrollToPage(index) } }
+                                        .padding(vertical = 6.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        tabLabel,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                                        color = if (active) Color.White else scheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    HorizontalPager(
+                        state = pagerState,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(118.dp),
+                    ) { index ->
+                        when (pages[index]) {
+                            UpperPage.TV -> TvUpperPage(
+                                caps = caps,
+                                volume = volume,
+                                onEnableVolume = onEnableVolume,
+                                onKey = onKey,
+                                onToggleNumpad = {
+                                    onChangeLowerMode(if (lowerMode == LowerMode.NUMPAD) LowerMode.DPAD else LowerMode.NUMPAD)
+                                },
+                            )
+                            UpperPage.MEDIA -> MediaUpperPage(
+                                target = target,
+                                caps = caps,
+                                volume = volume,
+                                onEnableVolume = onEnableVolume,
+                                onKey = onKey,
+                                onRemote = onRemote,
+                            )
+                            UpperPage.APPS -> AppsUpperPage(
+                                apps = installedApps,
+                                hasCustomOrder = hasCustomAppOrder,
+                                showVolume = !caps.playPause && !caps.seekButtons && !caps.channels && (caps.volumeButtons || caps.volumeSetup),
+                                caps = caps,
+                                volume = volume,
+                                onEnableVolume = onEnableVolume,
+                                onKey = onKey,
+                                onLaunch = { app -> TvRemote.launchAppById(app.id, app.fallbackApp) },
+                                onReorder = TvRemote::setAppsOrder,
+                                onResetOrder = TvRemote::resetAppsOrder,
+                            )
+                            UpperPage.EXTRA -> ExtraUpperPage(
+                                target = target,
+                                caps = caps,
+                                shareUrl = shareUrl,
+                                tvKeyboard = tvKeyboard,
+                                typed = tvTypedText,
+                                onTypedChange = { new -> tvTypedText = new },
+                                onTyped = onTyped,
+                                onKey = onKey,
+                                onOpenCaster = onOpenCaster,
+                                onOpenBrowser = onOpenBrowser,
+                                onRemote = onRemote,
+                            )
+                        }
                     }
                 }
             }
@@ -1061,40 +1254,47 @@ private fun UnifiedRemoteBody(
             Text(voiceError, style = MaterialTheme.typography.bodySmall, color = RemotePowerRed)
         }
 
-        // 2. Lower Control Area (D-pad / Touchpad / Numpad for TV; Media & Volume Pad for Cast/Web)
+        // 2. Lower Control Area (LG ThinQ-style easy thumb reach in the lower zone)
         Box(
             modifier = Modifier.fillMaxWidth(),
             contentAlignment = Alignment.Center,
         ) {
-            when {
-                target is RemoteTarget.Tv && lowerMode == LowerMode.NUMPAD && caps.numpad -> {
-                    NumpadLowerCard(
+            val lowerKey = when {
+                target is RemoteTarget.Tv && lowerMode == LowerMode.NUMPAD && caps.numpad -> 1
+                target is RemoteTarget.Tv && lowerMode == LowerMode.TOUCHPAD && caps.trackpad -> 2
+                target is RemoteTarget.Tv -> 3
+                else -> 4
+            }
+            AnimatedContent(
+                targetState = lowerKey,
+                transitionSpec = {
+                    (fadeIn(tween(200)) + scaleIn(initialScale = 0.96f, animationSpec = tween(200)))
+                        .togetherWith(fadeOut(tween(140)))
+                },
+                label = "lowerControlTransition",
+            ) { modeKey ->
+                when (modeKey) {
+                    1 -> NumpadLowerCard(
                         showDpadButton = caps.dpad,
                         onKey = onKey,
                         onBackToDpad = { onChangeLowerMode(LowerMode.DPAD) },
                     )
-                }
-                target is RemoteTarget.Tv && lowerMode == LowerMode.TOUCHPAD && caps.trackpad -> {
-                    TouchpadLowerCard(
-                        isLg = target.link == TvRemote.Link.Lg,
+                    2 -> TouchpadLowerCard(
+                        isLg = (target as? RemoteTarget.Tv)?.link == TvRemote.Link.Lg,
                         hasMute = caps.volumeButtons,
                         onKey = onKey,
                         onSwitchToDpad = { onChangeLowerMode(LowerMode.DPAD) },
                     )
-                }
-                target is RemoteTarget.Tv -> {
-                    DpadLowerArea(
+                    3 -> DpadLowerArea(
                         hasMute = caps.volumeButtons,
                         hasTouchpad = caps.trackpad,
                         hasMenu = caps.voice,
-                        hasInfo = !caps.voice && target.link != TvRemote.Link.FireTv,
+                        hasInfo = !caps.voice && (target as? RemoteTarget.Tv)?.link !in setOf(TvRemote.Link.FireTv, TvRemote.Link.Lg),
                         hasInputKey = caps.inputKey,
                         onKey = onKey,
                         onEnableTouchpad = { onChangeLowerMode(LowerMode.TOUCHPAD) },
                     )
-                }
-                else -> {
-                    CastOrWebLowerCard(
+                    else -> CastOrWebLowerCard(
                         target = target,
                         caps = caps,
                         onRemote = onRemote,
@@ -1115,6 +1315,8 @@ private fun UnifiedRemoteBody(
             onDictate = ::dictate,
             onRemote = onRemote,
         )
+    }
+    }
     }
 }
 
@@ -1667,7 +1869,7 @@ private fun ExtraUpperPage(
                 val fullRemote = target.link != TvRemote.Link.FireTv
                 val keyboardController = LocalSoftwareKeyboardController.current
                 val focusRequester = remember { FocusRequester() }
-                var focusedForSeq by rememberSaveable(target.host) { mutableStateOf(-1) }
+                var focusedForSeq by rememberSaveable(target.host) { androidx.compose.runtime.mutableIntStateOf(-1) }
 
                 LaunchedEffect(tvKeyboard.focused, tvKeyboard.seq) {
                     if (tvKeyboard.focused && tvKeyboard.seq != focusedForSeq) {
@@ -1773,7 +1975,10 @@ private fun DpadLowerArea(
     val haptic = LocalHapticFeedback.current
     val scheme = MaterialTheme.colorScheme
     var tvMuted by rememberSaveable { mutableStateOf(false) }
-    Box(modifier = Modifier.fillMaxWidth().height(228.dp)) {
+    BoxWithConstraints(modifier = Modifier.fillMaxWidth().heightIn(max = 228.dp)) {
+        val dpadSize = minOf(224.dp, (maxHeight - 4.dp).coerceAtLeast(168.dp))
+        val centerSize = (dpadSize * 0.384f).coerceAtLeast(64.dp)
+        val okSize = (dpadSize * 0.214f).coerceAtLeast(38.dp)
         if (hasMute) {
             CircleRemoteButton(
                 label = if (tvMuted) "Unmute" else "Mute",
@@ -1784,7 +1989,7 @@ private fun DpadLowerArea(
                     tvMuted = !tvMuted
                     onKey(TvKey.MUTE, false)
                 },
-                modifier = Modifier.align(Alignment.TopStart),
+                modifier = Modifier.align(if (hasInputKey) Alignment.TopStart else Alignment.BottomEnd),
             ) {
                 Icon(if (tvMuted) VolumeOffIcon else VolumeUpIcon, contentDescription = if (tvMuted) "Unmute" else "Mute", modifier = Modifier.size(20.dp))
             }
@@ -1818,7 +2023,7 @@ private fun DpadLowerArea(
         // Circular D-pad
         Box(
             modifier = Modifier
-                .size(224.dp)
+                .size(dpadSize)
                 .align(Alignment.Center)
                 .background(scheme.surfaceContainer, CircleShape)
                 .border(1.dp, scheme.outlineVariant.copy(alpha = 0.5f), CircleShape),
@@ -1840,7 +2045,7 @@ private fun DpadLowerArea(
             // Center ring + OK button
             Box(
                 modifier = Modifier
-                    .size(86.dp)
+                    .size(centerSize)
                     .clip(CircleShape)
                     .background(scheme.primaryContainer)
                     .pointerInput(Unit) {
@@ -1859,7 +2064,7 @@ private fun DpadLowerArea(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(48.dp)
+                        .size(okSize)
                         .background(scheme.surface, RoundedCornerShape(14.dp)),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -2024,7 +2229,7 @@ private fun CastOrWebLowerCard(
 ) {
     val haptic = LocalHapticFeedback.current
     val scheme = MaterialTheme.colorScheme
-    var lastNonZeroWebVol by remember(target?.id) { mutableStateOf(100) }
+    var lastNonZeroWebVol by remember(target?.id) { androidx.compose.runtime.mutableIntStateOf(100) }
     var optimisticWebMuted by remember(target?.id) { mutableStateOf<Boolean?>(null) }
 
     val webVol = (target as? RemoteTarget.Web)?.remote?.volume ?: -1
@@ -2297,7 +2502,7 @@ private fun CastOrWebLowerCard(
     val castState = (target as? RemoteTarget.Cast)?.state
     val durSec = castState?.durationSec ?: 0
     var livePosSec by remember(castState?.title, castState?.positionSec) {
-        mutableStateOf((castState?.positionSec ?: 0).toFloat())
+        androidx.compose.runtime.mutableFloatStateOf((castState?.positionSec ?: 0).toFloat())
     }
     LaunchedEffect(castState?.playing, castState?.positionSec, durSec) {
         if (castState?.playing == true && durSec > 0) {
@@ -3369,12 +3574,14 @@ private fun DpadDirectionHitArea(
 @Composable
 private fun DevicesPanel(
     state: TvRemote.State,
+    activeTarget: RemoteTarget?,
     savedHost: String,
     found: List<TvRemote.FoundDevice>,
     saved: List<TvRemote.SavedTv>,
     scanning: Boolean,
     onWake: (address: String, mac: String?) -> Unit,
     onForget: (String) -> Unit,
+    onOpenRemote: () -> Unit,
     onConnect: (String) -> Unit,
     onConnectAdb: (String) -> Unit,
     onSubmitPin: (String) -> Unit,
@@ -3461,14 +3668,15 @@ private fun DevicesPanel(
     }
 
     val scheme = MaterialTheme.colorScheme
-    Surface(
-        modifier = Modifier.fillMaxSize(),
-        shape = RoundedCornerShape(24.dp),
-        color = scheme.surfaceContainerLow,
-        border = BorderStroke(1.dp, scheme.outlineVariant.copy(alpha = 0.45f)),
-    ) {
-        Column(modifier = Modifier.fillMaxSize().padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            if (connecting) {
+    if (connecting || needsPin != null) {
+        Surface(
+            modifier = Modifier.fillMaxSize(),
+            shape = RoundedCornerShape(24.dp),
+            color = scheme.surfaceContainerLow,
+            border = BorderStroke(1.dp, scheme.outlineVariant.copy(alpha = 0.45f)),
+        ) {
+            Column(modifier = Modifier.fillMaxSize().padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (connecting) {
                 Column(
                     modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
@@ -3583,112 +3791,149 @@ private fun DevicesPanel(
                         shape = RoundedCornerShape(14.dp),
                     ) { Text("Cancel") }
                 }
-            } else {
-                Column(
-                    modifier = Modifier.weight(1f).verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+            }
+            }
+        }
+    } else {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            // Highlighted connected device card (tap to re-open floating remote)
+            if (activeTarget != null) {
+                Surface(
+                    onClick = onOpenRemote,
+                    shape = RoundedCornerShape(20.dp),
+                    color = LiveGreen.copy(alpha = 0.12f),
+                    border = BorderStroke(1.5.dp, LiveGreen.copy(alpha = 0.65f)),
+                    modifier = Modifier.fillMaxWidth(),
                 ) {
-                    if (state is TvRemote.State.Connected) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Box(modifier = Modifier.size(8.dp).background(LiveGreen, CircleShape))
-                                Text("Connected to ${state.host}", style = MaterialTheme.typography.bodyMedium, color = scheme.onSurface)
-                            }
-                            TextButton(onClick = onDisconnect) { Text("Disconnect", color = RemotePowerRed) }
-                        }
-                    }
-
-                    if (primaryTv != null) {
-                        TvDeviceCard(
-                            name = primaryTv.kind ?: "Smart TV",
-                            subtitle = "Saved · Tap to connect",
-                            primary = true,
-                            onClick = { onConnect(primaryTv.address) },
-                            onForget = { onForget(primaryTv.address) },
-                        )
-                        if (primaryTv.mac != null) {
-                            OutlinedButton(
-                                onClick = { onWake(primaryTv.address, null) },
-                                modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(14.dp),
-                            ) { Text("Turn on with Wake-on-LAN") }
-                        } else {
-                            TextButton(onClick = { macFor = primaryTv.address }) {
-                                Text("Set up Wake-on-LAN", color = scheme.onSurfaceVariant)
-                            }
-                        }
-                    }
-
-                    val otherSaved = saved.filter { it.address != primaryTv?.address }
-                    if (otherSaved.isNotEmpty()) {
-                        Text("Other saved TVs", style = MaterialTheme.typography.labelMedium, color = scheme.onSurfaceVariant)
-                        otherSaved.forEach { device ->
-                            TvDeviceCard(
-                                name = device.kind ?: "Smart TV",
-                                subtitle = "Saved · Tap to connect",
-                                primary = false,
-                                onClick = { onConnect(device.address) },
-                                onForget = { onForget(device.address) },
-                            )
-                        }
-                    }
-
-                    val allSavedAddresses = saved.map { it.address }.toSet() + listOfNotNull(primaryTv?.address)
-                    val discoveredOther = found.filter { it.address !in allSavedAddresses }
-                    if (discoveredOther.isNotEmpty()) {
-                        Text("Discovered TVs on Wi-Fi", style = MaterialTheme.typography.labelMedium, color = scheme.onSurfaceVariant)
-                        discoveredOther.forEach { device ->
-                            TvDeviceCard(
-                                name = device.kind ?: "Smart TV",
-                                subtitle = "On Wi-Fi · Tap to connect",
-                                primary = false,
-                                onClick = { onConnect(device.address) },
-                            )
-                        }
-                    }
-
-                    if (scanning) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = scheme.primary)
-                            Text("Searching for TVs on Wi-Fi…", style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant)
-                        }
-                    }
-
-                    if (primaryTv == null && found.isEmpty() && !scanning) {
-                        Column(
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Text("No smart TVs found", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = scheme.onSurface)
+                    Row(
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        StatusDot(color = LiveGreen, pulsing = true)
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(
-                                "Make sure your TV is on and connected to the same Wi-Fi network.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = scheme.onSurfaceVariant,
-                                textAlign = TextAlign.Center,
+                                activeTarget.label,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = scheme.onSurface,
                             )
-                            Button(onClick = onScan, shape = RoundedCornerShape(12.dp)) { Text("Search Wi-Fi for TVs") }
+                            Text(
+                                "Connected · Tap to open remote",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = LiveGreen,
+                                fontWeight = FontWeight.SemiBold,
+                            )
                         }
-                    }
-                }
-
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    TextButton(onClick = onScan, enabled = !scanning) {
-                        Text("Rescan Wi-Fi", style = MaterialTheme.typography.labelSmall, color = scheme.primary)
-                    }
-                    TextButton(onClick = { showManualDialog = true }) {
-                        Text("Add TV by IP", style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant)
+                        if (state is TvRemote.State.Connected) {
+                            TextButton(onClick = onDisconnect) {
+                                Text("Disconnect", color = RemotePowerRed, style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
                     }
                 }
             }
+
+            if (primaryTv != null) {
+                TvDeviceCard(
+                    name = primaryTv.kind ?: "Smart TV",
+                    subtitle = "Saved · Tap to connect",
+                    primary = true,
+                    onClick = { onConnect(primaryTv.address) },
+                    onForget = { onForget(primaryTv.address) },
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    if (primaryTv.mac != null) {
+                        OutlinedButton(
+                            onClick = { onWake(primaryTv.address, null) },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(14.dp),
+                        ) { Text("Turn on with Wake-on-LAN") }
+                    } else {
+                        TextButton(onClick = { macFor = primaryTv.address }) {
+                            Text("Set up Wake-on-LAN", color = scheme.onSurfaceVariant)
+                        }
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(onClick = { showManualDialog = true }) {
+                            Text("Add IP", style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant)
+                        }
+                        IconButton(
+                            onClick = { if (!scanning) onScan() },
+                            enabled = !scanning,
+                        ) {
+                            if (scanning) {
+                                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                            } else {
+                                Icon(Icons.Filled.Refresh, contentDescription = "Scan Wi-Fi for TVs", tint = scheme.primary)
+                            }
+                        }
+                    }
+                }
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    TextButton(onClick = { showManualDialog = true }) {
+                        Text("Add TV by IP", color = scheme.onSurfaceVariant)
+                    }
+                    IconButton(
+                        onClick = { if (!scanning) onScan() },
+                        enabled = !scanning,
+                    ) {
+                        if (scanning) {
+                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                        } else {
+                            Icon(Icons.Filled.Refresh, contentDescription = "Scan Wi-Fi for TVs", tint = scheme.primary)
+                        }
+                    }
+                }
+            }
+
+            val otherSaved = saved.filter { it.address != primaryTv?.address }
+            otherSaved.forEach { device ->
+                TvDeviceCard(
+                    name = device.kind ?: "Smart TV",
+                    subtitle = "Saved · Tap to connect",
+                    primary = false,
+                    onClick = { onConnect(device.address) },
+                    onForget = { onForget(device.address) },
+                )
+            }
+
+            val allSavedAddresses = saved.map { it.address }.toSet() + listOfNotNull(primaryTv?.address)
+            val discoveredOther = found.filter { it.address !in allSavedAddresses }
+            discoveredOther.forEach { device ->
+                TvDeviceCard(
+                    name = device.kind ?: "Smart TV",
+                    subtitle = "On Wi-Fi · Tap to connect",
+                    primary = false,
+                    onClick = { onConnect(device.address) },
+                )
+            }
+
+            if (scanning) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = scheme.primary)
+                    Text("Searching for TVs on Wi-Fi…", style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant)
+                }
+            }
+
             (state as? TvRemote.State.Failed)?.let {
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
@@ -3701,19 +3946,12 @@ private fun DevicesPanel(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(8.dp)
-                                .background(scheme.onSurfaceVariant.copy(alpha = 0.6f), CircleShape),
-                        )
-                        Text(
-                            it.message,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = scheme.onSurfaceVariant,
-                        )
+                        Box(modifier = Modifier.size(8.dp).background(scheme.onSurfaceVariant.copy(alpha = 0.6f), CircleShape))
+                        Text(it.message, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
                     }
                 }
             }
+            Spacer(Modifier.height(64.dp))
         }
     }
 }

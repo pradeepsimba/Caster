@@ -2,41 +2,46 @@ package mano.algo.caster.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-// Brand palette shared with the web page: indigo primary, sky accent.
-val Indigo10 = Color(0xFF0A0A5C)
-val Indigo40 = Color(0xFF4F46E5)
-val Indigo80 = Color(0xFFB4B6FF)
-val Indigo90 = Color(0xFFE0E1FF)
-val IndigoDeep = Color(0xFF2F2FA8)
+// Brand palette: Electric Iris primary, Aurora Cyan secondary, Midnight Studio surfaces.
+val Indigo10 = Color(0xFF0F0A3C)
+val Indigo40 = Color(0xFF5B4CF5)
+val Indigo80 = Color(0xFF9D94FF)
+val Indigo90 = Color(0xFFE5E3FF)
+val IndigoDeep = Color(0xFF281F7A)
 
-val Sky40 = Color(0xFF0284C7)
-val Sky80 = Color(0xFF7DD3FC)
+val Sky40 = Color(0xFF0891B2)
+val Sky80 = Color(0xFF38BDF8)
 
-val Amber40 = Color(0xFFB45309)
+val Amber40 = Color(0xFFD97706)
 val Amber80 = Color(0xFFFBBF24)
 
-val InkDark = Color(0xFF0B0D12)
-val SurfaceDark = Color(0xFF14171F)
-val InkLight = Color(0xFFF6F7FB)
+val InkDark = Color(0xFF07090E)
+val SurfaceDark = Color(0xFF0E121B)
+val InkLight = Color(0xFFF4F6FB)
 
-// Layered surfaces: each step is a little lighter (dark) or a little darker (light) than the page, so cards read as
-// raised without needing shadows.
-val DarkContainerLowest = Color(0xFF07080C)
-val DarkContainerLow = Color(0xFF11141B)
-val DarkContainer = Color(0xFF161A23)
-val DarkContainerHigh = Color(0xFF1C212C)
-val DarkContainerHighest = Color(0xFF252B38)
+// Layered surfaces: deep obsidian steps in dark mode, crisp alabaster steps in light mode.
+val DarkContainerLowest = Color(0xFF05070B)
+val DarkContainerLow = Color(0xFF0E121B)
+val DarkContainer = Color(0xFF141926)
+val DarkContainerHigh = Color(0xFF1B2232)
+val DarkContainerHighest = Color(0xFF242D42)
 
 val LightContainerLowest = Color(0xFFFFFFFF)
 val LightContainerLow = Color(0xFFFFFFFF)
-val LightContainer = Color(0xFFF0F1F8)
-val LightContainerHigh = Color(0xFFE9EBF4)
-val LightContainerHighest = Color(0xFFE2E4F0)
+val LightContainer = Color(0xFFEDF0F7)
+val LightContainerHigh = Color(0xFFE5E9F3)
+val LightContainerHighest = Color(0xFFDCE2EF)
 
-// The big "sharing is on" card: always a deep gradient, in light and dark, so white text on it is always readable.
-val HeroStart = Color(0xFF3730A3)
-val HeroMid = Color(0xFF1E3A8A)
-val HeroEnd = Color(0xFF0C4A6E)
+// Hero gradient: rich aurora indigo-to-teal depth.
+val HeroStart = Color(0xFF2E1F7A)
+val HeroMid = Color(0xFF1B3B8A)
+val HeroEnd = Color(0xFF0B5D7A)
 
-val LiveGreen = Color(0xFF22C55E)
+val LiveGreen = Color(0xFF10B981)
 val WarnAmber = Color(0xFFF59E0B)
+
+// Protocol & feature accent colors for crisp visual hierarchy
+val VncViolet = Color(0xFF8B5CF6)
+val TelnetEmerald = Color(0xFF10B981)
+val WebDavCyan = Color(0xFF06B6D4)
+val FtpAmber = Color(0xFFF59E0B)

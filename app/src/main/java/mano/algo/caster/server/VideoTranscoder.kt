@@ -48,6 +48,8 @@ object VideoTranscoder {
         startSec: Long,
         sessionKey: String,
         stillAllowed: () -> Boolean,
+        maxHeight: Int = 0,
+        audioTrackIndex: Int = -1,
     ): InputStream {
         val cancelled = AtomicBoolean(false)
         activeSessions.put(sessionKey, cancelled)?.set(true)
@@ -63,6 +65,8 @@ object VideoTranscoder {
                     cancelled = cancelled,
                     stillAllowed = stillAllowed,
                     out = pipe.outputStream,
+                    maxHeight = maxHeight,
+                    audioTrackIndex = audioTrackIndex,
                 )
             } catch (e: IOException) {
                 Log.d(TAG, "Stream closed for $uri: ${e.message}")
@@ -86,6 +90,8 @@ object VideoTranscoder {
         cancelled: AtomicBoolean,
         stillAllowed: () -> Boolean,
         out: OutputStream,
+        maxHeight: Int = 0,
+        audioTrackIndex: Int = -1,
     ) {
         val extractor = MediaExtractor()
         var videoDecoder: MediaCodec? = null
@@ -109,8 +115,10 @@ object VideoTranscoder {
                     videoTrack = i
                     videoFormat = fmt
                 } else if (mime.startsWith("audio/")) {
-                    // Prefer AAC track if multiple audio tracks exist (e.g. DD+5.1 & AAC)
-                    if (audioTrack < 0 || mime == MediaFormat.MIMETYPE_AUDIO_AAC) {
+                    if (audioTrackIndex >= 0 && i == audioTrackIndex) {
+                        audioTrack = i
+                        audioFormat = fmt
+                    } else if (audioTrackIndex < 0 && (audioTrack < 0 || mime == MediaFormat.MIMETYPE_AUDIO_AAC)) {
                         audioTrack = i
                         audioFormat = fmt
                     }
@@ -132,8 +140,9 @@ object VideoTranscoder {
             val videoMime = videoFormat.getString(MediaFormat.KEY_MIME) ?: ""
             val srcWidth = videoFormat.getInteger(MediaFormat.KEY_WIDTH)
             val srcHeight = videoFormat.getInteger(MediaFormat.KEY_HEIGHT)
-            val (outWidth, outHeight) = fitDimensions(srcWidth, srcHeight)
-            val videoPassthrough = videoMime == MediaFormat.MIMETYPE_VIDEO_AVC
+            val (outWidth, outHeight) = fitDimensions(srcWidth, srcHeight, maxHeight)
+            val needsDownscale = maxHeight > 0 && srcHeight > maxHeight
+            val videoPassthrough = videoMime == MediaFormat.MIMETYPE_VIDEO_AVC && !needsDownscale
 
             var avcSps: List<ByteArray> = emptyList()
             var avcPps: List<ByteArray> = emptyList()
@@ -672,10 +681,10 @@ object VideoTranscoder {
         return byteArrayOf(b0, b1)
     }
 
-    /** Caps resolution to 1920x1080 preserving aspect ratio and rounding to even numbers. */
-    private fun fitDimensions(w: Int, h: Int): Pair<Int, Int> {
-        val maxW = 1920
-        val maxH = 1080
+    /** Caps resolution to 1920x1080 (or [maxHeightCap] when > 0) preserving aspect ratio and rounding to even numbers. */
+    private fun fitDimensions(w: Int, h: Int, maxHeightCap: Int = 0): Pair<Int, Int> {
+        val maxH = if (maxHeightCap > 0) minOf(1080, maxHeightCap) else 1080
+        val maxW = if (maxHeightCap > 0) (maxH * 16 / 9).coerceAtLeast(320) else 1920
         var ow = w.coerceAtLeast(16)
         var oh = h.coerceAtLeast(16)
         if (ow > maxW || oh > maxH) {

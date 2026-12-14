@@ -220,6 +220,8 @@ class MediaServerService : Service() {
         // Cancelled scope means no new reconcile; stop synchronously (closing sockets is quick).
         // Wake up any blocked SSE streams before stopping the HTTP server.
         PairingManager.reset()
+        CameraMirrorController.stop()
+        ScreenMirrorService.stop(this)
         CastController.stop()   // the Chromecast's access just ended with the server, so end its session too
         RemoteControl.clear()
         releaseMediaSession()

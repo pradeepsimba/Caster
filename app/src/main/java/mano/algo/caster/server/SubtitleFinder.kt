@@ -1,11 +1,14 @@
 package mano.algo.caster.server
 
 import android.content.Context
+import android.media.MediaExtractor
+import android.media.MediaFormat
 import android.net.Uri
 import android.provider.MediaStore
 import java.io.File
+import java.nio.ByteBuffer
 
-/** Looks for `name.srt` / `name.vtt` (also `name.en.srt`) beside a video and hands it out as WebVTT, which browsers and Chromecasts read. */
+/** Looks for `name.srt` / `name.vtt` beside a video or extracts embedded subtitle tracks via [MediaExtractor]. */
 object SubtitleFinder {
     private val EXTENSIONS = setOf("srt", "vtt")
     private const val MAX_BYTES = 2L * 1024 * 1024
@@ -28,4 +31,49 @@ object SubtitleFinder {
     }
 
     fun vtt(context: Context, video: Uri): String? = find(context, video)?.let { runCatching { toVtt(it.readText()) }.getOrNull() }
+
+    /** Extracts an embedded text/SRT/WebVTT track at [trackIndex] into WebVTT format. */
+    fun extractEmbeddedVtt(context: Context, video: Uri, trackIndex: Int): String? = runCatching {
+        val extractor = MediaExtractor()
+        try {
+            extractor.setDataSource(context, video, null)
+            if (trackIndex !in 0 until extractor.trackCount) return@runCatching null
+            val fmt = extractor.getTrackFormat(trackIndex)
+            val mime = fmt.getString(MediaFormat.KEY_MIME) ?: return@runCatching null
+            if (!mime.startsWith("text/") && mime != "application/x-subrip") return@runCatching null
+            extractor.selectTrack(trackIndex)
+            val buf = ByteBuffer.allocate(64 * 1024)
+            val sb = StringBuilder("WEBVTT\n\n")
+            var cueCount = 0
+            while (cueCount < 10_000) {
+                buf.clear()
+                val size = extractor.readSampleData(buf, 0)
+                if (size < 0) break
+                val startUs = extractor.sampleTime.coerceAtLeast(0L)
+                val durUs = runCatching { fmt.getLong(MediaFormat.KEY_DURATION) }.getOrDefault(0L)
+                val endUs = startUs + if (durUs in 100_000L..10_000_000L) durUs else 2_500_000L
+                val bytes = ByteArray(size)
+                buf.get(bytes)
+                val text = String(bytes, Charsets.UTF_8).trim()
+                if (text.isNotEmpty()) {
+                    sb.append(formatVttTime(startUs)).append(" --> ").append(formatVttTime(endUs)).append('\n')
+                    sb.append(text).append("\n\n")
+                    cueCount++
+                }
+                extractor.advance()
+            }
+            if (cueCount > 0) sb.toString() else null
+        } finally {
+            runCatching { extractor.release() }
+        }
+    }.getOrNull()
+
+    private fun formatVttTime(us: Long): String {
+        val totalMs = us / 1000L
+        val ms = totalMs % 1000L
+        val s = (totalMs / 1000L) % 60L
+        val m = (totalMs / 60_000L) % 60L
+        val h = totalMs / 3_600_000L
+        return "%02d:%02d:%02d.%03d".format(h, m, s, ms)
+    }
 }

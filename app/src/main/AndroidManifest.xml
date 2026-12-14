@@ -6,6 +6,7 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
     <!-- Keeps the CPU / Wi-Fi radio alive while serving with the screen off. -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- Lets the phone receive mDNS queries so it can announce itself as caster.local. -->
@@ -25,11 +26,21 @@
     <!-- Only while the microphone button of the TV remote is held: the phone's voice goes to an Android TV's assistant. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
+    <!-- Only when the user selects Camera in Live Mirror. -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <!-- Bluetooth HID (Mouse & Keyboard) for PC Touchpad. -->
+    <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
+    <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <uses-permission android:name="android.permission.BLUETOOTH_ADVERTISE" />
+    <uses-feature android:name="android.hardware.bluetooth" android:required="false" />
     <!-- Android 17+ blocks all traffic with other devices on the home network (the web page reaching this phone,
          the TV remote, Chromecast discovery) until the user allows this. Older versions ignore it. -->
     <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
     <!-- Sets the Wi-Fi offer up again after the phone has been restarted (only when that option is on). -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.USE_BIOMETRIC" />
 
     <application
         android:name=".CasterApplication"
@@ -116,6 +127,11 @@
             android:name=".server.MediaServerService"
             android:exported="false"
             android:foregroundServiceType="mediaPlayback" />
+
+        <service
+            android:name=".server.ScreenMirrorService"
+            android:exported="false"
+            android:foregroundServiceType="mediaProjection" />
     </application>
 
 </manifest>

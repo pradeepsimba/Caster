@@ -23,14 +23,13 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -47,6 +46,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -95,6 +95,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import mano.algo.caster.remote.ConnectionProfile
@@ -212,7 +213,7 @@ fun SshTerminalScreen(
     val hostView = LocalView.current
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
-    val hideKeyboard = {
+    val hideKeyboard: () -> Unit = {
         focusManager.clearFocus(force = true)
         keyboardController?.hide()
         val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
@@ -228,8 +229,8 @@ fun SshTerminalScreen(
         onDispose { hideKeyboard() }
     }
 
-    LaunchedEffect(state is SshSession.State.Failed) {
-        if (state is SshSession.State.Failed) hideKeyboard()
+    LaunchedEffect(state is SshSession.State.Connected) {
+        if (state !is SshSession.State.Connected) hideKeyboard()
     }
 
     val profile = when (state) {
@@ -243,6 +244,141 @@ fun SshTerminalScreen(
     var editingEntry by remember { mutableStateOf<SftpEntry?>(null) }
     val scheme = MaterialTheme.colorScheme
 
+    if (state !is SshSession.State.Connected) {
+        Column(modifier = modifier.fillMaxSize()) {
+            // Minimal header: title & host only (error details and Retry live in the card below)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 8.dp, end = 14.dp, top = 4.dp, bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(onClick = {
+                    hideKeyboard()
+                    onDisconnect()
+                }) {
+                    Icon(Icons.Default.Close, contentDescription = "Disconnect")
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = profile.displayTitle(),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        val statusColor = when (state) {
+                            is SshSession.State.Connecting -> WarnAmber
+                            is SshSession.State.Failed -> scheme.error
+                            else -> scheme.outline
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(statusColor),
+                        )
+                        Text(
+                            text = "${profile.username.ifBlank { "ssh" }}@${profile.host}:${profile.port}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = scheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+
+            if (state is SshSession.State.Connecting) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(24.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        CircularProgressIndicator(strokeWidth = 3.dp)
+                        Text(
+                            text = "Connecting to ${profile.host}...",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        Text(
+                            text = "Authenticating via SSH",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = scheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            } else if (state is SshSession.State.Failed) {
+                val isTimeout = state.reason.contains("timeout", ignoreCase = true) ||
+                    state.reason.contains("timed out", ignoreCase = true)
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(24.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    CasterCard(modifier = Modifier.fillMaxWidth()) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Surface(
+                                shape = CircleShape,
+                                color = scheme.error.copy(alpha = 0.14f),
+                                modifier = Modifier.size(48.dp),
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Default.Warning,
+                                        contentDescription = null,
+                                        tint = scheme.error,
+                                        modifier = Modifier.size(24.dp),
+                                    )
+                                }
+                            }
+                            Text(
+                                text = if (isTimeout) "Connection timed out" else "Could not connect",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                text = state.reason,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = scheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center,
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            Button(
+                                onClick = { onReconnect(profile) },
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(46.dp),
+                            ) {
+                                Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text("Retry")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return
+    }
+
     editingEntry?.let { file ->
         SftpEditorScreen(
             entry = file,
@@ -252,9 +388,12 @@ fun SshTerminalScreen(
         return
     }
 
-    // FullScreenPage already applies safeDrawingPadding() (including IME), so avoid double IME padding here.
+    // ConnectionsScreen is hosted inside HorizontalPager (which consumes systemBar insets),
+    // so apply imePadding() here to keep the terminal and extra-keys bar above the soft keyboard.
     Column(
-        modifier = modifier.fillMaxSize(),
+        modifier = modifier
+            .fillMaxSize()
+            .imePadding(),
     ) {
         // Minimal top header
         Row(
@@ -281,57 +420,21 @@ fun SshTerminalScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    val statusColor = when (state) {
-                        is SshSession.State.Connected -> LiveGreen
-                        is SshSession.State.Connecting -> WarnAmber
-                        is SshSession.State.Failed -> scheme.error
-                        SshSession.State.Idle -> scheme.outline
-                    }
                     Box(
                         modifier = Modifier
                             .size(7.dp)
                             .clip(CircleShape)
-                            .background(statusColor),
+                            .background(LiveGreen),
                     )
                     Text(
-                        text = when (state) {
-                            is SshSession.State.Connecting -> "Connecting · ${profile.host}"
-                            is SshSession.State.Connected -> "${profile.username.ifBlank { "ssh" }}@${profile.host}"
-                            is SshSession.State.Failed -> state.reason
-                            SshSession.State.Idle -> ""
-                        },
+                        text = "${profile.username.ifBlank { "ssh" }}@${profile.host}",
                         style = MaterialTheme.typography.bodySmall,
-                        color = if (state is SshSession.State.Failed) scheme.error else scheme.onSurfaceVariant,
+                        color = scheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
-            if (state is SshSession.State.Failed) {
-                FilledTonalButton(
-                    onClick = { onReconnect(profile) },
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                ) {
-                    Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Retry")
-                }
-            }
-        }
-
-        if (state is SshSession.State.Connecting) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    CircularProgressIndicator(strokeWidth = 3.dp)
-                    Spacer(Modifier.height(14.dp))
-                    Text(
-                        text = "Authenticating via SSH...",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = scheme.onSurfaceVariant,
-                    )
-                }
-            }
-            return
         }
 
         // Sleek pill switcher for Terminal / SFTP
@@ -365,17 +468,29 @@ fun SshTerminalScreen(
                     },
                     modifier = Modifier.weight(1f),
                 )
+                ModePill(
+                    label = "Quick",
+                    selected = selectedTab == 2,
+                    onClick = {
+                        hideKeyboard()
+                        selectedTab = 2
+                    },
+                    modifier = Modifier.weight(1f),
+                )
             }
         }
 
-        if (selectedTab == 0) {
-            TerminalPane(
-                autoShowKeyboard = state is SshSession.State.Connected,
+        when (selectedTab) {
+            0 -> TerminalPane(
+                autoShowKeyboard = true,
+                onHideKeyboard = hideKeyboard,
                 modifier = Modifier.weight(1f),
             )
-        } else {
-            SftpPane(
+            1 -> SftpPane(
                 onEditFile = { editingEntry = it },
+                modifier = Modifier.weight(1f),
+            )
+            else -> ServerDashboardPane(
                 modifier = Modifier.weight(1f),
             )
         }
@@ -413,12 +528,10 @@ private fun ModePill(
 @Composable
 private fun TerminalPane(
     autoShowKeyboard: Boolean,
+    onHideKeyboard: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
-    val hostView = LocalView.current
-    val focusManager = LocalFocusManager.current
-    val keyboardController = LocalSoftwareKeyboardController.current
     val snapshot by SshSession.terminal.collectAsStateWithLifecycle()
     val latestSnapshot by rememberUpdatedState(snapshot)
     val listState = rememberLazyListState()
@@ -541,10 +654,7 @@ private fun TerminalPane(
         onDispose {
             view?.removeCallbacks(showRunnable)
             view?.clearFocus()
-            focusManager.clearFocus(force = true)
-            keyboardController?.hide()
-            val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
-            imm.hideSoftInputFromWindow(hostView.windowToken, 0)
+            onHideKeyboard()
         }
     }
 
@@ -594,6 +704,8 @@ private fun TerminalPane(
         var surfaceSize by remember { mutableStateOf(IntSize.Zero) }
         LaunchedEffect(surfaceSize, charMetrics) {
             if (surfaceSize.width > 0 && surfaceSize.height > 0) {
+                // Debounce resize during IME open/close animations so we don't flood the SSH PTY channel.
+                delay(120)
                 val padX = with(density) { 24.dp.toPx() }
                 val padY = with(density) { 20.dp.toPx() }
                 val cols = ((surfaceSize.width - padX) / charMetrics.first).toInt().coerceIn(20, 200)
@@ -1411,3 +1523,4 @@ private fun ctrlCharToByte(ch: Char): Byte? = when (val lower = ch.lowercaseChar
     '_' -> 0x1F.toByte()
     else -> null
 }
+

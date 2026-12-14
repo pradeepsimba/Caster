@@ -5,8 +5,10 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,6 +20,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -28,35 +31,40 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -66,31 +74,48 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import mano.algo.caster.remote.AuthMethod
 import mano.algo.caster.remote.ConnectionProfile
 import mano.algo.caster.remote.ConnectionStore
+import mano.algo.caster.remote.LanScanner
 import mano.algo.caster.remote.RdpSession
 import mano.algo.caster.remote.RemoteProtocol
 import mano.algo.caster.remote.SshSession
+import mano.algo.caster.remote.TelnetSession
+import mano.algo.caster.remote.VncSession
+import mano.algo.caster.tv.WakeOnLan
+import mano.algo.caster.ui.theme.FtpAmber
 import mano.algo.caster.ui.theme.Indigo40
 import mano.algo.caster.ui.theme.Sky40
+import mano.algo.caster.ui.theme.TelnetEmerald
+import mano.algo.caster.ui.theme.VncViolet
+import mano.algo.caster.ui.theme.WebDavCyan
 
 /**
- * Remmina-style connection manager for SSH/SFTP (Linux/AWS EC2) and RDP (Windows/xrdp desktops).
+ * Remmina-style connection manager for SSH/SFTP, RDP, VNC, Telnet, WebDAV, and FTP.
  */
 @Composable
 fun ConnectionsScreen(
-    onBack: () -> Unit,
+    onBack: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val profiles by ConnectionStore.profiles.collectAsStateWithLifecycle()
     val sshState by SshSession.state.collectAsStateWithLifecycle()
     val rdpState by RdpSession.state.collectAsStateWithLifecycle()
+    val vncState by VncSession.state.collectAsStateWithLifecycle()
+    val telnetState by TelnetSession.state.collectAsStateWithLifecycle()
+    var activeFileProfile by remember { mutableStateOf<ConnectionProfile?>(null) }
+    var filterProto by remember { mutableStateOf<RemoteProtocol?>(null) }
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
 
-    androidx.compose.runtime.DisposableEffect(Unit) {
+    DisposableEffect(Unit) {
         onDispose {
             focusManager.clearFocus(force = true)
             keyboardController?.hide()
@@ -117,93 +142,312 @@ fun ConnectionsScreen(
         return
     }
 
+    if (vncState !is VncSession.State.Idle) {
+        VncScreen(
+            state = vncState,
+            onDisconnect = { VncSession.disconnect() },
+            onReconnect = { profile -> VncSession.connect(profile) },
+            modifier = modifier,
+        )
+        return
+    }
+
+    if (telnetState !is TelnetSession.State.Idle) {
+        TelnetScreen(
+            state = telnetState,
+            onDisconnect = { TelnetSession.disconnect() },
+            onReconnect = { profile -> TelnetSession.connect(profile) },
+            modifier = modifier,
+        )
+        return
+    }
+
+    activeFileProfile?.let { fp ->
+        RemoteFilesScreen(
+            profile = fp,
+            onClose = { activeFileProfile = null },
+            modifier = modifier,
+        )
+        return
+    }
+
+    fun launchProfile(profile: ConnectionProfile) {
+        when (profile.protocol) {
+            RemoteProtocol.SSH -> SshSession.connect(profile)
+            RemoteProtocol.RDP -> RdpSession.connect(profile)
+            RemoteProtocol.VNC -> VncSession.connect(profile)
+            RemoteProtocol.TELNET -> TelnetSession.connect(profile)
+            RemoteProtocol.WEBDAV, RemoteProtocol.FTP -> activeFileProfile = profile
+        }
+    }
+
     var editing by remember { mutableStateOf<ConnectionProfile?>(null) }
     var defaultProtocol by remember { mutableStateOf(RemoteProtocol.SSH) }
     var showEditor by remember { mutableStateOf(false) }
 
-    Scaffold(
-        modifier = modifier.fillMaxSize(),
-        containerColor = MaterialTheme.colorScheme.background,
-        floatingActionButton = {
-            if (profiles.isNotEmpty()) {
-                FloatingActionButton(
-                    onClick = {
-                        editing = null
-                        defaultProtocol = RemoteProtocol.SSH
-                        showEditor = true
-                    },
-                    containerColor = MaterialTheme.colorScheme.primary,
-                ) {
-                    Icon(Icons.Default.Add, contentDescription = "Add connection")
-                }
-            }
-        },
-    ) { inner ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(inner),
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 8.dp, end = 20.dp, top = 4.dp, bottom = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                IconButton(onClick = {
-                    focusManager.clearFocus(force = true)
-                    keyboardController?.hide()
-                    onBack()
-                }) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-                }
-                Text(
-                    "Servers & Desktops",
-                    style = MaterialTheme.typography.headlineSmall,
-                    fontWeight = FontWeight.SemiBold,
-                )
-            }
+    fun openNew(protocol: RemoteProtocol) {
+        editing = null
+        defaultProtocol = protocol
+        showEditor = true
+    }
 
-            if (profiles.isEmpty()) {
-                EmptyConnectionsHero(
-                    onAddSsh = {
-                        editing = null
-                        defaultProtocol = RemoteProtocol.SSH
-                        showEditor = true
-                    },
-                    onAddRdp = {
-                        editing = null
-                        defaultProtocol = RemoteProtocol.RDP
-                        showEditor = true
-                    },
-                )
-            } else {
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(horizontal = 20.dp, vertical = 6.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+    val scheme = MaterialTheme.colorScheme
+    val visibleProfiles = if (filterProto == null) profiles else profiles.filter { it.protocol == filterProto }
+
+    LazyColumn(
+        modifier = modifier
+            .fillMaxSize()
+            .background(scheme.background)
+            .then(if (onBack != null) Modifier.statusBarsPadding() else Modifier),
+        contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 4.dp, bottom = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        if (onBack != null) {
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    items(profiles, key = { it.id }) { profile ->
-                        ConnectionCard(
-                            profile = profile,
-                            onConnect = {
-                                when (profile.protocol) {
-                                    RemoteProtocol.SSH -> SshSession.connect(profile)
-                                    RemoteProtocol.RDP -> RdpSession.connect(profile)
-                                }
-                            },
-                            onEdit = {
-                                editing = profile
-                                defaultProtocol = profile.protocol
-                                showEditor = true
-                            },
-                            onDelete = { ConnectionStore.delete(profile.id) },
-                        )
+                    IconButton(onClick = {
+                        focusManager.clearFocus(force = true)
+                        keyboardController?.hide()
+                        onBack()
+                    }) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                     }
-                    item { Spacer(Modifier.height(80.dp)) }
+                    Text(
+                        "Connect",
+                        style = MaterialTheme.typography.headlineMedium,
+                        fontWeight = FontWeight.Bold,
+                    )
                 }
             }
         }
+
+        // Stylish Hero Header Card
+        item {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(24.dp))
+                    .background(HeroBrush)
+                    .padding(horizontal = 18.dp, vertical = 16.dp),
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        "Remote Connect",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White,
+                    )
+                    Text(
+                        "Choose a protocol below to add or launch SSH, RDP, VNC, Telnet & file sessions.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color.White.copy(alpha = 0.82f),
+                    )
+                }
+            }
+        }
+
+            // All Connect Options Grid (SSH, RDP, VNC, TELNET + WebDAV/FTP)
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "CONNECT OPTIONS",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 1.2.sp,
+                        color = scheme.primary,
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        ProtocolOptionCard(
+                            title = "SSH",
+                            subtitle = "Terminal & SFTP",
+                            port = "22",
+                            accent = Indigo40,
+                            icon = TerminalIcon,
+                            onClick = { openNew(RemoteProtocol.SSH) },
+                            modifier = Modifier.weight(1f),
+                        )
+                        ProtocolOptionCard(
+                            title = "RDP",
+                            subtitle = "Windows Desktop",
+                            port = "3389",
+                            accent = Sky40,
+                            icon = DesktopIcon,
+                            onClick = { openNew(RemoteProtocol.RDP) },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        ProtocolOptionCard(
+                            title = "VNC",
+                            subtitle = "Screen Share",
+                            port = "5900",
+                            accent = VncViolet,
+                            icon = ScreenIcon,
+                            onClick = { openNew(RemoteProtocol.VNC) },
+                            modifier = Modifier.weight(1f),
+                        )
+                        ProtocolOptionCard(
+                            title = "TELNET",
+                            subtitle = "Raw Console",
+                            port = "23",
+                            accent = TelnetEmerald,
+                            icon = ConsoleIcon,
+                            onClick = { openNew(RemoteProtocol.TELNET) },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+
+                    // File protocols strip (WebDAV & FTP)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        CompactProtocolPill(
+                            title = "WebDAV",
+                            port = "80/443",
+                            accent = WebDavCyan,
+                            onClick = { openNew(RemoteProtocol.WEBDAV) },
+                            modifier = Modifier.weight(1f),
+                        )
+                        CompactProtocolPill(
+                            title = "FTP",
+                            port = "21",
+                            accent = FtpAmber,
+                            onClick = { openNew(RemoteProtocol.FTP) },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+            }
+
+            // Saved Connections Header & Filter Chips
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            "SAVED CONNECTIONS",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 1.2.sp,
+                            color = scheme.onSurfaceVariant,
+                        )
+                        if (profiles.isNotEmpty()) {
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = scheme.surfaceContainerHighest,
+                            ) {
+                                Text(
+                                    "${profiles.size}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = scheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                                )
+                            }
+                        }
+                    }
+
+                    if (profiles.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            FilterChip(
+                                selected = filterProto == null,
+                                onClick = { filterProto = null },
+                                label = { Text("All (${profiles.size})") },
+                            )
+                            RemoteProtocol.entries.forEach { p ->
+                                val count = profiles.count { it.protocol == p }
+                                if (count > 0) {
+                                    FilterChip(
+                                        selected = filterProto == p,
+                                        onClick = { filterProto = if (filterProto == p) null else p },
+                                        label = { Text("${p.name} ($count)") },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (profiles.isEmpty()) {
+                item {
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = scheme.surfaceContainerHigh,
+                        border = BorderStroke(1.dp, scheme.outlineVariant.copy(alpha = 0.45f)),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(20.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(
+                                "No saved servers yet",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                "Tap SSH, RDP, VNC, or TELNET above to save a host for quick one-tap access.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = scheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            } else {
+                items(visibleProfiles, key = { it.id }) { profile ->
+                    ConnectionCard(
+                        profile = profile,
+                        onConnect = { launchProfile(profile) },
+                        onWakeAndConnect = if (profile.macAddress.isNotBlank()) {
+                            {
+                                scope.launch {
+                                    Toast.makeText(context, "Waking ${profile.displayTitle()}…", Toast.LENGTH_SHORT).show()
+                                    WakeOnLan.send(profile.macAddress, profile.host)
+                                    var ready = false
+                                    for (attempt in 1..15) {
+                                        if (LanScanner.tryTcp(context, profile.host, profile.port, 1000)) {
+                                            ready = true
+                                            break
+                                        }
+                                        delay(1000)
+                                    }
+                                    if (ready) launchProfile(profile)
+                                    else Toast.makeText(context, "${profile.host}:${profile.port} did not wake in time", Toast.LENGTH_LONG).show()
+                                }
+                            }
+                        } else null,
+                        onEdit = {
+                            editing = profile
+                            defaultProtocol = profile.protocol
+                            showEditor = true
+                        },
+                        onDelete = { ConnectionStore.delete(profile.id) },
+                    )
+                }
+            }
+
+        item { Spacer(Modifier.height(10.dp)) }
     }
 
     if (showEditor) {
@@ -220,67 +464,107 @@ fun ConnectionsScreen(
 }
 
 @Composable
-private fun EmptyConnectionsHero(
-    onAddSsh: () -> Unit,
-    onAddRdp: () -> Unit,
+private fun ProtocolOptionCard(
+    title: String,
+    subtitle: String,
+    port: String,
+    accent: Color,
+    icon: ImageVector,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(horizontal = 20.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+    val scheme = MaterialTheme.colorScheme
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(20.dp),
+        color = scheme.surfaceContainerHigh,
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.4f)),
+        modifier = modifier,
     ) {
-        Box(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(CardShape)
-                .background(HeroBrush)
-                .padding(24.dp),
+                .background(
+                    Brush.verticalGradient(
+                        listOf(accent.copy(alpha = 0.12f), Color.Transparent),
+                    ),
+                )
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = accent.copy(alpha = 0.18f),
+                    modifier = Modifier.size(36.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(icon, contentDescription = title, tint = accent, modifier = Modifier.size(19.dp))
+                    }
+                }
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = scheme.surfaceContainerHighest.copy(alpha = 0.85f),
+                ) {
+                    Text(
+                        ":$port",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = scheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                    )
+                }
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
-                    "Connect anywhere",
-                    style = MaterialTheme.typography.headlineSmall,
+                    title,
+                    style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
-                    color = Color.White,
                 )
                 Text(
-                    "Save your Linux / AWS EC2 servers (SSH + SFTP) or Windows / Ubuntu desktops (RDP) for one-tap access.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = Color.White.copy(alpha = 0.85f),
+                    subtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = scheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }
+    }
+}
 
-        CasterCard(modifier = Modifier.fillMaxWidth()) {
-            Column(
-                modifier = Modifier.padding(20.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+@Composable
+private fun CompactProtocolPill(
+    title: String,
+    port: String,
+    accent: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val scheme = MaterialTheme.colorScheme
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(14.dp),
+        color = scheme.surfaceContainerHigh,
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.35f)),
+        modifier = modifier,
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text(
-                    "Quick add",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                Button(
-                    onClick = onAddSsh,
-                    modifier = Modifier.fillMaxWidth().height(48.dp),
-                    shape = RoundedCornerShape(14.dp),
-                ) {
-                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text("SSH / AWS Server")
-                }
-                OutlinedButton(
-                    onClick = onAddRdp,
-                    modifier = Modifier.fillMaxWidth().height(48.dp),
-                    shape = RoundedCornerShape(14.dp),
-                ) {
-                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text("Remote Desktop (RDP)")
-                }
+                Box(Modifier.size(8.dp).background(accent, CircleShape))
+                Text(title, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
             }
+            Text(":$port", style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant)
         }
     }
 }
@@ -289,45 +573,59 @@ private fun EmptyConnectionsHero(
 private fun ConnectionCard(
     profile: ConnectionProfile,
     onConnect: () -> Unit,
+    onWakeAndConnect: (() -> Unit)?,
     onEdit: () -> Unit,
     onDelete: () -> Unit,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
-    val isSsh = profile.protocol == RemoteProtocol.SSH
-    val badgeColor = if (isSsh) Indigo40 else Sky40
+    val scheme = MaterialTheme.colorScheme
+    val badgeColor = when (profile.protocol) {
+        RemoteProtocol.SSH -> Indigo40
+        RemoteProtocol.RDP -> Sky40
+        RemoteProtocol.VNC -> VncViolet
+        RemoteProtocol.TELNET -> TelnetEmerald
+        RemoteProtocol.WEBDAV -> WebDavCyan
+        RemoteProtocol.FTP -> FtpAmber
+    }
 
-    CasterCard(
+    Surface(
+        shape = RoundedCornerShape(22.dp),
+        color = scheme.surfaceContainerHigh,
+        border = BorderStroke(1.dp, badgeColor.copy(alpha = 0.32f)),
         modifier = Modifier
             .fillMaxWidth()
+            .clip(RoundedCornerShape(22.dp))
             .clickable(onClick = onConnect),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 18.dp, end = 10.dp, top = 16.dp, bottom = 16.dp),
+                .padding(start = 14.dp, end = 6.dp, top = 12.dp, bottom = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Surface(
                 shape = RoundedCornerShape(14.dp),
-                color = badgeColor.copy(alpha = 0.14f),
-                modifier = Modifier.size(44.dp),
+                color = badgeColor.copy(alpha = 0.16f),
+                border = BorderStroke(1.dp, badgeColor.copy(alpha = 0.35f)),
+                modifier = Modifier.size(46.dp),
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Text(
                         text = profile.protocol.name,
-                        style = MaterialTheme.typography.labelMedium,
+                        style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.Bold,
                         color = badgeColor,
+                        maxLines = 1,
                     )
                 }
             }
 
-            Spacer(Modifier.width(14.dp))
+            Spacer(Modifier.width(12.dp))
 
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = profile.displayTitle(),
-                    style = MaterialTheme.typography.titleMedium,
+                    style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -336,20 +634,45 @@ private fun ConnectionCard(
                 Text(
                     text = profile.summarySubtitle(),
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = scheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
 
+            Surface(
+                onClick = onConnect,
+                shape = CircleShape,
+                color = badgeColor.copy(alpha = 0.16f),
+                modifier = Modifier.size(34.dp),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        Icons.Default.PlayArrow,
+                        contentDescription = "Connect",
+                        tint = badgeColor,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+
             Box {
                 IconButton(onClick = { menuOpen = true }) {
-                    Icon(Icons.Default.MoreVert, contentDescription = "More options")
+                    Icon(Icons.Default.MoreVert, contentDescription = "More options", tint = scheme.onSurfaceVariant)
                 }
                 DropdownMenu(
                     expanded = menuOpen,
                     onDismissRequest = { menuOpen = false },
                 ) {
+                    if (onWakeAndConnect != null) {
+                        DropdownMenuItem(
+                            text = { Text("Wake & Connect") },
+                            onClick = {
+                                menuOpen = false
+                                onWakeAndConnect()
+                            },
+                        )
+                    }
                     DropdownMenuItem(
                         text = { Text("Edit") },
                         onClick = {
@@ -358,7 +681,7 @@ private fun ConnectionCard(
                         },
                     )
                     DropdownMenuItem(
-                        text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
+                        text = { Text("Delete", color = scheme.error) },
                         onClick = {
                             menuOpen = false
                             onDelete()
@@ -378,7 +701,7 @@ private fun ConnectionEditorDialog(
     onSave: (ConnectionProfile) -> Unit,
 ) {
     val context = LocalContext.current
-    var protocol by remember { mutableStateOf(initial?.protocol ?: initialProtocol) }
+    val protocol = initial?.protocol ?: initialProtocol
     var name by remember { mutableStateOf(initial?.name ?: "") }
     var host by remember { mutableStateOf(initial?.host ?: "") }
     var customPort by remember {
@@ -396,6 +719,9 @@ private fun ConnectionEditorDialog(
     var privateKeyPem by remember { mutableStateOf(initial?.privateKeyPem ?: "") }
     var passphrase by remember { mutableStateOf(initial?.passphrase ?: "") }
     var rdpDomain by remember { mutableStateOf(initial?.rdpDomain ?: "") }
+    var macAddress by remember { mutableStateOf(initial?.macAddress ?: "") }
+    var sshTunnels by remember { mutableStateOf(initial?.sshTunnels ?: "") }
+    var useHttps by remember { mutableStateOf(initial?.useHttps ?: false) }
     var showAdvanced by remember { mutableStateOf(false) }
 
     val pemPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
@@ -415,7 +741,7 @@ private fun ConnectionEditorDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(if (initial == null) "New Connection" else "Edit Connection") },
+        title = { Text(if (initial == null) "New ${protocol.name} Connection" else "Edit ${protocol.name} Connection") },
         text = {
             Column(
                 modifier = Modifier
@@ -423,21 +749,6 @@ private fun ConnectionEditorDialog(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                    RemoteProtocol.entries.forEachIndexed { idx, p ->
-                        SegmentedButton(
-                            selected = protocol == p,
-                            onClick = {
-                                protocol = p
-                                if (p == RemoteProtocol.RDP) authMethod = AuthMethod.PASSWORD
-                            },
-                            shape = SegmentedButtonDefaults.itemShape(idx, RemoteProtocol.entries.size),
-                        ) {
-                            Text(if (p == RemoteProtocol.SSH) "SSH" else "RDP")
-                        }
-                    }
-                }
-
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it },
@@ -477,7 +788,7 @@ private fun ConnectionEditorDialog(
                     }
                 }
 
-                if (protocol == RemoteProtocol.RDP || authMethod == AuthMethod.PASSWORD) {
+                if (protocol != RemoteProtocol.SSH || authMethod == AuthMethod.PASSWORD) {
                     var passwordVisible by remember { mutableStateOf(false) }
                     OutlinedTextField(
                         value = password,
@@ -533,6 +844,33 @@ private fun ConnectionEditorDialog(
                                 modifier = Modifier.fillMaxWidth(),
                             )
                         }
+                        if (protocol == RemoteProtocol.SSH) {
+                            OutlinedTextField(
+                                value = sshTunnels,
+                                onValueChange = { sshTunnels = it },
+                                label = { Text("Local Tunnels (e.g. L:8080:127.0.0.1:80)") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                        if (protocol == RemoteProtocol.WEBDAV) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text("Use HTTPS", style = MaterialTheme.typography.bodyMedium)
+                                Switch(checked = useHttps, onCheckedChange = { useHttps = it })
+                            }
+                        }
+                        OutlinedTextField(
+                            value = macAddress,
+                            onValueChange = { macAddress = it.trim() },
+                            label = { Text("MAC Address for Wake-on-LAN (optional)") },
+                            placeholder = { Text("AA:BB:CC:DD:EE:FF") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
                     }
                 }
             }
@@ -559,6 +897,9 @@ private fun ConnectionEditorDialog(
                             passphrase = passphrase,
                             rdpDomain = rdpDomain.trim(),
                             lastConnectedMs = initial?.lastConnectedMs ?: 0L,
+                            macAddress = macAddress.trim(),
+                            sshTunnels = sshTunnels.trim(),
+                            useHttps = useHttps,
                         ),
                     )
                 },
@@ -596,4 +937,136 @@ private fun parseHostAndPort(raw: String): Pair<String, Int?> {
         }
     }
     return trimmed to null
+}
+
+private val TerminalIcon: ImageVector by lazy {
+    ImageVector.Builder("Terminal", 24.dp, 24.dp, 24f, 24f).apply {
+        path(fill = SolidColor(Color.Black)) {
+            moveTo(20f, 4f)
+            horizontalLineTo(4f)
+            curveTo(2.89f, 4f, 2f, 4.9f, 2f, 6f)
+            verticalLineTo(18f)
+            curveTo(2f, 19.1f, 2.89f, 20f, 4f, 20f)
+            horizontalLineTo(20f)
+            curveTo(21.1f, 20f, 22f, 19.1f, 22f, 18f)
+            verticalLineTo(6f)
+            curveTo(22f, 4.9f, 21.1f, 4f, 20f, 4f)
+            close()
+            moveTo(20f, 18f)
+            horizontalLineTo(4f)
+            verticalLineTo(8f)
+            horizontalLineTo(20f)
+            verticalLineTo(18f)
+            close()
+            moveTo(7.5f, 17f)
+            lineTo(6.09f, 15.59f)
+            lineTo(9.67f, 12f)
+            lineTo(6.09f, 8.41f)
+            lineTo(7.5f, 7f)
+            lineTo(12.5f, 12f)
+            lineTo(7.5f, 17f)
+            close()
+            moveTo(13f, 15f)
+            horizontalLineTo(18f)
+            verticalLineTo(17f)
+            horizontalLineTo(13f)
+            verticalLineTo(15f)
+            close()
+        }
+    }.build()
+}
+
+private val DesktopIcon: ImageVector by lazy {
+    ImageVector.Builder("Desktop", 24.dp, 24.dp, 24f, 24f).apply {
+        path(fill = SolidColor(Color.Black)) {
+            moveTo(21f, 2f)
+            horizontalLineTo(3f)
+            curveTo(1.9f, 2f, 1f, 2.9f, 1f, 4f)
+            verticalLineTo(16f)
+            curveTo(1f, 17.1f, 1.9f, 18f, 3f, 18f)
+            horizontalLineTo(10f)
+            lineTo(8f, 21f)
+            verticalLineTo(22f)
+            horizontalLineTo(16f)
+            verticalLineTo(21f)
+            lineTo(14f, 18f)
+            horizontalLineTo(21f)
+            curveTo(22.1f, 18f, 23f, 17.1f, 23f, 16f)
+            verticalLineTo(4f)
+            curveTo(23f, 2.9f, 22.1f, 2f, 21f, 2f)
+            close()
+            moveTo(21f, 14f)
+            horizontalLineTo(3f)
+            verticalLineTo(4f)
+            horizontalLineTo(21f)
+            verticalLineTo(14f)
+            close()
+        }
+    }.build()
+}
+
+private val ScreenIcon: ImageVector by lazy {
+    ImageVector.Builder("Screen", 24.dp, 24.dp, 24f, 24f).apply {
+        path(fill = SolidColor(Color.Black)) {
+            moveTo(21f, 3f)
+            horizontalLineTo(3f)
+            curveTo(1.9f, 3f, 1f, 3.9f, 1f, 5f)
+            verticalLineTo(17f)
+            curveTo(1f, 18.1f, 1.9f, 19f, 3f, 19f)
+            horizontalLineTo(8f)
+            verticalLineTo(21f)
+            horizontalLineTo(16f)
+            verticalLineTo(19f)
+            horizontalLineTo(21f)
+            curveTo(22.1f, 19f, 23f, 18.1f, 23f, 17f)
+            verticalLineTo(5f)
+            curveTo(23f, 3.9f, 22.1f, 3f, 21f, 3f)
+            close()
+            moveTo(21f, 17f)
+            horizontalLineTo(3f)
+            verticalLineTo(5f)
+            horizontalLineTo(21f)
+            verticalLineTo(17f)
+            close()
+            moveTo(10f, 8f)
+            verticalLineTo(14f)
+            lineTo(15f, 11f)
+            close()
+        }
+    }.build()
+}
+
+private val ConsoleIcon: ImageVector by lazy {
+    ImageVector.Builder("Console", 24.dp, 24.dp, 24f, 24f).apply {
+        path(fill = SolidColor(Color.Black)) {
+            moveTo(4f, 5f)
+            horizontalLineTo(20f)
+            curveTo(21.1f, 5f, 22f, 5.9f, 22f, 7f)
+            verticalLineTo(17f)
+            curveTo(22f, 18.1f, 21.1f, 19f, 20f, 19f)
+            horizontalLineTo(4f)
+            curveTo(2.9f, 19f, 2f, 18.1f, 2f, 17f)
+            verticalLineTo(7f)
+            curveTo(2f, 5.9f, 2.9f, 5f, 4f, 5f)
+            close()
+            moveTo(4f, 7f)
+            verticalLineTo(17f)
+            horizontalLineTo(20f)
+            verticalLineTo(7f)
+            horizontalLineTo(4f)
+            close()
+            moveTo(6f, 9f)
+            horizontalLineTo(11f)
+            verticalLineTo(11f)
+            horizontalLineTo(6f)
+            verticalLineTo(9f)
+            close()
+            moveTo(6f, 13f)
+            horizontalLineTo(15f)
+            verticalLineTo(15f)
+            horizontalLineTo(6f)
+            verticalLineTo(13f)
+            close()
+        }
+    }.build()
 }

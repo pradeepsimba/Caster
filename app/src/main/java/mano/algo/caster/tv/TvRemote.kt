@@ -113,7 +113,7 @@ object TvRemote {
     private const val APPROVAL_WAIT_MS = 60_000L
 
     /** How long to ask an address whether it is an Android TV (its remote port answers), and how long it may take to get ready. */
-    private const val ATV_PROBE_MS = 1_500
+    private const val ATV_PROBE_MS = 700
     private const val ATV_READY_MS = 8_000L
     private const val ALLOW_HINT_MS = 2_500L
     private const val VOICE_BEGIN_MS = 3_000L
@@ -121,7 +121,7 @@ object TvRemote {
 
     /** An ADB command that takes longer than this is treated as a dead connection (a sleeping TV never answers). */
     private const val SHELL_DEADLINE_MS = 4_000L
-    private const val WAKE_SETTLE_MS = 1_500L
+    private const val WAKE_SETTLE_MS = 400L
     private const val PIN_TRIES = 4
     private const val DEVICE_NAME = "Caster"
 
@@ -329,12 +329,14 @@ object TvRemote {
     /** Which kind of TV is at [host]: each kind has its own remote port that answers; a Fire TV is what is left. */
     private suspend fun detect(host: String): Kind = coroutineScope {
         val androidTv = async { reachable(host, AndroidTvCommands.PAIR_PORT, ATV_PROBE_MS) }
-        val samsung = async { reachable(host, SamsungTvCommands.SECURE_PORT, ATV_PROBE_MS) || reachable(host, SamsungTvCommands.PLAIN_PORT, ATV_PROBE_MS) }
-        val lg = async { reachable(host, LgTvCommands.SECURE_PORT, ATV_PROBE_MS) || reachable(host, LgTvCommands.PLAIN_PORT, ATV_PROBE_MS) }
+        val samsungSec = async { reachable(host, SamsungTvCommands.SECURE_PORT, ATV_PROBE_MS) }
+        val samsungPlain = async { reachable(host, SamsungTvCommands.PLAIN_PORT, ATV_PROBE_MS) }
+        val lgSec = async { reachable(host, LgTvCommands.SECURE_PORT, ATV_PROBE_MS) }
+        val lgPlain = async { reachable(host, LgTvCommands.PLAIN_PORT, ATV_PROBE_MS) }
         when {
             androidTv.await() -> Kind.AndroidTv
-            samsung.await() -> Kind.Samsung
-            lg.await() -> Kind.Lg
+            samsungSec.await() || samsungPlain.await() -> Kind.Samsung
+            lgSec.await() || lgPlain.await() -> Kind.Lg
             else -> Kind.Fire
         }
     }
@@ -1590,6 +1592,17 @@ object TvRemote {
         openUrl(app.url)
     }
 
+    /** Executes a custom [TvMacro] sequence of keys with a short gap between steps. */
+    fun runMacro(macro: TvMacro) {
+        if (_state.value !is State.Connected) return
+        scope.launch {
+            for (code in macro.keys) {
+                key(code)
+                delay(160)
+            }
+        }
+    }
+
     /** Moves the pointer on a pointer-capable TV (such as LG webOS). */
     fun pointerMove(dx: Int, dy: Int, drag: Boolean = false) {
         val remote = socketRemote ?: return
@@ -1618,7 +1631,21 @@ object TvRemote {
         }
         _scanning.value = true
         _found.value = emptyList()
+        TvDiscovery.scan(context)
         scope.launch {
+            val ssdpJob = launch {
+                TvDiscovery.devices.collect { ssdpList ->
+                    if (ssdpList.isNotEmpty()) {
+                        val existing = _found.value.associateBy { it.address }.toMutableMap()
+                        for (d in ssdpList) {
+                            if (d.host != own && d.host !in existing) {
+                                existing[d.host] = FoundDevice(d.host, d.kindHint)
+                            }
+                        }
+                        _found.value = existing.values.toList()
+                    }
+                }
+            }
             try {
                 val prefix = own.substringBeforeLast('.')
                 val gate = Semaphore(48) // (the IO threads are 64: this leaves room for everything else the app does)
@@ -1655,6 +1682,7 @@ object TvRemote {
                     }
                 _found.value = hits
             } finally {
+                ssdpJob.cancel()
                 _scanning.value = false
             }
         }

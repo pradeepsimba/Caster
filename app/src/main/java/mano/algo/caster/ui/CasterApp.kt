@@ -15,6 +15,16 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.border
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.res.painterResource
+import mano.algo.caster.R
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.consumeWindowInsets
@@ -25,7 +35,6 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.List
-import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
@@ -91,15 +100,43 @@ import mano.algo.caster.server.WatchLog
 import mano.algo.caster.server.NetworkUtils
 import mano.algo.caster.server.WifiWatcher
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.TextButton
 import mano.algo.caster.cast.ShareIntake
 import mano.algo.caster.quick.QuickActionActivity
+import mano.algo.caster.remote.BluetoothHidController
 import mano.algo.caster.remote.ConnectionStore
+import mano.algo.caster.remote.PcRemoteController
+import mano.algo.caster.remote.PcWifiDongleController
+import mano.algo.caster.remote.PcWifiFileBridge
 import mano.algo.caster.remote.RdpSession
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.foundation.clickable
+import mano.algo.caster.ui.theme.WarnAmber
+import mano.algo.caster.ui.theme.Indigo40
+import mano.algo.caster.ui.theme.WebDavCyan
 import mano.algo.caster.remote.SshSession
+import mano.algo.caster.remote.TelnetSession
+import mano.algo.caster.remote.VncSession
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+
+private enum class AppTab(val label: String) {
+    SHARE("Share"),
+    REMOTE("Remote"),
+    CONNECT("Connect"),
+    TOOLS("Tools"),
+}
 
 private const val LOCAL_NETWORK_PERMISSION = "android.permission.ACCESS_LOCAL_NETWORK"
 private const val LOCAL_NETWORK_SDK = 37 // Android 17
@@ -246,13 +283,15 @@ fun CasterApp() {
     LaunchedEffect(context) {
         withContext(Dispatchers.IO) {
             ConnectionStore.init(context)
+            mano.algo.caster.server.PlaylistStore.init(context)
+            mano.algo.caster.tv.TvMacroStore.init(context)
             WifiWatcher.refresh(context)
         }
     }
 
-    var showRemote by rememberSaveable { mutableStateOf(false) } // the TV remote, as a page that floats over Home
+    var activeTab by rememberSaveable { mutableStateOf(AppTab.SHARE) }
+    var remoteMode by rememberSaveable { mutableStateOf(0) } // 0 = TV Remote, 1 = PC Touchpad
     var showSettings by rememberSaveable { mutableStateOf(false) }
-    var showConnections by rememberSaveable { mutableStateOf(false) }
     var picking by rememberSaveable { mutableStateOf(false) }
     var photoPicking by rememberSaveable { mutableStateOf(false) }
     var musicPicking by rememberSaveable { mutableStateOf(false) }
@@ -395,7 +434,7 @@ fun CasterApp() {
         val id = request?.id
         if (id != null && id != seenRequest) {
             seenRequest = id
-            showSettings = false; showRemote = false; showHistory = false; showConnections = false
+            showSettings = false; activeTab = AppTab.SHARE; showHistory = false
             picking = false; castPicking = false; limitPickingKind = null; limitFor = null
         }
     }
@@ -443,7 +482,8 @@ fun CasterApp() {
             val key = "${castNow.device}:${castNow.title}"
             if (lastCastItem != key) {
                 lastCastItem = key
-                showRemote = true
+                activeTab = AppTab.REMOTE
+                remoteMode = 0
             }
         }
     }
@@ -665,7 +705,8 @@ fun CasterApp() {
                     val running = state as? ServerState.Running
                     if (running != null) {
                         CastController.cast(context, id, name, running.baseUrl, kind)
-                        showRemote = true
+                        activeTab = AppTab.REMOTE
+                        remoteMode = 0
                     } else {
                         Toast.makeText(context, "Sharing has stopped. Start sharing, then choose again.", Toast.LENGTH_LONG).show()
                     }
@@ -676,7 +717,8 @@ fun CasterApp() {
                     if (running != null) {
                         val list = if (shuffle) items.shuffled() else items
                         CastController.castPlaylist(context, list, 0, running.baseUrl)
-                        showRemote = true
+                        activeTab = AppTab.REMOTE
+                        remoteMode = 0
                     } else {
                         Toast.makeText(context, "Sharing has stopped. Start sharing, then choose again.", Toast.LENGTH_LONG).show()
                     }
@@ -687,12 +729,39 @@ fun CasterApp() {
         return
     }
 
-    if (showConnections) {
-        BackHandler { showConnections = false }
-        FullScreenPage {
-            ConnectionsScreen(onBack = { showConnections = false })
+    val sshState by SshSession.state.collectAsStateWithLifecycle()
+    val rdpState by RdpSession.state.collectAsStateWithLifecycle()
+    val vncState by VncSession.state.collectAsStateWithLifecycle()
+    val telnetState by TelnetSession.state.collectAsStateWithLifecycle()
+    val fullScreenSession = activeTab == AppTab.CONNECT && (
+        sshState !is SshSession.State.Idle ||
+            rdpState !is RdpSession.State.Idle ||
+            vncState !is VncSession.State.Idle ||
+            telnetState !is TelnetSession.State.Idle
+        )
+
+    fun castMediaItem(id: Long, name: String, kind: String) {
+        val running = state as? ServerState.Running
+        CastController.init(context)
+        when {
+            !CastController.state.value.available ->
+                Toast.makeText(context, "Chromecast needs Google Play services, which this phone doesn't have.", Toast.LENGTH_LONG).show()
+            running == null -> Toast.makeText(context, "Start sharing first.", Toast.LENGTH_SHORT).show()
+            castNow.device == null -> {
+                if (kind == "v") ShareIntake.offer(id, name)
+                CastController.requestChooser()
+            }
+            CastController.cast(context, id, name, running.baseUrl, kind) -> {
+                val verb = if (kind == "i") "Showing" else "Playing"
+                Toast.makeText(context, "$verb $name on ${castNow.device}", Toast.LENGTH_SHORT).show()
+                activeTab = AppTab.REMOTE
+                remoteMode = 0
+            }
         }
-        return
+    }
+
+    if (activeTab != AppTab.SHARE && !fullScreenSession) {
+        BackHandler { activeTab = AppTab.SHARE }
     }
 
     if (showHistory) {
@@ -771,194 +840,383 @@ fun CasterApp() {
         return
     }
 
+    val pagerState = rememberPagerState(initialPage = activeTab.ordinal) { AppTab.entries.size }
+
+    LaunchedEffect(activeTab) {
+        if (pagerState.currentPage != activeTab.ordinal) {
+            pagerState.animateScrollToPage(activeTab.ordinal)
+        }
+    }
+    LaunchedEffect(pagerState) {
+        snapshotFlow { pagerState.settledPage }
+            .collect { settled ->
+                if (!pagerState.isScrollInProgress) {
+                    val target = AppTab.entries[settled]
+                    if (activeTab != target) activeTab = target
+                }
+            }
+    }
+
+    val sharingLive = state is ServerState.Running
+    val tvConnected = tvState is TvRemote.State.Connected
+    val pcRemoteMode by PcRemoteController.mode.collectAsStateWithLifecycle()
+    val btHidState by BluetoothHidController.state.collectAsStateWithLifecycle()
+    val wifiFileState by PcWifiFileBridge.state.collectAsStateWithLifecycle()
+    val dongleState by PcWifiDongleController.state.collectAsStateWithLifecycle()
+    val castState by CastController.state.collectAsStateWithLifecycle()
+    val pcConnected = when (pcRemoteMode) {
+        PcRemoteController.Mode.BLUETOOTH -> btHidState is BluetoothHidController.State.Connected
+        PcRemoteController.Mode.WIFI_FILE -> wifiFileState is PcWifiFileBridge.State.Connected
+        PcRemoteController.Mode.WIFI_DONGLE -> dongleState is PcWifiDongleController.State.Connected
+    }
+    val nowMs = System.currentTimeMillis()
+    val tvOrCastConnected = tvConnected || castState.device != null || remotes.any { nowMs - it.reportedAt < RemoteControl.FRESH_MS * 2 }
+    val remoteConnected = if (remoteMode == 0) tvOrCastConnected else pcConnected
+    var remoteOverlayOpen by remember { mutableStateOf(false) }
+    val serverConnected = sshState is SshSession.State.Connected ||
+        rdpState is RdpSession.State.Connected ||
+        vncState is VncSession.State.Connected ||
+        telnetState is TelnetSession.State.Connected
+
     Scaffold(
         contentWindowInsets = ScaffoldDefaults.contentWindowInsets.union(WindowInsets.displayCutout),
-        bottomBar = {
-            // The Remote is one wide button along the bottom, always in reach. (A bar given to the Scaffold has to keep clear of
-            // the system navigation bar itself.)
-            val haptic = LocalHapticFeedback.current
-            val connected = tvState is TvRemote.State.Connected
-            val sshState by SshSession.state.collectAsStateWithLifecycle()
-            val rdpState by RdpSession.state.collectAsStateWithLifecycle()
-            val serverConnected = sshState is SshSession.State.Connected || rdpState is RdpSession.State.Connected
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.surfaceContainerLow),
-            ) {
-                androidx.compose.material3.HorizontalDivider(
-                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
-                )
+        topBar = {
+            if (!fullScreenSession) {
+                val scheme = MaterialTheme.colorScheme
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)))
-                        .padding(horizontal = 20.dp, vertical = 8.dp),
+                        .background(scheme.background)
+                        .windowInsetsPadding(
+                            WindowInsets.statusBars.union(
+                                WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal),
+                            ),
+                        )
+                        .padding(start = 20.dp, end = 16.dp, top = 10.dp, bottom = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Button(
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            showRemote = true
-                        },
-                        modifier = Modifier.weight(1f).height(46.dp),
-                        shape = RoundedCornerShape(16.dp),
-                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(RoundedCornerShape(11.dp))
+                            .background(Brush.linearGradient(listOf(Indigo40, WebDavCyan))),
+                        contentAlignment = Alignment.Center,
                     ) {
-                        BadgedBox(badge = { if (connected) Badge(containerColor = LiveGreen) }) {
-                            Icon(RemoteIcon, contentDescription = null, modifier = Modifier.size(20.dp))
-                        }
-                        Spacer(Modifier.width(8.dp))
-                        Text(if (connected) "TV · live" else "TV remote", style = MaterialTheme.typography.labelLarge)
+                        Image(
+                            painter = painterResource(R.drawable.ic_caster_logo),
+                            contentDescription = null,
+                            modifier = Modifier.size(20.dp),
+                        )
                     }
-                    FilledTonalButton(
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            showConnections = true
-                        },
-                        modifier = Modifier.weight(1f).height(46.dp),
-                        shape = RoundedCornerShape(16.dp),
-                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                    Text(
+                        "Caster",
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.weight(1f),
+                    )
+                    when (state) {
+                        is ServerState.Running -> StatusPill("Live", LiveGreen, pulsing = true)
+                        is ServerState.Error -> StatusPill("Problem", scheme.error, pulsing = false)
+                        ServerState.Starting -> StatusPill("Starting", WarnAmber, pulsing = true)
+                        ServerState.Stopped -> StatusPill("Off", scheme.outline, pulsing = false)
+                    }
+                    Surface(
+                        onClick = { showSettings = true },
+                        shape = CircleShape,
+                        color = scheme.surfaceContainerHigh,
+                        border = BorderStroke(1.dp, scheme.outlineVariant.copy(alpha = 0.5f)),
+                        modifier = Modifier.size(38.dp),
                     ) {
-                        BadgedBox(badge = { if (serverConnected) Badge(containerColor = LiveGreen) }) {
-                            Icon(Icons.AutoMirrored.Filled.List, contentDescription = null, modifier = Modifier.size(20.dp))
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                Icons.Filled.Settings,
+                                contentDescription = "Settings",
+                                tint = scheme.onSurfaceVariant,
+                                modifier = Modifier.size(19.dp),
+                            )
                         }
-                        Spacer(Modifier.width(8.dp))
-                        Text(if (serverConnected) "Servers · live" else "Servers / PC", style = MaterialTheme.typography.labelLarge)
+                    }
+                }
+            }
+        },
+        bottomBar = {
+            if (!fullScreenSession && !(activeTab == AppTab.REMOTE && remoteOverlayOpen)) {
+                val scheme = MaterialTheme.colorScheme
+                val haptic = LocalHapticFeedback.current
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .windowInsetsPadding(
+                            WindowInsets.navigationBars.union(
+                                WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal),
+                            ),
+                        )
+                        .padding(horizontal = 24.dp, vertical = 10.dp),
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = scheme.surfaceContainerHigh.copy(alpha = 0.96f),
+                        border = BorderStroke(
+                            1.dp,
+                            Brush.horizontalGradient(
+                                listOf(
+                                    Indigo40.copy(alpha = 0.32f),
+                                    WebDavCyan.copy(alpha = 0.32f),
+                                ),
+                            ),
+                        ),
+                        shadowElevation = 18.dp,
+                        modifier = Modifier.fillMaxWidth().height(50.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxSize().padding(horizontal = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            AppTab.entries.forEach { tab ->
+                                val selected = activeTab == tab
+                                val showDot = when (tab) {
+                                    AppTab.SHARE -> sharingLive
+                                    AppTab.REMOTE -> tvOrCastConnected || pcConnected
+                                    AppTab.CONNECT -> serverConnected
+                                    AppTab.TOOLS -> false
+                                }
+                                val icon = when (tab) {
+                                    AppTab.SHARE -> Icons.Filled.Home
+                                    AppTab.REMOTE -> RemoteIcon
+                                    AppTab.CONNECT -> Icons.AutoMirrored.Filled.List
+                                    AppTab.TOOLS -> Icons.Filled.Build
+                                }
+                                val iconScale by animateFloatAsState(
+                                    targetValue = if (selected) 1.06f else 0.96f,
+                                    animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                                    label = "footerIconScale",
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(36.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .then(
+                                            if (selected) {
+                                                Modifier.background(Brush.horizontalGradient(listOf(Indigo40, WebDavCyan)))
+                                            } else Modifier,
+                                        )
+                                        .clickable {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            activeTab = tab
+                                        },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Box(
+                                        modifier = Modifier.graphicsLayer {
+                                            scaleX = iconScale
+                                            scaleY = iconScale
+                                        },
+                                    ) {
+                                        Icon(
+                                            imageVector = icon,
+                                            contentDescription = tab.label,
+                                            tint = if (selected) Color.White else scheme.onSurfaceVariant.copy(alpha = 0.78f),
+                                            modifier = Modifier.size(20.dp),
+                                        )
+                                        if (showDot && !selected) {
+                                            Box(
+                                                Modifier
+                                                    .align(Alignment.TopEnd)
+                                                    .size(6.dp)
+                                                    .background(LiveGreen, CircleShape),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
         },
     ) { padding ->
-        HomeScreen(
-            state = state,
-            request = request,
-            batteryUnrestricted = unrestricted,
-            devices = devices,
-            known = knownScreens,
-            selection = selection,
-            hasStorage = hasStorage,
-            warnings = buildList {
-                if (!notificationsOn) {
-                    add(
-                        SetupWarning(
-                            title = "Notifications are off",
-                            text = "Without them you won't see a TV asking to connect while another app is open, and the request runs out.",
-                            button = "Turn on",
-                            onClick = { openNotificationSettings(context) },
-                        ),
-                    )
-                }
-                if (!localNetworkOk) {
-                    add(
-                        SetupWarning(
-                            title = "Local network access is off",
-                            text = "Android is blocking this phone from other devices on your Wi-Fi, so TVs and Chromecasts can't reach it.",
-                            button = "Allow",
-                            onClick = { openAppSettings(context) },
-                        ),
-                    )
-                }
-            },
-            onStart = { if (granted(STORAGE_PERMISSION)) startAfterStorage() else storagePermission.launch(STORAGE_PERMISSION) },
-            onStop = { MediaServerService.stop(context) },
-            onApprove = { duration, videoMode, photoMode, musicMode ->
-                ShareSettings.setMode(videoMode)
-                photoMode?.let { ShareSettings.setPhotoMode(it) }
-                musicMode?.let { ShareSettings.setMusicMode(it) }
-                PairingManager.approve(duration)
-            },
-            onDeny = { PairingManager.deny() },
-            onAllowBackground = { requestBatteryExemption(context) },
-            onAppSettings = { openBatteryScreen(context) },
-            onCastChoose = { withLocalNetwork(runIfDenied = true) { castPicking = true } },
-            onDisconnect = PairingManager::revoke,
-            onDisconnectAll = PairingManager::revokeAll,
-            onClearScreens = PairingManager::clearUnlimited,
-            onAll = { ShareSettings.setMode(ShareMode.ALL) },
-            onSelected = {
-                // With nothing chosen yet the picker opens first, and "selected" starts when videos are confirmed:
-                // cancelling it must not leave the phone sharing nothing.
-                if (selection.ids.isEmpty()) openPicker() else ShareSettings.setMode(ShareMode.SELECTED)
-            },
-            onChoose = { openPicker() },
-            onRemoveChosen = { id -> ShareSettings.setSelected(selection.ids - id) },
-            onPlayChosen = { id, name ->
-                val running = state as? ServerState.Running
-                CastController.init(context)
-                when {
-                    !CastController.state.value.available ->
-                        Toast.makeText(context, "Chromecast needs Google Play services, which this phone doesn't have.", Toast.LENGTH_LONG).show()
-                    running == null -> Toast.makeText(context, "Start sharing first.", Toast.LENGTH_SHORT).show()
-                    castNow.device == null -> {
-                        // No Chromecast yet: the video waits, Google's chooser opens, and it plays once one is connected.
-                        ShareIntake.offer(id, name)
-                        CastController.requestChooser()
+        HorizontalPager(
+            state = pagerState,
+            userScrollEnabled = !fullScreenSession,
+            verticalAlignment = Alignment.Top,
+            modifier = Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding),
+        ) { page ->
+            when (AppTab.entries[page]) {
+                AppTab.SHARE -> HomeScreen(
+                    state = state,
+                    request = request,
+                    batteryUnrestricted = unrestricted,
+                    devices = devices,
+                    known = knownScreens,
+                    selection = selection,
+                    hasStorage = hasStorage,
+                    warnings = buildList {
+                        if (!notificationsOn) {
+                            add(
+                                SetupWarning(
+                                    title = "Notifications are off",
+                                    text = "Without them you won't see a TV asking to connect while another app is open, and the request runs out.",
+                                    button = "Turn on",
+                                    onClick = { openNotificationSettings(context) },
+                                ),
+                            )
+                        }
+                        if (!localNetworkOk) {
+                            add(
+                                SetupWarning(
+                                    title = "Local network access is off",
+                                    text = "Android is blocking this phone from other devices on your Wi-Fi, so TVs and Chromecasts can't reach it.",
+                                    button = "Allow",
+                                    onClick = { openAppSettings(context) },
+                                ),
+                            )
+                        }
+                    },
+                    onStart = { if (granted(STORAGE_PERMISSION)) startAfterStorage() else storagePermission.launch(STORAGE_PERMISSION) },
+                    onStop = { MediaServerService.stop(context) },
+                    onApprove = { duration, videoMode, photoMode, musicMode ->
+                        ShareSettings.setMode(videoMode)
+                        photoMode?.let { ShareSettings.setPhotoMode(it) }
+                        musicMode?.let { ShareSettings.setMusicMode(it) }
+                        PairingManager.approve(duration)
+                    },
+                    onDeny = { PairingManager.deny() },
+                    onAllowBackground = { requestBatteryExemption(context) },
+                    onAppSettings = { openBatteryScreen(context) },
+                    onCastChoose = { withLocalNetwork(runIfDenied = true) { castPicking = true } },
+                    onDisconnect = PairingManager::revoke,
+                    onDisconnectAll = PairingManager::revokeAll,
+                    onClearScreens = PairingManager::clearUnlimited,
+                    onAll = { ShareSettings.setMode(ShareMode.ALL) },
+                    onSelected = {
+                        if (selection.ids.isEmpty()) openPicker() else ShareSettings.setMode(ShareMode.SELECTED)
+                    },
+                    onChoose = { openPicker() },
+                    onRemoveChosen = { id -> ShareSettings.setSelected(selection.ids - id) },
+                    onPlayChosen = { id, name -> castMediaItem(id, name, "v") },
+                    onFoldersMode = { ShareSettings.setMode(ShareMode.FOLDERS) },
+                    onAllowAccess = { if (!granted(STORAGE_PERMISSION)) accessPermission.launch(STORAGE_PERMISSION) },
+                    onSaveFolders = { ids ->
+                        ShareSettings.setFolders(ids)
+                        ShareSettings.setMode(ShareMode.FOLDERS)
+                    },
+                    onPhotoFoldersMode = { ShareSettings.setPhotoMode(ShareMode.FOLDERS) },
+                    onPhotoSelectedMode = {
+                        if (selection.photoIds.isEmpty()) photoPicking = true else ShareSettings.setPhotoMode(ShareMode.SELECTED)
+                    },
+                    onChoosePhotos = { photoPicking = true },
+                    onRemovePhoto = { id -> ShareSettings.setPhotoSelected(selection.photoIds - id) },
+                    onPlayPhoto = { id, name -> castMediaItem(id, name, "i") },
+                    onSavePhotoFolders = { ids ->
+                        ShareSettings.setPhotoFolders(ids)
+                        ShareSettings.setPhotoMode(ShareMode.FOLDERS)
+                    },
+                    onMusicFoldersMode = { ShareSettings.setMusicMode(ShareMode.FOLDERS) },
+                    onMusicSelectedMode = {
+                        if (selection.musicIds.isEmpty()) musicPicking = true else ShareSettings.setMusicMode(ShareMode.SELECTED)
+                    },
+                    onChooseMusic = { musicPicking = true },
+                    onRemoveMusic = { id -> ShareSettings.setMusicSelected(selection.musicIds - id) },
+                    onPlayMusic = { id, name -> castMediaItem(id, name, "a") },
+                    onSaveMusicFolders = { ids ->
+                        ShareSettings.setMusicFolders(ids)
+                        ShareSettings.setMusicMode(ShareMode.FOLDERS)
+                    },
+                    onLimitScreen = { limitFor = it.clientId },
+                    onOpenSettings = { showSettings = true },
+                )
+
+                AppTab.REMOTE -> Column(modifier = Modifier.fillMaxSize()) {
+                    val scheme = MaterialTheme.colorScheme
+                    val pcTouchpadSupported = true
+                    LaunchedEffect(activeTab) {
+                        if (activeTab == AppTab.REMOTE) {
+                            if (BluetoothHidController.hasConnectPermission(context)) {
+                                BluetoothHidController.init(context)
+                            }
+                        } else {
+                            remoteOverlayOpen = false
+                        }
                     }
-                    CastController.cast(context, id, name, running.baseUrl) -> {
-                        Toast.makeText(context, "Playing $name on ${castNow.device}", Toast.LENGTH_SHORT).show()
-                        showRemote = true
+                    LaunchedEffect(pcTouchpadSupported) {
+                        if (!pcTouchpadSupported && remoteMode != 0) remoteMode = 0
+                    }
+                    val modeSwitcher: (@Composable () -> Unit)? = if (pcTouchpadSupported) {
+                        {
+                            RemoteModePill(
+                                remoteMode = remoteMode,
+                                onSelect = { remoteMode = it },
+                            )
+                        }
+                    } else null
+                    if (!pcTouchpadSupported || remoteMode == 0) {
+                        RemoteScreen(
+                            state = tvState,
+                            savedHost = tvHost,
+                            found = tvFound,
+                            saved = tvSaved,
+                            scanning = tvScanning,
+                            shareUrl = (state as? ServerState.Running)?.baseUrl,
+                            remotes = remotes,
+                            onRemote = RemoteControl::send,
+                            onWake = { address, mac ->
+                                withLocalNetwork(runIfDenied = false) {
+                                    if (TvRemote.wake(context, address, mac)) {
+                                        Toast.makeText(context, "Sent the turn-on signal to $address", Toast.LENGTH_SHORT).show()
+                                    } else {
+                                        Toast.makeText(context, "The TV's MAC address isn't known yet.", Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                            },
+                            onForget = { address -> TvRemote.forget(context, address) },
+                            onConnect = { host -> withLocalNetwork(runIfDenied = false) { TvRemote.connect(context, host) } },
+                            onConnectAdb = { host -> withLocalNetwork(runIfDenied = false) { TvRemote.connectAdb(context, host) } },
+                            onSubmitPin = { pin -> TvRemote.submitPin(context, pin) },
+                            onDisconnect = TvRemote::disconnect,
+                            onScan = { withLocalNetwork(runIfDenied = false) { TvRemote.scan(context) } },
+                            onOpenBrowser = TvRemote::openBrowser,
+                            volume = tvVolume,
+                            onEnableVolume = { TvRemote.enableVolume(context) },
+                            onKey = TvRemote::key,
+                            onTyped = TvRemote::typed,
+                            onOpenCaster = TvRemote::openUrl,
+                            voiceError = tvVoiceError,
+                            onVoiceStart = {
+                                if (granted(Manifest.permission.RECORD_AUDIO)) {
+                                    TvRemote.voiceStart()
+                                } else {
+                                    recordPermission.launch(Manifest.permission.RECORD_AUDIO)
+                                    false
+                                }
+                            },
+                            onVoiceEnd = TvRemote::voiceEnd,
+                            modeSwitcher = modeSwitcher,
+                            onOverlayOpenChange = { remoteOverlayOpen = it },
+                            modifier = Modifier.weight(1f).imePadding(),
+                        )
+                    } else {
+                        PcTouchpadScreen(
+                            modeSwitcher = modeSwitcher,
+                            onOverlayOpenChange = { remoteOverlayOpen = it },
+                            modifier = Modifier.weight(1f).imePadding(),
+                        )
                     }
                 }
-            },
-            onFoldersMode = { ShareSettings.setMode(ShareMode.FOLDERS) },
-            onAllowAccess = { if (!granted(STORAGE_PERMISSION)) accessPermission.launch(STORAGE_PERMISSION) },
-            onSaveFolders = { ids ->
-                ShareSettings.setFolders(ids)
-                ShareSettings.setMode(ShareMode.FOLDERS)
-            },
-            onPhotoFoldersMode = { ShareSettings.setPhotoMode(ShareMode.FOLDERS) },
-            onPhotoSelectedMode = {
-                if (selection.photoIds.isEmpty()) photoPicking = true else ShareSettings.setPhotoMode(ShareMode.SELECTED)
-            },
-            onChoosePhotos = { photoPicking = true },
-            onRemovePhoto = { id -> ShareSettings.setPhotoSelected(selection.photoIds - id) },
-            onPlayPhoto = { id, name ->
-                val running = state as? ServerState.Running
-                CastController.init(context)
-                when {
-                    !CastController.state.value.available ->
-                        Toast.makeText(context, "Chromecast needs Google Play services, which this phone doesn't have.", Toast.LENGTH_LONG).show()
-                    running == null -> Toast.makeText(context, "Start sharing first.", Toast.LENGTH_SHORT).show()
-                    castNow.device == null -> CastController.requestChooser()
-                    CastController.cast(context, id, name, running.baseUrl, "i") -> {
-                        Toast.makeText(context, "Showing $name on ${castNow.device}", Toast.LENGTH_SHORT).show()
-                        showRemote = true
-                    }
-                }
-            },
-            onSavePhotoFolders = { ids ->
-                ShareSettings.setPhotoFolders(ids)
-                ShareSettings.setPhotoMode(ShareMode.FOLDERS)
-            },
-            onMusicFoldersMode = { ShareSettings.setMusicMode(ShareMode.FOLDERS) },
-            onMusicSelectedMode = {
-                if (selection.musicIds.isEmpty()) musicPicking = true else ShareSettings.setMusicMode(ShareMode.SELECTED)
-            },
-            onChooseMusic = { musicPicking = true },
-            onRemoveMusic = { id -> ShareSettings.setMusicSelected(selection.musicIds - id) },
-            onPlayMusic = { id, name ->
-                val running = state as? ServerState.Running
-                CastController.init(context)
-                when {
-                    !CastController.state.value.available ->
-                        Toast.makeText(context, "Chromecast needs Google Play services, which this phone doesn't have.", Toast.LENGTH_LONG).show()
-                    running == null -> Toast.makeText(context, "Start sharing first.", Toast.LENGTH_SHORT).show()
-                    castNow.device == null -> CastController.requestChooser()
-                    CastController.cast(context, id, name, running.baseUrl, "a") -> {
-                        Toast.makeText(context, "Playing $name on ${castNow.device}", Toast.LENGTH_SHORT).show()
-                        showRemote = true
-                    }
-                }
-            },
-            onSaveMusicFolders = { ids ->
-                ShareSettings.setMusicFolders(ids)
-                ShareSettings.setMusicMode(ShareMode.FOLDERS)
-            },
-            onLimitScreen = { limitFor = it.clientId },
-            onOpenSettings = { showSettings = true },
-            modifier = Modifier.padding(padding).consumeWindowInsets(padding),
-        )
+
+                AppTab.CONNECT -> ConnectionsScreen(
+                    onBack = null,
+                )
+
+                AppTab.TOOLS -> ToolsScreen(
+                    onOpenSettings = { showSettings = true },
+                    onOpenHistory = { showHistory = true },
+                    onSavedToConnect = { activeTab = AppTab.CONNECT },
+                )
+            }
+        }
     }
 
     if (showHotspotDialog) {
@@ -981,56 +1239,51 @@ fun CasterApp() {
             },
         )
     }
+}
 
-    // The TV remote floats over Home as a page of its own, so it is one tap away from anywhere and closes with a swipe down.
-    if (showRemote) {
-        ModalBottomSheet(
-            onDismissRequest = { showRemote = false },
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            containerColor = MaterialTheme.colorScheme.surface,
+@Composable
+private fun RemoteModePill(
+    remoteMode: Int,
+    onSelect: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val scheme = MaterialTheme.colorScheme
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = scheme.surfaceContainerHigh,
+        border = BorderStroke(1.dp, scheme.outlineVariant.copy(alpha = 0.45f)),
+        modifier = modifier.fillMaxWidth().height(42.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxSize().padding(3.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            RemoteScreen(
-                state = tvState,
-                savedHost = tvHost,
-                found = tvFound,
-                saved = tvSaved,
-                scanning = tvScanning,
-                shareUrl = (state as? ServerState.Running)?.baseUrl,
-                remotes = remotes,
-                onRemote = RemoteControl::send,
-                onWake = { address, mac ->
-                    withLocalNetwork(runIfDenied = false) {
-                        if (TvRemote.wake(context, address, mac)) {
-                            Toast.makeText(context, "Sent the turn-on signal to $address", Toast.LENGTH_SHORT).show()
-                        } else {
-                            Toast.makeText(context, "The TV's MAC address isn't known yet.", Toast.LENGTH_SHORT).show()
-                        }
-                    }
-                },
-                onForget = { address -> TvRemote.forget(context, address) },
-                onConnect = { host -> withLocalNetwork(runIfDenied = false) { TvRemote.connect(context, host) } },
-                onConnectAdb = { host -> withLocalNetwork(runIfDenied = false) { TvRemote.connectAdb(context, host) } },
-                onSubmitPin = { pin -> TvRemote.submitPin(context, pin) },
-                onDisconnect = TvRemote::disconnect,
-                onScan = { withLocalNetwork(runIfDenied = false) { TvRemote.scan(context) } },
-                onOpenBrowser = TvRemote::openBrowser,
-                volume = tvVolume,
-                onEnableVolume = { TvRemote.enableVolume(context) },
-                onKey = TvRemote::key,
-                onTyped = TvRemote::typed,
-                onOpenCaster = TvRemote::openUrl,
-                voiceError = tvVoiceError,
-                onVoiceStart = {
-                    if (granted(Manifest.permission.RECORD_AUDIO)) {
-                        TvRemote.voiceStart()
-                    } else {
-                        recordPermission.launch(Manifest.permission.RECORD_AUDIO)
-                        false
-                    }
-                },
-                onVoiceEnd = TvRemote::voiceEnd,
-                modifier = Modifier.imePadding(),
-            )
+            listOf("TV Remote", "PC Remote").forEachIndexed { idx, label ->
+                val isSel = remoteMode == idx
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(36.dp)
+                        .clip(RoundedCornerShape(13.dp))
+                        .then(
+                            if (isSel) {
+                                Modifier.background(Brush.horizontalGradient(listOf(Indigo40, WebDavCyan)))
+                            } else Modifier,
+                        )
+                        .clickable { onSelect(idx) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        label,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = if (isSel) FontWeight.SemiBold else FontWeight.Medium,
+                        color = if (isSel) Color.White else scheme.onSurfaceVariant,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+            }
         }
     }
 }

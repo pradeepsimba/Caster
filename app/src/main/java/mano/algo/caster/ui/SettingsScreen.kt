@@ -42,6 +42,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -145,6 +147,10 @@ fun SettingsScreen(
                 checked = stopOnWifiLost,
                 onChange = onStopOnWifiLost,
             )
+
+            SettingsDivider()
+
+            TrustedWifiRow()
         }
 
         // 3. SECURITY & PRIVACY
@@ -155,6 +161,21 @@ fun SettingsScreen(
                 onSetPin = onSetPin,
                 onRemovePin = onRemovePin,
             )
+
+            if (lockOn && mano.algo.caster.security.PinLock.canUseBiometric(LocalContext.current)) {
+                val ctx = LocalContext.current
+                var bioOn by remember { mutableStateOf(mano.algo.caster.security.PinLock.isBiometricEnabled(ctx)) }
+                SettingsDivider()
+                SettingsSwitchRow(
+                    title = "Fingerprint / Face unlock",
+                    subtitle = "Use biometrics instead of typing the PIN",
+                    checked = bioOn,
+                    onChange = {
+                        bioOn = it
+                        mano.algo.caster.security.PinLock.setBiometricEnabled(ctx, it)
+                    },
+                )
+            }
 
             SettingsDivider()
 
@@ -453,17 +474,16 @@ private fun AppLockRow(
     onSetPin: () -> Unit,
     onRemovePin: () -> Unit,
 ) {
-    Row(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 18.dp, vertical = 14.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text("App Lock PIN", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
                 Surface(
@@ -474,7 +494,9 @@ private fun AppLockRow(
                         if (lockOn) "Active" else "Disabled",
                         style = MaterialTheme.typography.labelSmall,
                         color = if (lockOn) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
                     )
                 }
             }
@@ -485,17 +507,54 @@ private fun AppLockRow(
             )
         }
 
-        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             OutlinedButton(
                 onClick = onSetPin,
                 shape = RoundedCornerShape(12.dp),
             ) {
-                Text(if (lockOn) "Change" else "Set PIN")
+                Text(if (lockOn) "Change PIN" else "Set PIN", maxLines = 1, softWrap = false)
             }
             if (lockOn) {
                 TextButton(onClick = onRemovePin) {
-                    Text("Remove")
+                    Text("Remove", maxLines = 1, softWrap = false)
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TrustedWifiRow() {
+    val shareState by mano.algo.caster.server.ShareSettings.state.collectAsStateWithLifecycle()
+    val currentText = shareState.trustedWifiSsids.joinToString(", ")
+    var text by rememberSaveable(currentText) { mutableStateOf(currentText) }
+    val changed = text.trim() != currentText
+    Column(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text("Trusted Wi-Fi auto-start", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Medium)
+        Text(
+            "Comma-separated Wi-Fi names (SSIDs) where sharing starts automatically",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(
+                value = text,
+                onValueChange = { text = it },
+                placeholder = { Text("HomeWiFi, Studio5G") },
+                singleLine = true,
+                modifier = Modifier.weight(1f),
+            )
+            if (changed) {
+                OutlinedButton(
+                    onClick = {
+                        val ssids = text.split(',').map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+                        mano.algo.caster.server.ShareSettings.setTrustedWifiSsids(ssids)
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                ) { Text("Save") }
             }
         }
     }
@@ -544,30 +603,30 @@ private fun WebPasswordRow(
             )
         }
 
+        var passwordVisible by remember { mutableStateOf(false) }
+        OutlinedTextField(
+            value = passwordText,
+            onValueChange = { passwordText = it.take(50) },
+            modifier = Modifier.fillMaxWidth(),
+            label = { Text("Password") },
+            singleLine = true,
+            visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
+            trailingIcon = { PasswordVisibilityToggle(passwordVisible) { passwordVisible = !passwordVisible } },
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
+            keyboardActions = KeyboardActions(onDone = {
+                if (passwordChanged) {
+                    onSetPassword(passwordText)
+                    focus.clearFocus()
+                }
+            }),
+            shape = RoundedCornerShape(14.dp),
+        )
+
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            var passwordVisible by remember { mutableStateOf(false) }
-            OutlinedTextField(
-                value = passwordText,
-                onValueChange = { passwordText = it.take(50) },
-                modifier = Modifier.weight(1f),
-                label = { Text("Password") },
-                singleLine = true,
-                visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
-                trailingIcon = { PasswordVisibilityToggle(passwordVisible) { passwordVisible = !passwordVisible } },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
-                keyboardActions = KeyboardActions(onDone = {
-                    if (passwordChanged) {
-                        onSetPassword(passwordText)
-                        focus.clearFocus()
-                    }
-                }),
-                shape = RoundedCornerShape(14.dp),
-            )
-
             Button(
                 onClick = {
                     onSetPassword(passwordText)
@@ -576,15 +635,19 @@ private fun WebPasswordRow(
                 enabled = passwordChanged,
                 shape = RoundedCornerShape(12.dp),
             ) {
-                Text(if (password.isEmpty()) "Set" else "Update")
+                Text(if (password.isEmpty()) "Set Password" else "Update", maxLines = 1, softWrap = false)
             }
 
             if (password.isNotEmpty()) {
-                TextButton(onClick = {
-                    passwordText = ""
-                    onSetPassword("")
-                }) {
-                    Text("Clear")
+                OutlinedButton(
+                    onClick = {
+                        passwordText = ""
+                        onSetPassword("")
+                        focus.clearFocus()
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                ) {
+                    Text("Clear", maxLines = 1, softWrap = false)
                 }
             }
         }
