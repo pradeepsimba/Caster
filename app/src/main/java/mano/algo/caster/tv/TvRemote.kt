@@ -558,7 +558,9 @@ object TvRemote {
                 delay(1_000)
             }
         }
-        _state.value = State.Failed("Paired, but couldn't connect. Tap Connect again.")
+        if (mine == generation) {
+            _state.value = State.Failed("Paired, but couldn't connect. Tap Connect again.")
+        }
     }
 
     /** Opens the remote connection to a paired Android TV and waits until the TV is ready for keys. Throws if it can't. */
@@ -761,7 +763,7 @@ object TvRemote {
             return
         }
         val target = begin(context, rawHost) ?: return
-        val host = rawHost.trim()
+        val host = target.host
         val app = context.applicationContext
         _state.value = State.Connecting(host, viaAdb = true)
         val mine = generation
@@ -771,7 +773,7 @@ object TvRemote {
             val gaveUp = AtomicBoolean(false)
             try {
                 if (!reachable(target.host, target.port)) {
-                    if (isActive) _state.value = State.Failed("Couldn't reach the TV. Is it on, with ADB debugging turned on?")
+                    if (isActive && mine == generation) _state.value = State.Failed("Couldn't reach the TV. Is it on, with ADB debugging turned on?")
                     return@launch
                 }
                 // Socket timeout 0: the connection may sit idle for a long time between button presses.
@@ -1592,17 +1594,6 @@ object TvRemote {
         openUrl(app.url)
     }
 
-    /** Executes a custom [TvMacro] sequence of keys with a short gap between steps. */
-    fun runMacro(macro: TvMacro) {
-        if (_state.value !is State.Connected) return
-        scope.launch {
-            for (code in macro.keys) {
-                key(code)
-                delay(160)
-            }
-        }
-    }
-
     /** Moves the pointer on a pointer-capable TV (such as LG webOS). */
     fun pointerMove(dx: Int, dy: Int, drag: Boolean = false) {
         val remote = socketRemote ?: return
@@ -1680,7 +1671,11 @@ object TvRemote {
                             .minByOrNull { kindPriority.indexOf(it).takeIf { it >= 0 } ?: Int.MAX_VALUE }
                         FoundDevice(host, kind)
                     }
-                _found.value = hits
+                val merged = _found.value.associateBy { it.address }.toMutableMap()
+                for (hit in hits) {
+                    merged[hit.address] = hit
+                }
+                _found.value = merged.values.toList()
             } finally {
                 ssdpJob.cancel()
                 _scanning.value = false

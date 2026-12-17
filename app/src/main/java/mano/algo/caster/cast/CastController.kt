@@ -524,14 +524,6 @@ object CastController {
         return true
     }
 
-    /** Plays [videos] one after the other on the connected Chromecast, in this order or mixed. False when none is connected. */
-    fun castAll(context: Context, videos: List<Pair<Long, String>>, baseUrl: String, shuffle: Boolean): Boolean {
-        val list = (if (shuffle) videos.shuffled() else videos).take(QUEUE_MAX)
-        if (list.isEmpty()) return false
-        val items = list.map { CastItem(it.first, it.second, "v") }
-        return castPlaylist(context, items, 0, baseUrl)
-    }
-
     /** Jumps to [index] in the current Chromecast playlist. */
     fun playAt(index: Int, context: Context? = appContext): Boolean {
         if (!hasActiveConnection()) return false
@@ -734,7 +726,7 @@ object CastController {
         saveDirectHost(device.id, device.host)
         _state.value = State(device = device.name, deviceId = device.id)
         val appId = DirectCastSession.receiverAppId(context.applicationContext)
-        var everConnected = false
+        val everConnected = java.util.concurrent.atomic.AtomicBoolean(false)
         lateinit var session: DirectCastSession
         session = DirectCastSession(
             device = device,
@@ -765,7 +757,7 @@ object CastController {
                     userStopping = false
                     val current = _state.value
                     if (!wasUserStopping &&
-                        everConnected &&
+                        everConnected.get() &&
                         MediaServerService.state.value is ServerState.Running &&
                         autoReconnectAttempts < MAX_AUTO_RECONNECT
                     ) {
@@ -790,7 +782,7 @@ object CastController {
         directSession = session
         background.launch {
             if (session.connect()) {
-                everConnected = true
+                everConnected.set(true)
                 autoReconnectAttempts = 0
                 rememberDevice(device.id, device.name)
                 val pending = pendingReconnect

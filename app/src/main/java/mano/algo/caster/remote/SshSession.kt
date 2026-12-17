@@ -10,6 +10,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -33,6 +35,12 @@ data class SftpEntry(
     val sizeBytes: Long,
     val modifiedMs: Long,
     val permissions: String,
+)
+
+/** Result of a streamed SSH command execution, including exit code and full output. */
+data class ExecStreamResult(
+    val exitCode: Int,
+    val output: String,
 )
 
 /**
@@ -103,6 +111,10 @@ object SshSession {
                 if (normalizedProfile.host.isEmpty()) error("Host cannot be empty.")
 
                 val jsch = JSch()
+                ConnectionStore.appContext?.let { ctx ->
+                    SshKnownHosts.clearMismatch()
+                    jsch.hostKeyRepository = SshKnownHosts.repository(ctx)
+                }
                 if (normalizedProfile.authMethod == AuthMethod.PRIVATE_KEY) {
                     val pem = normalizedProfile.privateKeyPem.replace("\r\n", "\n").trim()
                     if (pem.isEmpty()) error("No private key (.pem) provided for this profile.")
@@ -124,7 +136,7 @@ object SshSession {
                     "password,keyboard-interactive"
                 }
                 val config = Properties().apply {
-                    put("StrictHostKeyChecking", "no")
+                    put("StrictHostKeyChecking", if (ConnectionStore.appContext != null) "yes" else "no")
                     put("PreferredAuthentications", authOrder)
                     put("GSSAPIAuthentication", "no")
                     put("compression.s2c", "none")
@@ -158,16 +170,26 @@ object SshSession {
                 ConnectionStore.appContext?.let {
                     CrashLog.note(it, "SSH connected to ${normalizedProfile.host}:${normalizedProfile.port}")
                 }
-                startSavedTunnels(session, normalizedProfile.sshTunnels)
                 startReader(mine, inStream, shell, normalizedProfile)
             } catch (e: Throwable) {
                 if (mine != generation) return@launch
-                val msg = e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName
+                val mismatch = SshKnownHosts.lastMismatch
+                val msg = if (mismatch != null) {
+                    "Host key changed for ${mismatch.host}! New: ${mismatch.sha256Fingerprint} (was ${mismatch.previousFingerprint ?: "unknown"}). Remove old key in Settings or re-trust if expected."
+                } else {
+                    e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName
+                }
                 ConnectionStore.appContext?.let { CrashLog.note(it, "SSH failed: $msg") }
                 synchronized(this@SshSession) { closeInternal() }
                 _state.value = State.Failed(normalizedProfile, msg)
             }
         }
+    }
+
+    /** Clears the stored TOFU host key for [profile] and reconnects. */
+    fun trustNewHostKey(profile: ConnectionProfile) {
+        ConnectionStore.appContext?.let { SshKnownHosts.removeHost(it, profile.host.trim(), profile.port) }
+        connect(profile)
     }
 
     private fun startReader(
@@ -350,54 +372,6 @@ object SshSession {
         }
     }
 
-    suspend fun renameEntry(oldPath: String, newPath: String): Result<Unit> = withContext(Dispatchers.IO) {
-        runCatching {
-            sftpMutex.withLock {
-                ensureSftpLocked().rename(oldPath, newPath)
-            }
-            listDirectory(_sftpPath.value)
-        }
-    }
-
-    data class PortForward(val localPort: Int, val remoteHost: String, val remotePort: Int)
-
-    private val _portForwards = MutableStateFlow<List<PortForward>>(emptyList())
-    val portForwards: StateFlow<List<PortForward>> = _portForwards.asStateFlow()
-
-    suspend fun startPortForward(localPort: Int, remoteHost: String, remotePort: Int): Result<Unit> = withContext(Dispatchers.IO) {
-        runCatching {
-            val session = synchronized(this) { jschSession }?.takeIf { it.isConnected }
-                ?: error("SSH session not connected")
-            val bound = session.setPortForwardingL(localPort, remoteHost, remotePort)
-            val pf = PortForward(bound, remoteHost, remotePort)
-            _portForwards.value = _portForwards.value.filterNot { it.localPort == bound } + pf
-            Unit
-        }
-    }
-
-    suspend fun stopPortForward(localPort: Int): Result<Unit> = withContext(Dispatchers.IO) {
-        runCatching {
-            val session = synchronized(this) { jschSession }
-            if (session != null && session.isConnected) {
-                runCatching { session.delPortForwardingL(localPort) }
-            }
-            _portForwards.value = _portForwards.value.filterNot { it.localPort == localPort }
-            Unit
-        }
-    }
-
-    /** Generates an RSA 2048-bit SSH key pair (private PEM, public OpenSSH). */
-    fun generateRsaKeyPair(comment: String = "caster@android"): Pair<String, String> {
-        val jsch = JSch()
-        val kp = com.jcraft.jsch.KeyPair.genKeyPair(jsch, com.jcraft.jsch.KeyPair.RSA, 2048)
-        val priv = java.io.ByteArrayOutputStream()
-        val pub = java.io.ByteArrayOutputStream()
-        kp.writePrivateKey(priv)
-        kp.writePublicKey(pub, comment)
-        kp.dispose()
-        return priv.toString(Charsets.UTF_8.name()) to pub.toString(Charsets.UTF_8.name())
-    }
-
     private fun ensureSftpLocked(): ChannelSftp {
         val session = synchronized(this) { jschSession }
             ?.takeIf { it.isConnected }
@@ -434,7 +408,9 @@ object SshSession {
             try {
                 val tmp = ByteArray(8192)
                 val start = System.currentTimeMillis()
+                var pollDelayMs = 2L
                 while (true) {
+                    coroutineContext.ensureActive()
                     var readAny = false
                     while (stdout.available() > 0) {
                         val n = stdout.read(tmp)
@@ -450,7 +426,12 @@ object SshSession {
                     }
                     if (ch.isClosed) break
                     if (System.currentTimeMillis() - start > timeoutMs) break
-                    if (!readAny) Thread.sleep(15)
+                    if (readAny) {
+                        pollDelayMs = 2L
+                    } else {
+                        delay(pollDelayMs)
+                        pollDelayMs = (pollDelayMs * 2).coerceAtMost(15L)
+                    }
                 }
             } finally {
                 runCatching { ch.disconnect() }
@@ -461,23 +442,67 @@ object SshSession {
         }
     }
 
-    private fun startSavedTunnels(session: Session, raw: String) {
-        if (raw.isBlank()) return
-        raw.split(',').map { it.trim() }.filter { it.isNotEmpty() }.forEach { spec ->
-            // Format: L:localPort:remoteHost:remotePort or localPort:remoteHost:remotePort
-            val parts = spec.removePrefix("L:").removePrefix("l:").split(':')
-            if (parts.size == 3) {
-                val lp = parts[0].toIntOrNull()
-                val rh = parts[1].trim()
-                val rp = parts[2].toIntOrNull()
-                if (lp != null && rh.isNotEmpty() && rp != null) {
-                    runCatching {
-                        val bound = session.setPortForwardingL(lp, rh, rp)
-                        val pf = PortForward(bound, rh, rp)
-                        _portForwards.value = _portForwards.value.filterNot { it.localPort == bound } + pf
+    /**
+     * Runs a long-lived command on a separate SSH exec channel, streaming stdout/stderr chunks
+     * to [onOutput] on the main dispatcher as they arrive, and returning the exit code.
+     */
+    suspend fun execCommandStreaming(
+        command: String,
+        timeoutMs: Int = 600_000,
+        onOutput: suspend (String) -> Unit,
+    ): Result<ExecStreamResult> = withContext(Dispatchers.IO) {
+        runCatching {
+            val session = synchronized(this@SshSession) { jschSession }
+                ?.takeIf { it.isConnected }
+                ?: error("SSH session not connected")
+            val ch = session.openChannel("exec") as com.jcraft.jsch.ChannelExec
+            ch.setCommand(command)
+            ch.outputStream = null
+            val stdout = ch.inputStream
+            val stderr = ch.errStream
+            val allOut = StringBuilder()
+            ch.connect(15_000)
+            var timedOut = false
+            try {
+                val tmp = ByteArray(8192)
+                val start = System.currentTimeMillis()
+                val batch = StringBuilder()
+                while (true) {
+                    coroutineContext.ensureActive()
+                    batch.setLength(0)
+                    while (stdout.available() > 0) {
+                        val n = stdout.read(tmp)
+                        if (n <= 0) break
+                        batch.append(String(tmp, 0, n, Charsets.UTF_8))
                     }
+                    while (stderr.available() > 0) {
+                        val n = stderr.read(tmp)
+                        if (n <= 0) break
+                        batch.append(String(tmp, 0, n, Charsets.UTF_8))
+                    }
+                    val readAny = batch.isNotEmpty()
+                    if (readAny) {
+                        val chunk = batch.toString()
+                        allOut.append(chunk)
+                        withContext(Dispatchers.Main) { onOutput(chunk) }
+                    }
+                    if (ch.isClosed) break
+                    if (System.currentTimeMillis() - start > timeoutMs) {
+                        timedOut = true
+                        break
+                    }
+                    if (!readAny) delay(25)
                 }
+            } finally {
+                runCatching { ch.disconnect() }
             }
+            if (timedOut) {
+                error("Command timed out after ${timeoutMs / 1000}s")
+            }
+            ExecStreamResult(
+                exitCode = ch.exitStatus,
+                output = allOut.toString(),
+            )
         }
     }
 
@@ -504,7 +529,6 @@ object SshSession {
         sftpChannel = null
         runCatching { jschSession?.disconnect() }
         jschSession = null
-        _portForwards.value = emptyList()
     }
 
     private class SshUserInfo(

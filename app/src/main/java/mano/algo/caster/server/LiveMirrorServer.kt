@@ -31,12 +31,98 @@ object LiveMirrorServer {
     @Volatile private var frameSeq: Long = 0L
     private val frameLock = Object()
 
+    @Volatile private var mp4InitSegment: ByteArray? = null
+    @Volatile private var latestMp4Fragment: ByteArray? = null
+    @Volatile private var mp4Seq: Long = 0L
+    private val mp4Lock = Object()
+
     fun setActive(enabled: Boolean) {
         _active.value = enabled
         if (!enabled) {
             synchronized(frameLock) {
                 latestJpeg = null
                 frameLock.notifyAll()
+            }
+            synchronized(mp4Lock) {
+                mp4InitSegment = null
+                latestMp4Fragment = null
+                mp4Lock.notifyAll()
+            }
+        }
+    }
+
+    fun initMp4Header(header: ByteArray) {
+        synchronized(mp4Lock) {
+            mp4InitSegment = header
+            mp4Lock.notifyAll()
+        }
+    }
+
+    fun publishMp4Fragment(fragment: ByteArray) {
+        if (!_active.value) return
+        synchronized(mp4Lock) {
+            latestMp4Fragment = fragment
+            mp4Seq++
+            mp4Lock.notifyAll()
+        }
+    }
+
+    /** Returns a progressive Fragmented MP4 [InputStream] for `/api/live.mp4`. */
+    fun openMp4Stream(stillAllowed: () -> Boolean): InputStream {
+        return object : InputStream() {
+            private var buf: ByteArray = ByteArray(0)
+            private var pos = 0
+            private var sentHeader = false
+            private var lastSeq = -1L
+            private val closed = AtomicBoolean(false)
+
+            private fun ensureChunk(): Boolean {
+                while (pos >= buf.size) {
+                    if (closed.get() || !stillAllowed()) return false
+                    synchronized(mp4Lock) {
+                        if (!sentHeader) {
+                            val hdr = mp4InitSegment
+                            if (hdr != null) {
+                                buf = hdr
+                                pos = 0
+                                sentHeader = true
+                                return true
+                            }
+                        } else {
+                            val frag = latestMp4Fragment
+                            if (frag != null && mp4Seq != lastSeq) {
+                                lastSeq = mp4Seq
+                                buf = frag
+                                pos = 0
+                                return true
+                            }
+                        }
+                        try {
+                            mp4Lock.wait(500)
+                        } catch (_: InterruptedException) {
+                            return false
+                        }
+                    }
+                }
+                return true
+            }
+
+            override fun read(): Int {
+                if (!ensureChunk()) return -1
+                return buf[pos++].toInt() and 0xFF
+            }
+
+            override fun read(b: ByteArray, off: Int, len: Int): Int {
+                if (len == 0) return 0
+                if (!ensureChunk()) return -1
+                val n = minOf(len, buf.size - pos)
+                System.arraycopy(buf, pos, b, off, n)
+                pos += n
+                return n
+            }
+
+            override fun close() {
+                closed.set(true)
             }
         }
     }

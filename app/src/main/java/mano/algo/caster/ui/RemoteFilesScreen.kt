@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -31,6 +30,8 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -52,6 +53,8 @@ import mano.algo.caster.remote.ConnectionProfile
 import mano.algo.caster.remote.FtpClient
 import mano.algo.caster.remote.RemoteFileEntry
 import mano.algo.caster.remote.RemoteProtocol
+import mano.algo.caster.remote.SmbClient
+import mano.algo.caster.remote.TransferQueue
 import mano.algo.caster.remote.WebDavClient
 import mano.algo.caster.server.MediaServerService
 import mano.algo.caster.server.PairingManager
@@ -70,10 +73,10 @@ fun RemoteFilesScreen(
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    BackHandler(onBack = onClose)
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var currentPath by remember { mutableStateOf("/") }
+    var pathHistory by remember { mutableStateOf<List<String>>(emptyList()) }
     var entries by remember { mutableStateOf<List<RemoteFileEntry>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -81,6 +84,18 @@ fun RemoteFilesScreen(
     var editingPath by remember { mutableStateOf<String?>(null) }
     var editingText by remember { mutableStateOf("") }
     var saving by remember { mutableStateOf(false) }
+    var showQueue by remember { mutableStateOf(false) }
+    val transferTasks by TransferQueue.tasks.collectAsStateWithLifecycle()
+    val uploadPicker = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.GetContent(),
+    ) { uri ->
+        if (uri != null) {
+            val name = uri.lastPathSegment?.substringAfterLast('/')?.ifBlank { null }
+                ?: "upload_${System.currentTimeMillis()}"
+            TransferQueue.enqueueUpload(context, profile, currentPath, uri, name)
+            Toast.makeText(context, "Queued upload: $name", Toast.LENGTH_SHORT).show()
+        }
+    }
 
     fun loadDir(path: String) {
         scope.launch {
@@ -89,6 +104,7 @@ fun RemoteFilesScreen(
             val res = when (profile.protocol) {
                 RemoteProtocol.WEBDAV -> WebDavClient.list(profile, path)
                 RemoteProtocol.FTP -> FtpClient.list(profile, path)
+                RemoteProtocol.SMB -> SmbClient.list(profile, path)
                 else -> Result.failure(IllegalArgumentException("Unsupported"))
             }
             res.onSuccess {
@@ -101,7 +117,23 @@ fun RemoteFilesScreen(
         }
     }
 
-    LaunchedEffect(profile.id) { loadDir("/") }
+    LaunchedEffect(profile.id) {
+        pathHistory = emptyList()
+        loadDir("/")
+    }
+
+    BackHandler {
+        if (pathHistory.isNotEmpty()) {
+            val prev = pathHistory.last()
+            pathHistory = pathHistory.dropLast(1)
+            loadDir(prev)
+        } else if (currentPath != "/" && currentPath.isNotBlank()) {
+            val parent = currentPath.trimEnd('/').substringBeforeLast('/', "").ifEmpty { "/" }
+            loadDir(parent)
+        } else {
+            onClose()
+        }
+    }
 
     if (editingPath != null) {
         BackHandler { editingPath = null }
@@ -130,6 +162,7 @@ fun RemoteFilesScreen(
                                 val res = when (profile.protocol) {
                                     RemoteProtocol.WEBDAV -> WebDavClient.uploadText(profile, editingPath!!, editingText)
                                     RemoteProtocol.FTP -> FtpClient.uploadText(profile, editingPath!!, editingText)
+                                    RemoteProtocol.SMB -> SmbClient.uploadText(profile, editingPath!!, editingText)
                                     else -> Result.failure(IllegalStateException())
                                 }
                                 saving = false
@@ -176,6 +209,11 @@ fun RemoteFilesScreen(
                         Text(profile.displayTitle(), style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text("${profile.protocol.label} · $currentPath", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
+                    TextButton(onClick = { uploadPicker.launch("*/*") }) { Text("Upload") }
+                    TextButton(onClick = { showQueue = true }) {
+                        val activeCount = transferTasks.count { it.status == TransferQueue.Status.RUNNING || it.status == TransferQueue.Status.QUEUED }
+                        Text(if (activeCount > 0) "Queue ($activeCount)" else "Queue")
+                    }
                     IconButton(onClick = { loadDir(currentPath) }) {
                         Icon(Icons.Filled.Refresh, contentDescription = "Refresh")
                     }
@@ -210,12 +248,16 @@ fun RemoteFilesScreen(
                             color = MaterialTheme.colorScheme.surfaceContainerHigh,
                             modifier = Modifier.fillMaxWidth().clickable {
                                 if (entry.isDir) {
+                                    if (currentPath.isNotBlank() && currentPath != entry.path) {
+                                        pathHistory = pathHistory + currentPath
+                                    }
                                     loadDir(entry.path)
                                 } else {
                                     scope.launch {
                                         val res = when (profile.protocol) {
                                             RemoteProtocol.WEBDAV -> WebDavClient.downloadText(profile, entry.path)
                                             RemoteProtocol.FTP -> FtpClient.downloadText(profile, entry.path)
+                                            RemoteProtocol.SMB -> SmbClient.downloadText(profile, entry.path)
                                             else -> Result.failure(IllegalStateException())
                                         }
                                         res.onSuccess {
@@ -251,6 +293,12 @@ fun RemoteFilesScreen(
                                         Text(formatBytes(entry.sizeBytes), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
                                 }
+                                if (!entry.isDir) {
+                                    TextButton(onClick = {
+                                        TransferQueue.enqueueDownload(context, profile, entry.path, entry.name)
+                                        Toast.makeText(context, "Queued download: ${entry.name}", Toast.LENGTH_SHORT).show()
+                                    }) { Text("Save") }
+                                }
                                 if (isMedia && profile.protocol == RemoteProtocol.WEBDAV) {
                                     IconButton(onClick = {
                                         val running = MediaServerService.state.value as? ServerState.Running
@@ -276,5 +324,44 @@ fun RemoteFilesScreen(
                 }
             }
         }
+    }
+
+    if (showQueue) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { showQueue = false },
+            title = { Text("Transfer Queue") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (transferTasks.isEmpty()) {
+                        Text("No transfers yet.", style = MaterialTheme.typography.bodySmall)
+                    } else {
+                        transferTasks.take(10).forEach { task ->
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Column(modifier = Modifier.padding(10.dp)) {
+                                    Text("${task.direction.name}: ${task.fileName}", style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(
+                                        if (task.error.isNotBlank()) "${task.status.name} · ${task.error}" else "${task.protocol.name} · ${task.status.name}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = if (task.status == TransferQueue.Status.FAILED) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (transferTasks.isNotEmpty()) {
+                        TextButton(onClick = { TransferQueue.clearCompleted() }) { Text("Clear") }
+                    }
+                    TextButton(onClick = { showQueue = false }) { Text("Close") }
+                }
+            },
+        )
     }
 }

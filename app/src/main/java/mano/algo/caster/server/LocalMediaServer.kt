@@ -17,11 +17,17 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
-import java.io.File
 import java.io.IOException
 import java.io.InputStream
+import java.io.PipedInputStream
+import java.io.PipedOutputStream
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.Executors
+import java.util.concurrent.SynchronousQueue
+import java.util.concurrent.ThreadFactory
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 
 /**
  * Embedded HTTP server for the phone's gallery.
@@ -57,13 +63,28 @@ class LocalMediaServer(
         setServerSocketFactory {
             object : java.net.ServerSocket() {
                 override fun accept(): java.net.Socket = super.accept().also { socket ->
-                    runCatching { socket.tcpNoDelay = true }
+                    runCatching {
+                        socket.tcpNoDelay = true
+                        socket.soTimeout = SOCKET_READ_TIMEOUT_MS
+                    }
                 }
             }
         }
     }
     private val indexHtml: String by lazy {
         appContext.assets.open("index.html").bufferedReader().use { it.readText() }
+    }
+    private val casterCss: String by lazy {
+        appContext.assets.open("caster.css").bufferedReader().use { it.readText() }
+    }
+    private val casterJs: String by lazy {
+        appContext.assets.open("caster.js").bufferedReader().use { it.readText() }
+    }
+    private val manifestJson: String by lazy {
+        appContext.assets.open("manifest.webmanifest").bufferedReader().use { it.readText() }
+    }
+    private val swJs: String by lazy {
+        appContext.assets.open("sw.js").bufferedReader().use { it.readText() }
     }
 
     override fun useGzipWhenAccepted(r: Response): Boolean =
@@ -90,7 +111,7 @@ class LocalMediaServer(
             // 200 rather than 204: NanoHTTPD always adds Content-Length, which Chrome rejects on a 204.
             return newFixedLengthResponse(Response.Status.OK, MIME_PLAINTEXT, "").apply {
                 addHeader("Access-Control-Allow-Methods", "GET, HEAD, POST, OPTIONS")
-                addHeader("Access-Control-Allow-Headers", "Range, Content-Type")
+                addHeader("Access-Control-Allow-Headers", "Range, Content-Type, Authorization, X-Caster-Key")
                 addHeader("Access-Control-Allow-Private-Network", "true")
                 addHeader("Access-Control-Max-Age", "600")
             }
@@ -107,7 +128,7 @@ class LocalMediaServer(
                 tooLargeUnauthenticatedBody(session)?.let { return it }
                 runCatching { session.parseBody(HashMap()) }
             }
-            return upnpControlContentDirectory(session)
+            return LocalMediaUpnpRoutes.controlContentDirectory(appContext, session)
         }
         if (path == "/upnp/control/cm") {
             if (method != Method.POST && method != Method.GET) return error(Response.Status.METHOD_NOT_ALLOWED, "method_not_allowed")
@@ -115,12 +136,19 @@ class LocalMediaServer(
                 tooLargeUnauthenticatedBody(session)?.let { return it }
                 runCatching { session.parseBody(HashMap()) }
             }
-            return upnpControlConnectionManager()
+            return LocalMediaUpnpRoutes.controlConnectionManager()
         }
-        if (method != Method.GET && method != Method.HEAD) return error(Response.Status.METHOD_NOT_ALLOWED, "method_not_allowed")
+        val isPostRoute = path in POST_ROUTES
+        if (method != Method.GET && method != Method.HEAD && !(method == Method.POST && isPostRoute)) {
+            return error(Response.Status.METHOD_NOT_ALLOWED, "method_not_allowed")
+        }
 
         when (path) {
             "/", "/index.html" -> return newFixedLengthResponse(Response.Status.OK, "text/html; charset=utf-8", indexHtml)
+            "/caster.css" -> return newFixedLengthResponse(Response.Status.OK, "text/css; charset=utf-8", casterCss)
+            "/caster.js" -> return newFixedLengthResponse(Response.Status.OK, "application/javascript; charset=utf-8", casterJs)
+            "/manifest.webmanifest" -> return newFixedLengthResponse(Response.Status.OK, "application/manifest+json; charset=utf-8", manifestJson)
+            "/sw.js" -> return newFixedLengthResponse(Response.Status.OK, "application/javascript; charset=utf-8", swJs)
             "/favicon.ico" -> return error(Response.Status.NOT_FOUND, "not_found") // not behind the token, so no 401 noise
             "/api/ping" -> return json(
                 JSONObject().put("app", "caster").put("name", Build.MODEL ?: "Android").put("id", ShareSettings.instanceId)
@@ -134,19 +162,20 @@ class LocalMediaServer(
             "/api/pc-remote/pair/status" -> return pcRemotePairStatus(session)
             "/api/pc-remote/pair/code" -> return pcRemotePairCode(session)
             "/api/speed" -> return speedChunk()
-            "/upnp/desc.xml" -> return upnpDeviceDescription()
-            "/upnp/cds.xml" -> return upnpContentDirectoryScpd()
-            "/upnp/cm.xml" -> return upnpConnectionManagerScpd()
+            "/upnp/desc.xml" -> return LocalMediaUpnpRoutes.deviceDescription()
+            "/upnp/cds.xml" -> return LocalMediaUpnpRoutes.contentDirectoryScpd()
+            "/upnp/cm.xml" -> return LocalMediaUpnpRoutes.connectionManagerScpd()
         }
 
         val isUpnpVideo = path.startsWith("/video/") && session.parameters["upnp"]?.firstOrNull() == "1"
-        val isPcRemote = path == "/api/pc-remote/events" &&
-            mano.algo.caster.remote.PcWifiFileBridge.isValidKey(appContext, session.parameters["k"]?.firstOrNull())
-        if (!isUpnpVideo && !isPcRemote && !PairingManager.isValid(session.parameters["t"]?.firstOrNull())) {
+        val pcKey = LocalMediaAuth.extractPcKey(session)
+        val isPcRemote = path in PC_REMOTE_ROUTES &&
+            mano.algo.caster.remote.PcWifiFileBridge.isValidKey(appContext, pcKey)
+        val token = LocalMediaAuth.extractToken(session)
+        if (!isUpnpVideo && !isPcRemote && !PairingManager.isValid(token)) {
             return error(Response.Status.UNAUTHORIZED, "unauthorized")
         }
         val kind = session.parameters["k"]?.firstOrNull() ?: "v"
-        val token = session.parameters["t"]?.firstOrNull()
         val query = session.parameters["q"]?.firstOrNull()
         val sort = session.parameters["sort"]?.firstOrNull()
         val bandwidthKbps = PairingManager.bandwidthLimitForToken(token)
@@ -156,6 +185,45 @@ class LocalMediaServer(
             path == "/api/remote" -> remote(session)
             path == "/api/remote/stream" -> remoteStream(session)
             path == "/api/pc-remote/events" -> pcRemoteEvents(session)
+            path == "/api/pc-remote/audio" -> {
+                val pcm = mano.algo.caster.remote.PcMicStreamer.drainPcm()
+                newFixedLengthResponse(Response.Status.OK, "application/octet-stream", java.io.ByteArrayInputStream(pcm), pcm.size.toLong())
+                    .apply { addHeader("Cache-Control", "no-store") }
+            }
+            path == "/api/pc-remote/screen" -> {
+                if (session.method == Method.POST) {
+                    val len = session.headers["content-length"]?.trim()?.toIntOrNull() ?: 0
+                    if (len in 1..2_000_000) {
+                        val buf = ByteArray(len)
+                        var read = 0
+                        while (read < len) {
+                            val r = session.inputStream.read(buf, read, len - read)
+                            if (r <= 0) break
+                            read += r
+                        }
+                        if (read > 0) mano.algo.caster.remote.PcReverseStream.pushScreenJpeg(buf.copyOf(read))
+                    }
+                    jsonText("""{"active":${mano.algo.caster.remote.PcReverseStream.screenActive.value}}""")
+                } else {
+                    jsonText("""{"active":${mano.algo.caster.remote.PcReverseStream.screenActive.value}}""")
+                }
+            }
+            path == "/api/pc-remote/pc-audio" -> {
+                if (session.method == Method.POST) {
+                    val len = session.headers["content-length"]?.trim()?.toIntOrNull() ?: 0
+                    if (len in 1..256_000) {
+                        val buf = ByteArray(len)
+                        var read = 0
+                        while (read < len) {
+                            val r = session.inputStream.read(buf, read, len - read)
+                            if (r <= 0) break
+                            read += r
+                        }
+                        if (read > 0) mano.algo.caster.remote.PcReverseStream.pushPcPcm(buf.copyOf(read))
+                    }
+                }
+                jsonText("""{"active":${mano.algo.caster.remote.PcReverseStream.audioActive.value}}""")
+            }
             path == "/api/resume" -> resumeList(token)
             path == "/api/playlists" -> playlists(session)
             path == "/api/party" -> jsonText(WatchPartyManager.state.value.toJson().toString())
@@ -165,6 +233,13 @@ class LocalMediaServer(
             path == "/api/mirror/status" -> jsonText("""{"active":${LiveMirrorServer.active.value}}""")
             path == "/mirror" -> serveMirrorPage(token)
             path == "/api/upload" -> handleUpload(session, token)
+            path == "/api/zip" -> serveZip(session, token, kind)
+            path == "/api/live.mp4" -> {
+                if (!LiveMirrorServer.active.value) return error(Response.Status.NOT_FOUND, "mirror_off")
+                val stream = LiveMirrorServer.openMp4Stream { PairingManager.isValid(token) && LiveMirrorServer.active.value }
+                newChunkedResponse(Response.Status.OK, "video/mp4", stream)
+                    .apply { addHeader("Cache-Control", "no-store") }
+            }
             path == "/api/live.mjpeg" -> {
                 if (!LiveMirrorServer.active.value) return error(Response.Status.NOT_FOUND, "mirror_off")
                 val stream = LiveMirrorServer.openMjpegStream { PairingManager.isValid(token) && LiveMirrorServer.active.value }
@@ -231,15 +306,19 @@ class LocalMediaServer(
         val html = """<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Caster Live Mirror</title>
 <style>html,body{margin:0;height:100%;background:#07090e;color:#e5e7eb;font-family:system-ui,sans-serif;display:flex;align-items:center;justify-content:center;overflow:hidden}
-img{max-width:100vw;max-height:100vh;object-fit:contain;display:block}
+img,video{max-width:100vw;max-height:100vh;object-fit:contain;display:block}
 .msg{position:fixed;bottom:16px;left:50%;transform:translateX(-50%);background:rgba(15,23,42,.85);padding:8px 16px;border-radius:999px;font-size:13px;border:1px solid rgba(255,255,255,.12)}</style>
 </head><body>
+<video id="vid" autoplay playsinline hidden></video>
 <img id="v" src="/api/live.mjpeg?t=${safeToken}" alt="Live Mirror"/>
 <div id="s" class="msg">Live Mirror</div>
 <script>
-const img=document.getElementById('v'),s=document.getElementById('s');
-img.onload=()=>{s.style.display='none'};
-img.onerror=()=>{s.style.display='block';s.textContent='Waiting for Live Mirrorâ€¦';setTimeout(()=>{img.src='/api/live.mjpeg?t=${safeToken}&r='+Date.now()},1500)};
+const vid=document.getElementById('vid'),img=document.getElementById('v'),s=document.getElementById('s');
+vid.src='/api/live.mp4?t=${safeToken}';
+vid.onplaying=()=>{img.hidden=true;vid.hidden=false;s.style.display='none'};
+vid.onerror=()=>{vid.hidden=true;img.hidden=false};
+img.onload=()=>{if(vid.hidden)s.style.display='none'};
+img.onerror=()=>{if(vid.hidden){s.style.display='block';s.textContent='Waiting for Live Mirrorâ€¦';setTimeout(()=>{img.src='/api/live.mjpeg?t=${safeToken}&r='+Date.now()},1500)}};
 </script></body></html>"""
         return newFixedLengthResponse(Response.Status.OK, "text/html; charset=utf-8", html)
             .apply { addHeader("Cache-Control", "no-store") }
@@ -252,7 +331,10 @@ img.onerror=()=>{s.style.display='block';s.textContent='Waiting for Live Mirrorâ
             val text = session.parameters["text"]?.firstOrNull()
                 ?: files["postData"]?.let { runCatching { org.json.JSONObject(it).optString("text", "") }.getOrDefault("") }
                 ?: ""
-            if (text.isNotBlank()) ClipboardSync.push(text, "Browser")
+            if (text.isNotBlank()) {
+                val source = if (PairingManager.isValid(token)) "Browser" else "PC App"
+                ClipboardSync.push(text, source)
+            }
             return jsonText("""{"ok":true}""")
         }
         val entry = ClipboardSync.latest.value
@@ -270,8 +352,9 @@ img.onerror=()=>{s.style.display='block';s.textContent='Waiting for Live Mirrorâ
         if (!rawUrl.startsWith("http://", ignoreCase = true) && !rawUrl.startsWith("https://", ignoreCase = true)) {
             return error(Response.Status.BAD_REQUEST, "unsupported_scheme")
         }
+        var conn: java.net.HttpURLConnection? = null
         return try {
-            val conn = (java.net.URL(rawUrl).openConnection() as java.net.HttpURLConnection).apply {
+            val c = (java.net.URL(rawUrl).openConnection() as java.net.HttpURLConnection).apply {
                 connectTimeout = 8_000
                 readTimeout = 20_000
                 instanceFollowRedirects = true
@@ -280,23 +363,37 @@ img.onerror=()=>{s.style.display='block';s.textContent='Waiting for Live Mirrorâ
                     setRequestProperty("Authorization", it)
                 }
             }
-            val code = conn.responseCode
+            conn = c
+            val code = c.responseCode
             val status = when (code) {
                 206 -> Response.Status.PARTIAL_CONTENT
                 in 200..299 -> Response.Status.OK
-                else -> return error(Response.Status.BAD_REQUEST, "upstream_$code")
+                else -> {
+                    c.disconnect()
+                    return error(Response.Status.BAD_REQUEST, "upstream_$code")
+                }
             }
-            val mime = conn.contentType?.substringBefore(';')?.trim()?.ifBlank { null } ?: "video/mp4"
-            val len = conn.contentLengthLong
+            val mime = c.contentType?.substringBefore(';')?.trim()?.ifBlank { null } ?: "video/mp4"
+            val len = c.contentLengthLong
+            val stream = object : java.io.FilterInputStream(c.inputStream) {
+                override fun close() {
+                    try {
+                        super.close()
+                    } finally {
+                        c.disconnect()
+                    }
+                }
+            }
             val resp = if (len > 0) {
-                newFixedLengthResponse(status, mime, conn.inputStream, len)
+                newFixedLengthResponse(status, mime, stream, len)
             } else {
-                newChunkedResponse(status, mime, conn.inputStream)
+                newChunkedResponse(status, mime, stream)
             }
-            conn.getHeaderField("Content-Range")?.let { resp.addHeader("Content-Range", it) }
+            c.getHeaderField("Content-Range")?.let { resp.addHeader("Content-Range", it) }
             resp.addHeader("Accept-Ranges", "bytes")
             resp
         } catch (e: Exception) {
+            conn?.disconnect()
             error(Response.Status.INTERNAL_ERROR, e.message ?: "relay_failed")
         }
     }
@@ -326,19 +423,27 @@ img.onerror=()=>{s.style.display='block';s.textContent='Waiting for Live Mirrorâ
 
     private fun pairStatus(id: String): Response {
         val body = JSONObject()
+        var approvedToken: String? = null
         when (val status = PairingManager.status(id)) {
             PairStatus.Pending -> body.put("status", "pending")
-            is PairStatus.Approved -> body.put("status", "approved").put("token", status.token)
-                .put("allow_download", ShareSettings.state.value.allowDownload)
+            is PairStatus.Approved -> {
+                approvedToken = status.token
+                body.put("status", "approved").put("token", status.token)
+                    .put("allow_download", ShareSettings.state.value.allowDownload)
+            }
             PairStatus.Denied -> body.put("status", "denied")
             PairStatus.Expired -> body.put("status", "expired")
             PairStatus.Unknown -> return error(Response.Status.NOT_FOUND, "unknown_request")
         }
-        return json(body)
+        return json(body).also { res ->
+            if (approvedToken != null) {
+                LocalMediaAuth.attachTokenCookie(res, approvedToken, secure = ShareSettings.state.value.useHttps)
+            }
+        }
     }
 
     private fun pairDisconnect(session: IHTTPSession): Response {
-        val token = session.parameters["t"]?.firstOrNull()
+        val token = LocalMediaAuth.extractToken(session)
         if (token != null) {
             PairingManager.revokeByToken(token)
         }
@@ -628,7 +733,11 @@ img.onerror=()=>{s.style.display='block';s.textContent='Waiting for Live Mirrorâ
                         }
                     } catch (e: Exception) {
                         null
-                    } ?: return error(Response.Status.NOT_FOUND, "not_found")
+                    }
+                    if (bitmap == null) {
+                        thumbCache.put(key, ByteArray(0))
+                        return error(Response.Status.NOT_FOUND, "not_found")
+                    }
                     try {
                         ByteArrayOutputStream(24 * 1024).also { bitmap.compress(Bitmap.CompressFormat.JPEG, 78, it) }
                             .toByteArray().also { thumbCache.put(key, it) }
@@ -640,6 +749,7 @@ img.onerror=()=>{s.style.display='block';s.textContent='Waiting for Live Mirrorâ
                 decodeGate.release()
             }
         }
+        if (bytes.isEmpty()) return error(Response.Status.NOT_FOUND, "not_found")
         return newFixedLengthResponse(Response.Status.OK, "image/jpeg", ByteArrayInputStream(bytes), bytes.size.toLong())
             .apply { addHeader("Cache-Control", "private, max-age=86400") }
     }
@@ -688,14 +798,28 @@ img.onerror=()=>{s.style.display='block';s.textContent='Waiting for Live Mirrorâ
         val p = session.parameters
         val action = p["action"]?.firstOrNull().orEmpty()
         val label = PairingManager.clientOf(token)?.second ?: "Guest"
-        when (action) {
-            "stop" -> WatchPartyManager.stop()
+        val allowed = when (action) {
+            "stop" -> WatchPartyManager.stop(label)
+            "lock" -> WatchPartyManager.setHostLocked(true, label)
+            "unlock" -> WatchPartyManager.setHostLocked(false, label)
+            "react" -> {
+                val emoji = p["emoji"]?.firstOrNull().orEmpty()
+                WatchPartyManager.react(emoji, label)
+                true
+            }
+            "chat" -> {
+                val msg = p["msg"]?.firstOrNull().orEmpty()
+                WatchPartyManager.sendChat(msg, label)
+                true
+            }
             "start" -> {
                 val mid = p["mid"]?.firstOrNull()?.toLongOrNull() ?: return error(Response.Status.BAD_REQUEST, "missing_id")
                 val kind = p["mk"]?.firstOrNull() ?: "v"
                 val name = p["mname"]?.firstOrNull().orEmpty()
                 val pos = p["pos"]?.firstOrNull()?.toDoubleOrNull() ?: 0.0
-                WatchPartyManager.start(mid, kind, name, label, pos)
+                val locked = p["locked"]?.firstOrNull() == "1"
+                WatchPartyManager.start(mid, kind, name, label, pos, locked)
+                true
             }
             else -> {
                 val pos = p["pos"]?.firstOrNull()?.toDoubleOrNull() ?: 0.0
@@ -706,6 +830,7 @@ img.onerror=()=>{s.style.display='block';s.textContent='Waiting for Live Mirrorâ
                 WatchPartyManager.sync(pos, playing, mid, kind, name, label)
             }
         }
+        if (!allowed) return error(Response.Status.FORBIDDEN, "host_locked")
         return jsonText(WatchPartyManager.state.value.toJson().toString())
     }
 
@@ -716,7 +841,7 @@ img.onerror=()=>{s.style.display='block';s.textContent='Waiting for Live Mirrorâ
         val mime = session.headers["content-type"] ?: "application/octet-stream"
         val length = session.headers["content-length"]?.trim()?.toLongOrNull() ?: -1L
         if (length > 2L * 1024 * 1024 * 1024) return error(PAYLOAD_TOO_LARGE, "too_large")
-        val from = PairingManager.clientOf(token)?.second ?: "Browser"
+        val from = PairingManager.clientOf(token)?.second ?: "PC App"
         return try {
             val rec = FileDropManager.saveUpload(appContext, name, mime, from, session.inputStream, length)
             jsonText(JSONObject().apply {
@@ -729,6 +854,62 @@ img.onerror=()=>{s.style.display='block';s.textContent='Waiting for Live Mirrorâ
         } catch (e: Exception) {
             Log.w(TAG, "Upload failed", e)
             error(Response.Status.INTERNAL_ERROR, "upload_failed")
+        }
+    }
+
+    private fun serveZip(session: IHTTPSession, token: String?, kind: String): Response {
+        if (!ShareSettings.state.value.allowDownload) {
+            return error(Response.Status.FORBIDDEN, "downloads_disabled")
+        }
+        val ids = ZipStreamHelper.parseIdList(session.parameters["ids"]?.firstOrNull())
+        if (ids.isEmpty()) return error(Response.Status.BAD_REQUEST, "no_ids")
+        val items = ids.mapNotNull { id ->
+            val uri = mediaUri(id.toString(), kind, token) ?: return@mapNotNull null
+            val displayName = nameCache.get(id) ?: runCatching {
+                appContext.contentResolver.query(
+                    uri,
+                    arrayOf(MediaStore.MediaColumns.DISPLAY_NAME),
+                    null,
+                    null,
+                    null,
+                )?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
+            }.getOrNull()?.also { nameCache.put(id, it) }
+            uri to (displayName ?: "item_$id")
+        }
+        if (items.isEmpty()) return error(Response.Status.NOT_FOUND, "not_found")
+        val pipeIn = PipedInputStream(64 * 1024)
+        val pipeOut = PipedOutputStream(pipeIn)
+        val resolver = appContext.contentResolver
+        Thread({
+            try {
+                ZipOutputStream(pipeOut).use { zos ->
+                    zos.setLevel(1)
+                    val used = HashSet<String>()
+                    val buf = ByteArray(64 * 1024)
+                    for ((uri, rawName) in items) {
+                        if (!PairingManager.isValid(token)) break
+                        val entryName = ZipStreamHelper.deduplicateEntryName(rawName, used)
+                        val input = runCatching { resolver.openInputStream(uri) }.getOrNull() ?: continue
+                        input.use { stream ->
+                            zos.putNextEntry(ZipEntry(entryName))
+                            while (true) {
+                                val n = stream.read(buf)
+                                if (n <= 0) break
+                                zos.write(buf, 0, n)
+                            }
+                            zos.closeEntry()
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Zip stream failed", e)
+            } finally {
+                runCatching { pipeOut.close() }
+            }
+        }, "caster-zip").apply { isDaemon = true }.start()
+        return newChunkedResponse(Response.Status.OK, "application/zip", pipeIn).apply {
+            addHeader("Content-Disposition", "attachment; filename=\"caster-media.zip\"")
+            addHeader("Cache-Control", "no-store")
         }
     }
 
@@ -807,12 +988,13 @@ img.onerror=()=>{s.style.display='block';s.textContent='Waiting for Live Mirrorâ
     private fun pcRemoteEvents(session: IHTTPSession): Response {
         val name = session.parameters["name"]?.firstOrNull()?.takeIf { it.isNotBlank() } ?: "PC App"
         val ip = session.remoteIpAddress?.takeIf { it.isNotBlank() }.orEmpty()
-        val pcId = "$ip|$name"
+        val pcId = session.parameters["id"]?.firstOrNull()?.takeIf { it.isNotBlank() } ?: "$ip|$name"
         if (session.parameters["bye"]?.firstOrNull() == "1") {
             mano.algo.caster.remote.PcWifiFileBridge.markStopped(pcId)
             return json(JSONObject().put("commands", JSONArray()))
         }
-        mano.algo.caster.remote.PcWifiFileBridge.markAlive(pcId, name, ip)
+        val os = session.parameters["os"]?.firstOrNull().orEmpty()
+        mano.algo.caster.remote.PcWifiFileBridge.markAlive(pcId, name, ip, os)
         val cmds = mano.algo.caster.remote.PcWifiFileBridge.drainOrWait(pcId, 5_000L)
         val arr = JSONArray()
         cmds.forEach { arr.put(it) }
@@ -920,7 +1102,7 @@ img.onerror=()=>{s.style.display='block';s.textContent='Waiting for Live Mirrorâ
         val length = fileLength(afd)
         if (length < 0) {
             if (head) { afd.closeQuietly(); return mediaHeaders(newFixedLengthResponse(Response.Status.OK, mime, "")) }
-            val raw = afd.createInputStream()
+            val raw = java.io.BufferedInputStream(afd.createInputStream(), 64 * 1024)
             val stream = if (bandwidthKbps > 0) ThrottledInputStream(raw, bandwidthKbps) else raw
             return mediaHeaders(newChunkedResponse(Response.Status.OK, mime, stream))
         }
@@ -1091,9 +1273,20 @@ img.onerror=()=>{s.style.display='block';s.textContent='Waiting for Live Mirrorâ
         }
     }
 
-    /** Hands each connection to a cached thread pool and remembers them so [closeAll] can stop everything. */
+    /** Hands each connection to a bounded thread pool and remembers them so [closeAll] can stop everything. */
     private class PoolRunner : NanoHTTPD.AsyncRunner {
-        private val pool = Executors.newCachedThreadPool { task -> Thread(task, "caster-http").apply { isDaemon = true } }
+        private val threadFactory = ThreadFactory { task ->
+            Thread(task, "caster-http").apply { isDaemon = true }
+        }
+        private val pool = ThreadPoolExecutor(
+            4,
+            MAX_CONNECTIONS,
+            30L,
+            TimeUnit.SECONDS,
+            SynchronousQueue(),
+            threadFactory,
+            ThreadPoolExecutor.AbortPolicy(),
+        )
         private val running = ConcurrentHashMap.newKeySet<NanoHTTPD.ClientHandler>()
 
         override fun closeAll() {
@@ -1106,16 +1299,17 @@ img.onerror=()=>{s.style.display='block';s.textContent='Waiting for Live Mirrorâ
         }
 
         override fun exec(clientHandler: NanoHTTPD.ClientHandler) {
-            if (running.size >= MAX_CONNECTIONS) { // more than any player needs: drop the extra instead of starting another thread
-                clientHandler.close()
-                return
+            synchronized(running) {
+                if (running.size >= MAX_CONNECTIONS) { // more than any player needs: drop the extra instead of starting another thread
+                    clientHandler.close()
+                    return
+                }
+                running.add(clientHandler)
             }
-            running.add(clientHandler)
             try {
                 pool.execute(clientHandler)
             } catch (e: java.util.concurrent.RejectedExecutionException) {
-                // Raced with stop(): the pool is already shut down. Drop this connection instead of throwing on the
-                // accept thread, which has no handler and would end the whole app.
+                // Raced with stop() or pool saturated: drop cleanly instead of throwing on the accept thread.
                 running.remove(clientHandler)
                 clientHandler.close()
             }
@@ -1129,7 +1323,22 @@ img.onerror=()=>{s.style.display='block';s.textContent='Waiting for Live Mirrorâ
         /** UPnP control requests are small SOAP envelopes. */
         const val MAX_UNAUTH_BODY = 16 * 1024L
         const val SPEED_TEST_BYTES = 4L * 1024 * 1024
+        const val SOCKET_READ_TIMEOUT_MS = 30_000
         val CLIENT_ID_REGEX = Regex("[A-Za-z0-9]{8,40}")
+        val PC_REMOTE_ROUTES = setOf(
+            "/api/pc-remote/events",
+            "/api/pc-remote/audio",
+            "/api/pc-remote/screen",
+            "/api/pc-remote/pc-audio",
+            "/api/clipboard",
+            "/api/upload",
+        )
+        val POST_ROUTES = setOf(
+            "/api/pc-remote/screen",
+            "/api/pc-remote/pc-audio",
+            "/api/clipboard",
+            "/api/upload",
+        )
         const val MAX_CONNECTIONS = 128
         const val CHECK_EVERY_BYTES = 512L * 1024
         const val READ_AHEAD_BYTES = 256L * 1024
@@ -1157,170 +1366,4 @@ img.onerror=()=>{s.style.display='block';s.textContent='Waiting for Live Mirrorâ
             try { close() } catch (_: IOException) { }
         }
     }
-
-    private fun upnpDeviceDescription(): Response {
-        val name = ShareSettings.state.value.hostname.ifEmpty { Build.MODEL ?: "Caster" }
-        val xml = """<?xml version="1.0" encoding="utf-8"?>
-<root xmlns="urn:schemas-upnp-org:device-1-0">
-  <specVersion><major>1</major><minor>0</minor></specVersion>
-  <device>
-    <deviceType>urn:schemas-upnp-org:device:MediaServer:1</deviceType>
-    <friendlyName>Caster ($name)</friendlyName>
-    <manufacturer>Caster</manufacturer>
-    <modelName>Caster DLNA Media Server</modelName>
-    <UDN>uuid:${ShareSettings.instanceId}</UDN>
-    <serviceList>
-      <service>
-        <serviceType>urn:schemas-upnp-org:service:ContentDirectory:1</serviceType>
-        <serviceId>urn:upnp-org:serviceId:ContentDirectory</serviceId>
-        <SCPDURL>/upnp/cds.xml</SCPDURL>
-        <controlURL>/upnp/control/cds</controlURL>
-        <eventSubURL>/upnp/event/cds</eventSubURL>
-      </service>
-      <service>
-        <serviceType>urn:schemas-upnp-org:service:ConnectionManager:1</serviceType>
-        <serviceId>urn:upnp-org:serviceId:ConnectionManager</serviceId>
-        <SCPDURL>/upnp/cm.xml</SCPDURL>
-        <controlURL>/upnp/control/cm</controlURL>
-        <eventSubURL>/upnp/event/cm</eventSubURL>
-      </service>
-    </serviceList>
-  </device>
-</root>"""
-        return newFixedLengthResponse(Response.Status.OK, "text/xml; charset=utf-8", xml)
-    }
-
-    private fun upnpContentDirectoryScpd(): Response {
-        val xml = """<?xml version="1.0" encoding="utf-8"?>
-<scpd xmlns="urn:schemas-upnp-org:service-1-0">
-  <specVersion><major>1</major><minor>0</minor></specVersion>
-  <actionList>
-    <action>
-      <name>Browse</name>
-      <argumentList>
-        <argument><name>ObjectID</name><direction>in</direction><relatedStateVariable>A_ARG_TYPE_ObjectID</relatedStateVariable></argument>
-        <argument><name>BrowseFlag</name><direction>in</direction><relatedStateVariable>A_ARG_TYPE_BrowseFlag</relatedStateVariable></argument>
-        <argument><name>Filter</name><direction>in</direction><relatedStateVariable>A_ARG_TYPE_Filter</relatedStateVariable></argument>
-        <argument><name>StartingIndex</name><direction>in</direction><relatedStateVariable>A_ARG_TYPE_Index</relatedStateVariable></argument>
-        <argument><name>RequestedCount</name><direction>in</direction><relatedStateVariable>A_ARG_TYPE_Count</relatedStateVariable></argument>
-        <argument><name>SortCriteria</name><direction>in</direction><relatedStateVariable>A_ARG_TYPE_SortCriteria</relatedStateVariable></argument>
-        <argument><name>Result</name><direction>out</direction><relatedStateVariable>A_ARG_TYPE_Result</relatedStateVariable></argument>
-        <argument><name>NumberReturned</name><direction>out</direction><relatedStateVariable>A_ARG_TYPE_Count</relatedStateVariable></argument>
-        <argument><name>TotalMatches</name><direction>out</direction><relatedStateVariable>A_ARG_TYPE_Count</relatedStateVariable></argument>
-        <argument><name>UpdateID</name><direction>out</direction><relatedStateVariable>A_ARG_TYPE_UpdateID</relatedStateVariable></argument>
-      </argumentList>
-    </action>
-    <action><name>GetSystemUpdateID</name><argumentList><argument><name>Id</name><direction>out</direction><relatedStateVariable>SystemUpdateID</relatedStateVariable></argument></argumentList></action>
-    <action><name>GetSortCapabilities</name><argumentList><argument><name>SortCaps</name><direction>out</direction><relatedStateVariable>SortCapabilities</relatedStateVariable></argument></argumentList></action>
-    <action><name>GetSearchCapabilities</name><argumentList><argument><name>SearchCaps</name><direction>out</direction><relatedStateVariable>SearchCapabilities</relatedStateVariable></argument></argumentList></action>
-  </actionList>
-  <serviceStateTable>
-    <stateVariable sendEvents="no"><name>A_ARG_TYPE_ObjectID</name><dataType>string</dataType></stateVariable>
-    <stateVariable sendEvents="no"><name>A_ARG_TYPE_Result</name><dataType>string</dataType></stateVariable>
-    <stateVariable sendEvents="no"><name>A_ARG_TYPE_BrowseFlag</name><dataType>string</dataType></stateVariable>
-    <stateVariable sendEvents="no"><name>A_ARG_TYPE_Filter</name><dataType>string</dataType></stateVariable>
-    <stateVariable sendEvents="no"><name>A_ARG_TYPE_SortCriteria</name><dataType>string</dataType></stateVariable>
-    <stateVariable sendEvents="no"><name>A_ARG_TYPE_Index</name><dataType>ui4</dataType></stateVariable>
-    <stateVariable sendEvents="no"><name>A_ARG_TYPE_Count</name><dataType>ui4</dataType></stateVariable>
-    <stateVariable sendEvents="no"><name>A_ARG_TYPE_UpdateID</name><dataType>ui4</dataType></stateVariable>
-    <stateVariable sendEvents="no"><name>SortCapabilities</name><dataType>string</dataType></stateVariable>
-    <stateVariable sendEvents="no"><name>SearchCapabilities</name><dataType>string</dataType></stateVariable>
-    <stateVariable sendEvents="yes"><name>SystemUpdateID</name><dataType>ui4</dataType></stateVariable>
-  </serviceStateTable>
-</scpd>"""
-        return newFixedLengthResponse(Response.Status.OK, "text/xml; charset=utf-8", xml)
-    }
-
-    private fun upnpConnectionManagerScpd(): Response {
-        val xml = """<?xml version="1.0" encoding="utf-8"?>
-<scpd xmlns="urn:schemas-upnp-org:service-1-0">
-  <specVersion><major>1</major><minor>0</minor></specVersion>
-  <actionList>
-    <action>
-      <name>GetProtocolInfo</name>
-      <argumentList>
-        <argument><name>Source</name><direction>out</direction><relatedStateVariable>SourceProtocolInfo</relatedStateVariable></argument>
-        <argument><name>Sink</name><direction>out</direction><relatedStateVariable>SinkProtocolInfo</relatedStateVariable></argument>
-      </argumentList>
-    </action>
-    <action>
-      <name>GetCurrentConnectionIDs</name>
-      <argumentList>
-        <argument><name>ConnectionIDs</name><direction>out</direction><relatedStateVariable>CurrentConnectionIDs</relatedStateVariable></argument>
-      </argumentList>
-    </action>
-  </actionList>
-  <serviceStateTable>
-    <stateVariable sendEvents="yes"><name>SourceProtocolInfo</name><dataType>string</dataType></stateVariable>
-    <stateVariable sendEvents="yes"><name>SinkProtocolInfo</name><dataType>string</dataType></stateVariable>
-    <stateVariable sendEvents="yes"><name>CurrentConnectionIDs</name><dataType>string</dataType></stateVariable>
-  </serviceStateTable>
-</scpd>"""
-        return newFixedLengthResponse(Response.Status.OK, "text/xml; charset=utf-8", xml)
-    }
-
-    private fun upnpControlConnectionManager(): Response {
-        val soap = """<?xml version="1.0" encoding="utf-8"?>
-<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/">
-  <s:Body>
-    <u:GetProtocolInfoResponse xmlns:u="urn:schemas-upnp-org:service:ConnectionManager:1">
-      <Source>http-get:*:video/mp4:*,http-get:*:video/*:*,http-get:*:audio/*:*</Source>
-      <Sink></Sink>
-    </u:GetProtocolInfoResponse>
-  </s:Body>
-</s:Envelope>"""
-        return newFixedLengthResponse(Response.Status.OK, "text/xml; charset=utf-8", soap)
-    }
-
-    private fun upnpControlContentDirectory(session: IHTTPSession): Response {
-        val host = session.headers["host"] ?: "127.0.0.1"
-        val didlItems = StringBuilder()
-        var count = 0
-        try {
-            val projection = arrayOf(
-                MediaStore.MediaColumns._ID,
-                MediaStore.MediaColumns.DISPLAY_NAME,
-                MediaStore.MediaColumns.SIZE,
-                MediaStore.Video.Media.BUCKET_ID,
-            )
-            appContext.contentResolver.query(
-                MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
-                projection, null, null, "${MediaStore.MediaColumns.DATE_ADDED} DESC",
-            )?.use { c ->
-                val bucketCol = c.getColumnIndex(MediaStore.Video.Media.BUCKET_ID)
-                while (c.moveToNext() && count < 100) {
-                    val id = c.getLong(0)
-                    val bucket = if (bucketCol >= 0) c.getLong(bucketCol) else null
-                    if (!ShareSettings.isAllowed(id, bucket)) continue
-                    val name = escapeXml(c.getString(1) ?: "video_$id")
-                    val size = c.getLong(2)
-                    didlItems.append(
-                        """<item id="$id" parentID="0" restricted="1"><dc:title>$name</dc:title><upnp:class>object.item.videoItem</upnp:class><res protocolInfo="http-get:*:video/mp4:*" size="$size">http://${escapeXml(host)}/video/$id?upnp=1</res></item>""",
-                    )
-                    count++
-                }
-            }
-        } catch (_: Exception) {}
-
-        val didlEscaped = escapeXml(
-            "<DIDL-Lite xmlns=\"urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\" xmlns:upnp=\"urn:schemas-upnp-org:metadata-1-0/upnp/\">" +
-                didlItems.toString() + "</DIDL-Lite>",
-        )
-
-        val soap = """<?xml version="1.0" encoding="utf-8"?>
-<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/">
-  <s:Body>
-    <u:BrowseResponse xmlns:u="urn:schemas-upnp-org:service:ContentDirectory:1">
-      <Result>$didlEscaped</Result>
-      <NumberReturned>$count</NumberReturned>
-      <TotalMatches>$count</TotalMatches>
-      <UpdateID>1</UpdateID>
-    </u:BrowseResponse>
-  </s:Body>
-</s:Envelope>"""
-        return newFixedLengthResponse(Response.Status.OK, "text/xml; charset=utf-8", soap)
-    }
-
-    private fun escapeXml(text: String): String =
-        text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
 }

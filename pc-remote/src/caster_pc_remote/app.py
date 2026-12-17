@@ -1,15 +1,20 @@
 """Caster — standalone desktop receiver matching Caster mobile style, code pairing, and instant dynamic QR."""
 
+import base64
 import concurrent.futures
 import ctypes
+import hashlib
+import hmac
 import http.client
 import http.server
 import json
 import math
+import mimetypes
 import os
 import platform
 import secrets
 import socket
+import ssl
 import sys
 import threading
 import time
@@ -20,6 +25,7 @@ from pathlib import Path
 
 from caster_pc_remote.input_backend import create_backend, execute_command
 from caster_pc_remote.qr import encode_qr
+from caster_pc_remote.screen_capture import ScreenCapturer
 
 
 def resource_path(filename: str) -> Path:
@@ -35,11 +41,49 @@ def config_path() -> Path:
     return Path.home() / ".config" / "caster" / "config.json"
 
 
+def _machine_key() -> bytes:
+    raw = f"{platform.node()}:{os.path.expanduser('~')}:caster-pc-remote".encode("utf-8")
+    return hashlib.sha256(raw).digest()
+
+
+def _encrypt_secret(plain: str) -> str:
+    if not plain:
+        return ""
+    key = _machine_key()
+    nonce = secrets.token_bytes(16)
+    stream = hashlib.sha256(key + nonce).digest()
+    data = plain.encode("utf-8")
+    ct = bytes(b ^ stream[i % len(stream)] for i, b in enumerate(data))
+    tag = hmac.new(key, nonce + ct, hashlib.sha256).digest()[:16]
+    return "enc:v1:" + base64.urlsafe_b64encode(nonce + tag + ct).decode("ascii")
+
+
+def _decrypt_secret(val: str) -> str:
+    if not val:
+        return ""
+    if not val.startswith("enc:v1:"):
+        return val
+    try:
+        raw = base64.urlsafe_b64decode(val[7:].encode("ascii"))
+        nonce, tag, ct = raw[:16], raw[16:32], raw[32:]
+        key = _machine_key()
+        expected = hmac.new(key, nonce + ct, hashlib.sha256).digest()[:16]
+        if not hmac.compare_digest(tag, expected):
+            return ""
+        stream = hashlib.sha256(key + nonce).digest()
+        return bytes(b ^ stream[i % len(stream)] for i, b in enumerate(ct)).decode("utf-8")
+    except Exception:
+        return ""
+
+
 def load_config() -> dict:
     p = config_path()
     if p.exists():
         try:
-            return json.loads(p.read_text(encoding="utf-8"))
+            cfg = json.loads(p.read_text(encoding="utf-8"))
+            if "auth_key" in cfg:
+                cfg["auth_key"] = _decrypt_secret(cfg["auth_key"])
+            return cfg
         except Exception:
             pass
     return {}
@@ -48,7 +92,15 @@ def load_config() -> dict:
 def save_config(cfg: dict):
     p = config_path()
     p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+    out = dict(cfg)
+    if out.get("auth_key"):
+        out["auth_key"] = _encrypt_secret(out["auth_key"])
+    p.write_text(json.dumps(out, indent=2), encoding="utf-8")
+    if platform.system() != "Windows":
+        try:
+            os.chmod(p, 0o600)
+        except Exception:
+            pass
 
 
 def get_local_ip() -> str:
@@ -101,6 +153,7 @@ class QrPairServer:
     def __init__(self, on_qr_connected):
         self.on_qr_connected = on_qr_connected
         self.secret = secrets.token_urlsafe(12)
+        self.paired_auth_key = ""
         self.port = 0
         self._server: http.server.ThreadingHTTPServer | None = None
 
@@ -117,11 +170,90 @@ class QrPairServer:
 
             def do_GET(self):
                 parsed = urllib.parse.urlparse(self.path)
+                qs = urllib.parse.parse_qs(parsed.query)
+                if parsed.path == "/pc-media/list":
+                    key = self.headers.get("X-Caster-Key") or qs.get("secret", [""])[0]
+                    if key != outer.secret and key != outer.paired_auth_key:
+                        self.send_response(401)
+                        self.end_headers()
+                        return
+                    items = []
+                    roots = [
+                        ("v", Path.home() / "Videos", {".mp4", ".mkv", ".webm", ".mov", ".avi"}),
+                        ("a", Path.home() / "Music", {".mp3", ".flac", ".wav", ".m4a", ".ogg"}),
+                        ("i", Path.home() / "Pictures", {".jpg", ".jpeg", ".png", ".webp", ".gif"}),
+                    ]
+                    for kind, root, exts in roots:
+                        if not root.exists():
+                            continue
+                        for f in sorted(root.rglob("*")):
+                            if len(items) >= 200:
+                                break
+                            if f.is_file() and f.suffix.lower() in exts:
+                                try:
+                                    st = f.stat()
+                                    items.append({
+                                        "kind": kind,
+                                        "name": f.name,
+                                        "path": str(f),
+                                        "size": st.st_size,
+                                    })
+                                except Exception:
+                                    pass
+                    payload = json.dumps({"items": items}).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json; charset=utf-8")
+                    self.send_header("Content-Length", str(len(payload)))
+                    self.end_headers()
+                    self.wfile.write(payload)
+                    return
+
+                if parsed.path == "/pc-media/file":
+                    key = self.headers.get("X-Caster-Key") or qs.get("secret", [""])[0]
+                    if key != outer.secret and key != outer.paired_auth_key:
+                        self.send_response(401)
+                        self.end_headers()
+                        return
+                    req_path = Path(qs.get("path", [""])[0]).resolve()
+                    allowed_roots = [(Path.home() / d).resolve() for d in ("Videos", "Music", "Pictures")]
+                    if not req_path.is_file() or not any(str(req_path).startswith(str(r)) for r in allowed_roots):
+                        self.send_response(403)
+                        self.end_headers()
+                        return
+                    size = req_path.stat().st_size
+                    mime = mimetypes.guess_type(str(req_path))[0] or "application/octet-stream"
+                    rng = self.headers.get("Range")
+                    start, end = 0, size - 1
+                    status = 200
+                    if rng and rng.startswith("bytes="):
+                        parts = rng[6:].split("-", 1)
+                        start = int(parts[0]) if parts[0] else 0
+                        end = int(parts[1]) if len(parts) > 1 and parts[1] else size - 1
+                        end = min(end, size - 1)
+                        status = 206
+                    length = max(0, end - start + 1)
+                    self.send_response(status)
+                    self.send_header("Content-Type", mime)
+                    self.send_header("Accept-Ranges", "bytes")
+                    self.send_header("Content-Length", str(length))
+                    if status == 206:
+                        self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+                    self.end_headers()
+                    with open(req_path, "rb") as fp:
+                        fp.seek(start)
+                        rem = length
+                        while rem > 0:
+                            chunk = fp.read(min(65536, rem))
+                            if not chunk:
+                                break
+                            self.wfile.write(chunk)
+                            rem -= len(chunk)
+                    return
+
                 if parsed.path != "/pair":
                     self.send_response(404)
                     self.end_headers()
                     return
-                qs = urllib.parse.parse_qs(parsed.query)
                 sec = qs.get("secret", [""])[0]
                 if sec != outer.secret:
                     self.send_response(401)
@@ -134,6 +266,7 @@ class QrPairServer:
                     self.send_response(400)
                     self.end_headers()
                     return
+                outer.paired_auth_key = key
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
                 self.end_headers()
@@ -217,6 +350,215 @@ class RemoteClient:
 
         threading.Thread(target=worker, daemon=True).start()
 
+    def send_clipboard(self, base_url: str, auth_key: str, text: str) -> bool:
+        try:
+            body = json.dumps({"text": text}).encode("utf-8")
+            req = urllib.request.Request(
+                f"{base_url}/api/clipboard?k={urllib.parse.quote(auth_key)}",
+                data=body,
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=3.0) as resp:
+                return resp.status == 200
+        except Exception:
+            return False
+
+    def fetch_clipboard(self, base_url: str, auth_key: str) -> tuple[str, str, int] | None:
+        try:
+            req = urllib.request.Request(
+                f"{base_url}/api/clipboard?k={urllib.parse.quote(auth_key)}",
+                method="GET",
+            )
+            with urllib.request.urlopen(req, timeout=3.0) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+                return (data.get("text", ""), data.get("source", ""), int(data.get("ts", 0)))
+        except Exception:
+            return None
+
+    def upload_file(self, base_url: str, auth_key: str, file_path: str) -> tuple[bool, str]:
+        try:
+            p = Path(file_path)
+            data = p.read_bytes()
+            req = urllib.request.Request(
+                f"{base_url}/api/upload?k={urllib.parse.quote(auth_key)}&name={urllib.parse.quote(p.name)}",
+                data=data,
+                headers={
+                    "Content-Type": "application/octet-stream",
+                    "Content-Length": str(len(data)),
+                },
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=30.0) as resp:
+                res = json.loads(resp.read().decode("utf-8"))
+                return (bool(res.get("ok")), res.get("fileName", p.name))
+        except Exception as e:
+            return (False, str(e))
+
+    def start_screen_tx(self, base_url: str, auth_key: str):
+        if getattr(self, "_screen_tx_running", False):
+            return
+        self._screen_tx_running = True
+        capturer = ScreenCapturer()
+        self._screen_capturer = capturer
+
+        def worker():
+            q_key = urllib.parse.quote(auth_key)
+            screen_url = f"{base_url}/api/pc-remote/screen?k={q_key}"
+            active = False
+            while self._screen_tx_running and not self.stop_event.is_set():
+                try:
+                    if not active:
+                        req = urllib.request.Request(screen_url, method="GET")
+                        with urllib.request.urlopen(req, timeout=1.5) as resp:
+                            st = json.loads(resp.read().decode("utf-8"))
+                            active = bool(st.get("active"))
+                        if not active:
+                            time.sleep(0.45)
+                            continue
+                    data = capturer.grab_jpeg()
+                    if not data:
+                        time.sleep(0.5)
+                        continue
+                    req = urllib.request.Request(
+                        screen_url,
+                        data=data,
+                        headers={"Content-Type": "image/jpeg", "Content-Length": str(len(data))},
+                        method="POST",
+                    )
+                    with urllib.request.urlopen(req, timeout=1.5) as resp:
+                        st = json.loads(resp.read().decode("utf-8"))
+                        active = bool(st.get("active"))
+                except Exception:
+                    active = False
+                    time.sleep(0.35)
+                    continue
+                time.sleep(0.12 if active else 0.45)
+            capturer.stop()
+            self._screen_tx_running = False
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def stop_screen_tx(self):
+        self._screen_tx_running = False
+        cap = getattr(self, "_screen_capturer", None)
+        if cap is not None:
+            cap.stop()
+
+    def start_pc_audio_tx(self, base_url: str, auth_key: str):
+        if getattr(self, "_pc_audio_tx_running", False):
+            return
+        self._pc_audio_tx_running = True
+
+        def worker():
+            import shutil
+            import subprocess
+            proc = None
+            if platform.system() == "Linux" and shutil.which("parec"):
+                proc = subprocess.Popen(
+                    ["parec", "--raw", "--rate=16000", "--format=s16le", "--channels=1", "-d", "@DEFAULT_MONITOR@"],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
+                )
+            if proc is None or proc.stdout is None:
+                self._pc_audio_tx_running = False
+                return
+            try:
+                active = False
+                while self._pc_audio_tx_running and not self.stop_event.is_set():
+                    chunk = proc.stdout.read(3200)
+                    if not chunk:
+                        break
+                    if not active:
+                        # Poll status cheaply until phone enables PC Audio
+                        try:
+                            req = urllib.request.Request(
+                                f"{base_url}/api/pc-remote/pc-audio?k={urllib.parse.quote(auth_key)}",
+                                method="GET",
+                            )
+                            with urllib.request.urlopen(req, timeout=1.0) as resp:
+                                active = bool(json.loads(resp.read().decode("utf-8")).get("active"))
+                        except Exception:
+                            pass
+                        if not active:
+                            time.sleep(0.25)
+                            continue
+                    try:
+                        req = urllib.request.Request(
+                            f"{base_url}/api/pc-remote/pc-audio?k={urllib.parse.quote(auth_key)}",
+                            data=chunk,
+                            headers={"Content-Type": "application/octet-stream", "Content-Length": str(len(chunk))},
+                            method="POST",
+                        )
+                        with urllib.request.urlopen(req, timeout=1.5) as resp:
+                            active = bool(json.loads(resp.read().decode("utf-8")).get("active"))
+                    except Exception:
+                        active = False
+            finally:
+                self._pc_audio_tx_running = False
+                try:
+                    proc.terminate()
+                except Exception:
+                    pass
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def stop_pc_audio_tx(self):
+        self._pc_audio_tx_running = False
+
+    def start_audio_rx(self, base_url: str, auth_key: str, on_error):
+        if getattr(self, "_audio_running", False):
+            return
+        self._audio_running = True
+
+        def worker():
+            import shutil
+            import subprocess
+            proc = None
+            if platform.system() == "Linux":
+                if shutil.which("paplay"):
+                    proc = subprocess.Popen(
+                        ["paplay", "--raw", "--rate=16000", "--format=s16le", "--channels=1"],
+                        stdin=subprocess.PIPE,
+                    )
+                elif shutil.which("aplay"):
+                    proc = subprocess.Popen(
+                        ["aplay", "-f", "S16_LE", "-r", "16000", "-c", "1", "-t", "raw"],
+                        stdin=subprocess.PIPE,
+                    )
+            if proc is None:
+                self._audio_running = False
+                on_error("Install paplay/aplay (Linux) for live mic playback")
+                return
+            try:
+                while self._audio_running and not self.stop_event.is_set():
+                    try:
+                        req = urllib.request.Request(
+                            f"{base_url}/api/pc-remote/audio?k={urllib.parse.quote(auth_key)}",
+                            method="GET",
+                        )
+                        with urllib.request.urlopen(req, timeout=2.0) as resp:
+                            pcm = resp.read()
+                        if pcm and proc.stdin:
+                            proc.stdin.write(pcm)
+                            proc.stdin.flush()
+                    except Exception:
+                        pass
+                    time.sleep(0.08)
+            finally:
+                self._audio_running = False
+                try:
+                    if proc.stdin:
+                        proc.stdin.close()
+                    proc.terminate()
+                except Exception:
+                    pass
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def stop_audio_rx(self):
+        self._audio_running = False
+
     def start_loop(self, base_url: str, phone_name: str, auth_key: str):
         self.stop()
         self.stop_event.clear()
@@ -242,18 +584,23 @@ class RemoteClient:
     def _run_loop(self, base_url: str, phone_name: str, auth_key: str):
         parsed = urllib.parse.urlparse(base_url)
         host = parsed.hostname or "127.0.0.1"
-        port = parsed.port or 8080
+        is_https = parsed.scheme == "https"
+        port = parsed.port or (8443 if is_https else 8080)
         path = (
             f"/api/pc-remote/events"
-            f"?k={urllib.parse.quote(auth_key)}"
-            f"&name={urllib.parse.quote(self.hostname)}"
+            f"?name={urllib.parse.quote(self.hostname)}"
+            f"&os={urllib.parse.quote(platform.system().lower())}"
         )
         conn: http.client.HTTPConnection | None = None
         while not self.stop_event.is_set():
             try:
                 if conn is None:
-                    conn = http.client.HTTPConnection(host, port, timeout=12)
-                conn.request("GET", path, headers={"Connection": "keep-alive"})
+                    if is_https:
+                        ctx = ssl._create_unverified_context()
+                        conn = http.client.HTTPSConnection(host, port, timeout=12, context=ctx)
+                    else:
+                        conn = http.client.HTTPConnection(host, port, timeout=12)
+                conn.request("GET", path, headers={"Connection": "keep-alive", "X-Caster-Key": auth_key})
                 resp = conn.getresponse()
                 body = resp.read()
                 if resp.status == 401:
@@ -355,6 +702,7 @@ def _draw_gradient_rounded_rect(canvas, x1, y1, x2, y2, r, stops: list[str], out
 
 def run_gui():
     import tkinter as tk
+    from tkinter import filedialog
 
     if platform.system() == "Windows":
         try:
@@ -366,6 +714,7 @@ def run_gui():
     BG = "#07090E"
     SURFACE = "#0E121B"
     CARD = "#141926"
+    CARD_BG = "#141926"
     CARD_HIGH = "#1B2232"
     CARD_HIGHEST = "#242D42"
     BORDER = "#2A344B"
@@ -374,6 +723,7 @@ def run_gui():
     HERO_STOPS = ["#2E1F7A", "#1B3B8A", "#0B5D7A"]
     PILL_STOPS = ["#5B4CF5", "#06B6D4"]
     GREEN = "#10B981"
+    BLUE = "#3B82F6"
     RED = "#E53935"
     TEXT = "#F1F3F9"
     MUTED = "#9EA6BC"
@@ -446,11 +796,15 @@ def run_gui():
         connected_info = {"server": base_url, "phone": phone_name, "key": auth_key}
         save_config({"server_url": base_url, "phone_name": phone_name, "auth_key": auth_key})
         client.start_loop(base_url, phone_name, auth_key)
+        client.start_screen_tx(base_url, auth_key)
+        client.start_pc_audio_tx(base_url, auth_key)
         redraw()
 
     def disconnect_now():
         nonlocal connected_info
         c = load_config()
+        client.stop_screen_tx()
+        client.stop_pc_audio_tx()
         client.stop(c.get("server_url"), c.get("auth_key"))
         save_config({})
         connected_info = None
@@ -739,7 +1093,7 @@ def run_gui():
 
         # 3. Connected View OR Auth Layout
         if connected_info:
-            card_h = 160
+            card_h = 266
             _draw_rounded_rect(
                 main_canvas, x0, y, x1, y + card_h, 18, fill=CARD_HIGH, outline=GREEN, width=1.5
             )
@@ -762,17 +1116,107 @@ def run_gui():
                 fill=MUTED,
                 anchor="w",
             )
+            half_w = (x1 - x0 - 50) / 2
             _draw_rounded_rect(
-                main_canvas, x0 + 20, y + 102, x1 - 20, y + 142, 12, fill=RED, outline="", tag="btn_disc"
+                main_canvas, x0 + 20, y + 98, x0 + 20 + half_w, y + 136, 12, fill=BLUE, outline="", tag="btn_clip_push"
+            )
+            main_canvas.create_text(
+                x0 + 20 + half_w / 2, y + 117, text="Copy PC -> Phone", font=("Segoe UI", 9, "bold"), fill="#FFFFFF", tags="btn_clip_push"
+            )
+            _draw_rounded_rect(
+                main_canvas, x0 + 30 + half_w, y + 98, x1 - 20, y + 136, 12, fill=CARD_BG, outline=BORDER, tag="btn_clip_pull"
+            )
+            main_canvas.create_text(
+                x0 + 30 + half_w + half_w / 2, y + 117, text="Paste Phone -> PC", font=("Segoe UI", 9, "bold"), fill=TEXT, tags="btn_clip_pull"
+            )
+            _draw_rounded_rect(
+                main_canvas, x0 + 20, y + 148, x0 + 20 + half_w, y + 188, 12, fill=INDIGO, outline="", tag="btn_send_file"
+            )
+            main_canvas.create_text(
+                x0 + 20 + half_w / 2, y + 168, text="Send File", font=("Segoe UI", 9, "bold"), fill="#FFFFFF", tags="btn_send_file"
+            )
+            mic_on = getattr(client, "_audio_running", False)
+            _draw_rounded_rect(
+                main_canvas, x0 + 30 + half_w, y + 148, x1 - 20, y + 188, 12,
+                fill=GREEN if mic_on else CARD_BG, outline=BORDER, tag="btn_mic_rx"
+            )
+            main_canvas.create_text(
+                x0 + 30 + half_w + half_w / 2, y + 168,
+                text="Mic Audio: On" if mic_on else "Listen Mic",
+                font=("Segoe UI", 9, "bold"), fill="#FFFFFF" if mic_on else TEXT, tags="btn_mic_rx"
+            )
+            _draw_rounded_rect(
+                main_canvas, x0 + 20, y + 204, x1 - 20, y + 244, 12, fill=RED, outline="", tag="btn_disc"
             )
             main_canvas.create_text(
                 (x0 + x1) / 2,
-                y + 122,
+                y + 224,
                 text="Disconnect",
                 font=("Segoe UI", 10, "bold"),
                 fill="#FFFFFF",
                 tags="btn_disc",
             )
+
+            def push_clip(_e=None):
+                try:
+                    txt = root.clipboard_get()
+                except Exception:
+                    txt = ""
+                if not txt:
+                    set_status("PC clipboard is empty", True)
+                    return
+                info = connected_info
+                if info and client.send_clipboard(info["server"], info["key"], txt):
+                    set_status("Clipboard sent to phone", True)
+                else:
+                    set_status("Failed to send clipboard", True)
+
+            def pull_clip(_e=None):
+                info = connected_info
+                if not info:
+                    return
+                res = client.fetch_clipboard(info["server"], info["key"])
+                if res and res[0]:
+                    root.clipboard_clear()
+                    root.clipboard_append(res[0])
+                    root.update()
+                    set_status(f"Copied from {res[1] or 'Phone'}", True)
+                else:
+                    set_status("Phone clipboard is empty", True)
+
+            def send_file(_e=None):
+                path = filedialog.askopenfilename(title="Select file to send to phone")
+                if not path or not connected_info:
+                    return
+                info = connected_info
+                set_status("Uploading file...", True)
+
+                def worker():
+                    ok, msg = client.upload_file(info["server"], info["key"], path)
+                    root.after(0, lambda: set_status(f"Sent: {msg}" if ok else f"Upload failed: {msg}", True))
+
+                threading.Thread(target=worker, daemon=True).start()
+
+            def toggle_mic(_e=None):
+                info = connected_info
+                if not info:
+                    return
+                if getattr(client, "_audio_running", False):
+                    client.stop_audio_rx()
+                    set_status("Mic audio stopped", True)
+                else:
+                    client.start_audio_rx(
+                        info["server"],
+                        info["key"],
+                        lambda msg: root.after(0, lambda: (set_status(msg, True), redraw())),
+                    )
+                    set_status("Listening to phone mic", True)
+                redraw()
+
+            main_canvas.tag_bind("btn_clip_push", "<Button-1>", push_clip)
+            main_canvas.tag_bind("btn_clip_pull", "<Button-1>", pull_clip)
+            main_canvas.tag_bind("btn_send_file", "<Button-1>", send_file)
+            main_canvas.tag_bind("btn_mic_rx", "<Button-1>", toggle_mic)
             main_canvas.tag_bind("btn_disc", "<Button-1>", lambda _e: disconnect_now())
             return
 

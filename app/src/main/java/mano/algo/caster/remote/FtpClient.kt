@@ -39,7 +39,10 @@ object FtpClient {
         }
     }
 
-    suspend fun downloadText(profile: ConnectionProfile, path: String): Result<String> = withContext(Dispatchers.IO) {
+    suspend fun downloadText(profile: ConnectionProfile, path: String): Result<String> =
+        downloadBytes(profile, path).map { String(it, Charsets.UTF_8) }
+
+    suspend fun downloadBytes(profile: ConnectionProfile, path: String): Result<ByteArray> = withContext(Dispatchers.IO) {
         runCatching {
             withSession(profile) { _, reader, writer ->
                 sendCmd(writer, reader, "TYPE I")
@@ -52,9 +55,9 @@ object FtpClient {
                     writer.flush()
                     val resp = readReply(reader)
                     if (!resp.startsWith("1")) error("FTP RETR refused: $resp")
-                    val text = dataSock.getInputStream().bufferedReader(Charsets.UTF_8).readText()
+                    val bytes = dataSock.getInputStream().use { it.readBytes() }
                     readReply(reader)
-                    text
+                    bytes
                 } finally {
                     runCatching { dataSock.close() }
                 }
@@ -62,7 +65,10 @@ object FtpClient {
         }
     }
 
-    suspend fun uploadText(profile: ConnectionProfile, path: String, content: String): Result<Unit> = withContext(Dispatchers.IO) {
+    suspend fun uploadText(profile: ConnectionProfile, path: String, content: String): Result<Unit> =
+        uploadBytes(profile, path, content.toByteArray(Charsets.UTF_8))
+
+    suspend fun uploadBytes(profile: ConnectionProfile, path: String, bytes: ByteArray): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
             withSession(profile) { _, reader, writer ->
                 sendCmd(writer, reader, "TYPE I")
@@ -75,7 +81,7 @@ object FtpClient {
                     writer.flush()
                     val resp = readReply(reader)
                     if (!resp.startsWith("1")) error("FTP STOR refused: $resp")
-                    dataSock.getOutputStream().use { it.write(content.toByteArray(Charsets.UTF_8)) }
+                    dataSock.getOutputStream().use { it.write(bytes) }
                     readReply(reader)
                     Unit
                 } finally {

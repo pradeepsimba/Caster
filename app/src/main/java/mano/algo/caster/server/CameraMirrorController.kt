@@ -35,6 +35,7 @@ object CameraMirrorController {
     private var cameraDevice: CameraDevice? = null
     private var captureSession: CameraCaptureSession? = null
     private var imageReader: ImageReader? = null
+    private var mp4Encoder: H264LiveEncoder? = null
     private var handlerThread: HandlerThread? = null
     private var handler: Handler? = null
     private var lastFrameMs = 0L
@@ -65,6 +66,9 @@ object CameraMirrorController {
         imageReader = reader
         LiveMirrorServer.setActive(true)
         _running.value = true
+        val encoder = H264LiveEncoder(app, 1280, 720, captureMicAudio = true).also { mp4Encoder = it }
+        val h264Surface = encoder.start()
+        val targets = listOfNotNull(reader.surface, h264Surface)
 
         reader.setOnImageAvailableListener({ r ->
             val img = try {
@@ -95,15 +99,19 @@ object CameraMirrorController {
                 cameraId,
                 object : CameraDevice.StateCallback() {
                     override fun onOpened(camera: CameraDevice) {
+                        if (!_running.value) {
+                            runCatching { camera.close() }
+                            return
+                        }
                         cameraDevice = camera
                         @Suppress("DEPRECATION")
                         camera.createCaptureSession(
-                            listOf(reader.surface),
+                            targets,
                             object : CameraCaptureSession.StateCallback() {
                                 override fun onConfigured(session: CameraCaptureSession) {
                                     captureSession = session
                                     val req = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
-                                        addTarget(reader.surface)
+                                        targets.forEach { addTarget(it) }
                                         set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO)
                                     }
                                     runCatching { session.setRepeatingRequest(req.build(), null, h) }
@@ -137,6 +145,8 @@ object CameraMirrorController {
 
     fun stop() {
         _running.value = false
+        mp4Encoder?.stop()
+        mp4Encoder = null
         runCatching { captureSession?.close() }
         captureSession = null
         runCatching { cameraDevice?.close() }
@@ -151,11 +161,14 @@ object CameraMirrorController {
         }
     }
 
+    private var nv21Buffer = ByteArray(0)
+
     private fun yuv420ToNv21(image: android.media.Image): ByteArray {
         val w = image.width
         val h = image.height
         val ySize = w * h
-        val nv21 = ByteArray(ySize + ySize / 2)
+        val needed = ySize + ySize / 2
+        val nv21 = if (nv21Buffer.size == needed) nv21Buffer else ByteArray(needed).also { nv21Buffer = it }
 
         val yPlane = image.planes[0]
         val uPlane = image.planes[1]

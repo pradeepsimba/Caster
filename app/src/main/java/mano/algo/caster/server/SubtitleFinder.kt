@@ -42,7 +42,8 @@ object SubtitleFinder {
             val mime = fmt.getString(MediaFormat.KEY_MIME) ?: return@runCatching null
             if (!mime.startsWith("text/") && mime != "application/x-subrip") return@runCatching null
             extractor.selectTrack(trackIndex)
-            val buf = ByteBuffer.allocate(64 * 1024)
+            val maxInput = runCatching { fmt.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE) }.getOrDefault(0)
+            val buf = ByteBuffer.allocate(maxOf(64 * 1024, maxInput))
             val sb = StringBuilder("WEBVTT\n\n")
             var cueCount = 0
             while (cueCount < 10_000) {

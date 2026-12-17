@@ -1,19 +1,20 @@
 package mano.algo.caster.ui
 
-import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.Context
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -48,7 +49,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
@@ -96,6 +96,8 @@ fun VncScreen(
     }
 
     var pointerMode by remember { mutableStateOf(true) }
+    var zoom by remember { androidx.compose.runtime.mutableFloatStateOf(1f) }
+    var pan by remember { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
     var showInputBar by remember { mutableStateOf(false) }
     var typedText by remember { mutableStateOf("") }
     val focusRequester = remember { FocusRequester() }
@@ -131,6 +133,11 @@ fun VncScreen(
                         }
                     }
                 }
+                if (zoom > 1.01f) {
+                    TextButton(onClick = { zoom = 1f; pan = androidx.compose.ui.geometry.Offset.Zero }) {
+                        Text("1x", color = Color.White, fontSize = 11.sp)
+                    }
+                }
                 FilterChip(
                     selected = pointerMode,
                     onClick = { pointerMode = !pointerMode },
@@ -141,6 +148,23 @@ fun VncScreen(
                         labelColor = Color(0xFFD1D5DB),
                     ),
                 )
+                TextButton(
+                    onClick = {
+                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                        val clip = cm?.primaryClip?.getItemAt(0)?.text?.toString()
+                            ?.takeIf { it.isNotBlank() }
+                            ?: ClipboardSync.latest.value?.text.orEmpty()
+                        if (clip.isNotBlank()) {
+                            VncSession.sendClipboard(clip)
+                            VncSession.sendText(clip)
+                            Toast.makeText(context, "Pasted to VNC", Toast.LENGTH_SHORT).show()
+                        } else {
+                            Toast.makeText(context, "Clipboard is empty", Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                ) {
+                    Text("Paste", color = Color.White, fontSize = 11.sp)
+                }
                 IconButton(onClick = { VncSession.requestFullRefresh() }) {
                     Icon(Icons.Filled.Refresh, contentDescription = "Refresh", tint = Color.White)
                 }
@@ -174,11 +198,25 @@ fun VncScreen(
                     if (bmp != null) {
                         var cursorX by remember { mutableIntStateOf(state.width / 2) }
                         var cursorY by remember { mutableIntStateOf(state.height / 2) }
-                        val imageBitmap = remember(bmp, frameTick) { bmp.asImageBitmap() }
+                        val imageBitmap = remember(bmp) { bmp.asImageBitmap() }
 
                         Canvas(
                             modifier = Modifier
                                 .fillMaxSize()
+                                .graphicsLayer {
+                                    scaleX = zoom
+                                    scaleY = zoom
+                                    translationX = pan.x
+                                    translationY = pan.y
+                                }
+                                .pointerInput(Unit) {
+                                    detectTransformGestures { _, panChange, zoomChange, _ ->
+                                        if (zoomChange != 1f || zoom > 1.01f) {
+                                            zoom = (zoom * zoomChange).coerceIn(1f, 4f)
+                                            pan = if (zoom <= 1.01f) androidx.compose.ui.geometry.Offset.Zero else pan + panChange
+                                        }
+                                    }
+                                }
                                 .pointerInput(state.width, state.height, pointerMode) {
                                     awaitEachGesture {
                                         val down = awaitFirstDown(requireUnconsumed = false)

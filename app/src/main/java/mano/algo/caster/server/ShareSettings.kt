@@ -45,6 +45,8 @@ data class ShareSelection(
     val pcAppWindowsUrl: String = "",
     /** Optional shared download link for the Linux (.deb) PC Remote desktop app. */
     val pcAppLinuxUrl: String = "",
+    /** Serve media and web UI over local HTTPS with a self-signed certificate. */
+    val useHttps: Boolean = false,
 )
 
 /**
@@ -75,6 +77,7 @@ object ShareSettings {
     private const val KEY_TRUSTED_SSIDS = "trusted_ssids"
     private const val KEY_PC_APP_WIN = "pc_app_win_url"
     private const val KEY_PC_APP_LINUX = "pc_app_linux_url"
+    private const val KEY_USE_HTTPS = "use_https"
 
     const val DEFAULT_HOSTNAME = MdnsResponder.DEFAULT_HOSTNAME
     private val HOSTNAME = Regex("^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$")
@@ -137,6 +140,7 @@ object ShareSettings {
                 trustedWifiSsids = p.getStringSet(KEY_TRUSTED_SSIDS, emptySet()).orEmpty(),
                 pcAppWindowsUrl = p.getString(KEY_PC_APP_WIN, "").orEmpty(),
                 pcAppLinuxUrl = p.getString(KEY_PC_APP_LINUX, "").orEmpty(),
+                useHttps = p.getBoolean(KEY_USE_HTTPS, false),
             )
             instanceId = p.getString(KEY_INSTANCE_ID, null) ?: ByteArray(6).also(java.security.SecureRandom()::nextBytes)
                 .joinToString("") { "%02x".format(it) }
@@ -245,8 +249,8 @@ object ShareSettings {
         persist()
     }
 
-    fun setAllowDownload(allowed: Boolean) {
-        _state.update { it.copy(allowDownload = allowed) }
+    fun setUseHttps(enabled: Boolean) {
+        _state.update { it.copy(useHttps = enabled) }
         persist()
     }
 
@@ -285,14 +289,18 @@ object ShareSettings {
         }
     }
 
+    private val photoBuckets = android.util.LruCache<Long, Long>(2048)
+    private val musicAlbums = android.util.LruCache<Long, Long>(2048)
+
     private fun photoBucketOf(id: Long): Long? {
+        photoBuckets.get(id)?.let { return it }
         val context = appContext ?: return null
         return runCatching {
             context.contentResolver.query(
                 android.content.ContentUris.withAppendedId(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id),
                 arrayOf(android.provider.MediaStore.Images.Media.BUCKET_ID), null, null, null,
             )?.use { c -> if (c.moveToFirst()) c.getLong(0) else null }
-        }.getOrNull()
+        }.getOrNull()?.also { photoBuckets.put(id, it) }
     }
 
     fun isPhotoAllowed(id: Long, bucketId: Long? = null): Boolean {
@@ -302,6 +310,7 @@ object ShareSettings {
             ShareMode.ALL -> true
             ShareMode.SELECTED -> id in s.photoIds
             ShareMode.FOLDERS -> {
+                if (bucketId != null) photoBuckets.put(id, bucketId)
                 val b = bucketId ?: photoBucketOf(id)
                 b != null && b in s.photoFolders
             }
@@ -309,13 +318,14 @@ object ShareSettings {
     }
 
     private fun musicAlbumOf(id: Long): Long? {
+        musicAlbums.get(id)?.let { return it }
         val context = appContext ?: return null
         return runCatching {
             context.contentResolver.query(
                 android.content.ContentUris.withAppendedId(android.provider.MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, id),
                 arrayOf(android.provider.MediaStore.Audio.Media.ALBUM_ID), null, null, null,
             )?.use { c -> if (c.moveToFirst()) c.getLong(0) else null }
-        }.getOrNull()
+        }.getOrNull()?.also { musicAlbums.put(id, it) }
     }
 
     fun isMusicAllowed(id: Long, albumId: Long? = null): Boolean {
@@ -325,6 +335,7 @@ object ShareSettings {
             ShareMode.ALL -> true
             ShareMode.SELECTED -> id in s.musicIds
             ShareMode.FOLDERS -> {
+                if (albumId != null) musicAlbums.put(id, albumId)
                 val a = albumId ?: musicAlbumOf(id)
                 a != null && a in s.musicFolders
             }
@@ -354,6 +365,7 @@ object ShareSettings {
             ?.putStringSet(KEY_TRUSTED_SSIDS, s.trustedWifiSsids)
             ?.putString(KEY_PC_APP_WIN, s.pcAppWindowsUrl)
             ?.putString(KEY_PC_APP_LINUX, s.pcAppLinuxUrl)
+            ?.putBoolean(KEY_USE_HTTPS, s.useHttps)
             ?.apply()
     }
 }

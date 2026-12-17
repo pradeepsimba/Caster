@@ -35,9 +35,9 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material3.Badge
-import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -57,7 +57,6 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import mano.algo.caster.cast.CastController
-import mano.algo.caster.server.ActivityTracker
 import mano.algo.caster.server.MediaServerService
 import mano.algo.caster.server.PairingManager
 import mano.algo.caster.server.RemoteControl
@@ -77,21 +76,18 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.rememberModalBottomSheetState
 import mano.algo.caster.ui.theme.LiveGreen
 import androidx.compose.foundation.layout.Column
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.unit.dp
-import androidx.compose.material3.Button
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.background
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.runtime.key
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import mano.algo.caster.security.PinLock
@@ -100,7 +96,6 @@ import mano.algo.caster.server.WatchLog
 import mano.algo.caster.server.NetworkUtils
 import mano.algo.caster.server.WifiWatcher
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.TextButton
 import mano.algo.caster.cast.ShareIntake
 import mano.algo.caster.quick.QuickActionActivity
@@ -126,7 +121,6 @@ import mano.algo.caster.ui.theme.WebDavCyan
 import mano.algo.caster.remote.SshSession
 import mano.algo.caster.remote.TelnetSession
 import mano.algo.caster.remote.VncSession
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -253,10 +247,6 @@ fun CasterApp() {
     val tvScanning by TvRemote.scanning.collectAsStateWithLifecycle()
     val tvVolume by TvRemote.volume.collectAsStateWithLifecycle()
     val tvVoiceError by TvRemote.voiceError.collectAsStateWithLifecycle()
-    remember(context) { TvRemote.init(context); true }
-    remember(context) { PairingManager.init(context); true }
-    remember(context) { ShareSettings.init(context); true }   // returns a value, because remember must not return Unit
-    remember(context) { ResumeStore.init(context); WatchLog.init(context); true }
     val history by WatchLog.entries.collectAsStateWithLifecycle()
     val historyOn by WatchLog.enabled.collectAsStateWithLifecycle()
 
@@ -279,9 +269,14 @@ fun CasterApp() {
         }
         PinLock.leftAt = 0L
     }
-    // Load encrypted remote profiles and sync the system Wi-Fi callback off the main thread.
+    // Load preferences, encrypted stores, and system Wi-Fi callback off the main thread for instant cold start.
     LaunchedEffect(context) {
         withContext(Dispatchers.IO) {
+            ShareSettings.init(context)
+            PairingManager.init(context)
+            TvRemote.init(context)
+            ResumeStore.init(context)
+            WatchLog.init(context)
             ConnectionStore.init(context)
             mano.algo.caster.server.PlaylistStore.init(context)
             mano.algo.caster.tv.TvMacroStore.init(context)
@@ -290,7 +285,7 @@ fun CasterApp() {
     }
 
     var activeTab by rememberSaveable { mutableStateOf(AppTab.SHARE) }
-    var remoteMode by rememberSaveable { mutableStateOf(0) } // 0 = TV Remote, 1 = PC Touchpad
+    var remoteMode by rememberSaveable { androidx.compose.runtime.mutableIntStateOf(0) } // 0 = TV Remote, 1 = PC Touchpad
     var showSettings by rememberSaveable { mutableStateOf(false) }
     var picking by rememberSaveable { mutableStateOf(false) }
     var photoPicking by rememberSaveable { mutableStateOf(false) }
@@ -424,20 +419,15 @@ fun CasterApp() {
         onPauseOrDispose { }
     }
 
+    LaunchedEffect(hasStorage) {
+        mano.algo.caster.server.FileDropManager.ensureLoaded(context, force = hasStorage)
+    }
+
     // A cast picker restored after the app was killed would open with nothing shared: it only makes sense while sharing runs.
     LaunchedEffect(state) { if (state !is ServerState.Running) castPicking = false }
 
-    // A new connection request is urgent: bring the approval card into view.
-    // (Once per request: a rotation must not close a page the owner opened afterwards.)
-    var seenRequest by rememberSaveable { mutableStateOf<String?>(null) }
-    LaunchedEffect(request?.id) {
-        val id = request?.id
-        if (id != null && id != seenRequest) {
-            seenRequest = id
-            showSettings = false; activeTab = AppTab.SHARE; showHistory = false
-            picking = false; castPicking = false; limitPickingKind = null; limitFor = null
-        }
-    }
+    // Notification dropdown is opened only when the user clicks the notification icon.
+    var showAlertsMenu by remember { mutableStateOf(false) }
 
     // Locked: nothing of the app shows until the PIN is typed.
     if (pinSet && !unlocked) {
@@ -474,6 +464,7 @@ fun CasterApp() {
 
     // A video sent here from the gallery with "Share": start sharing if needed, then play it once a Chromecast is connected.
     val incoming by ShareIntake.pending.collectAsStateWithLifecycle()
+    val incomingUrl by ShareIntake.pendingUrl.collectAsStateWithLifecycle()
     val castNow by CastController.state.collectAsStateWithLifecycle()
 
     var lastCastItem by remember { mutableStateOf<String?>(null) }
@@ -545,6 +536,59 @@ fun CasterApp() {
                 }
             },
             dismissButton = { TextButton(onClick = { ShareIntake.clear() }) { Text("Cancel") } },
+        )
+    }
+    incomingUrl?.let { shared ->
+        val tvConnected = tvState is mano.algo.caster.tv.TvRemote.State.Connected
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { ShareIntake.clearUrl() },
+            title = { Text("Shared Link") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(shared.title, style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        shared.url,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 3,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        androidx.compose.material3.FilledTonalButton(
+                            onClick = {
+                                CastController.init(context)
+                                val ok = CastController.castExternalUrl(shared.url, shared.title)
+                                Toast.makeText(
+                                    context,
+                                    if (ok) "Casting link…" else "Connect a Chromecast first",
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                                if (ok) ShareIntake.clearUrl()
+                            },
+                        ) { Text("Cast") }
+                        androidx.compose.material3.FilledTonalButton(
+                            onClick = {
+                                if (tvConnected) {
+                                    TvRemote.openUrl(shared.url)
+                                    Toast.makeText(context, "Sent to TV", Toast.LENGTH_SHORT).show()
+                                    ShareIntake.clearUrl()
+                                } else {
+                                    Toast.makeText(context, "Connect a TV remote first", Toast.LENGTH_SHORT).show()
+                                }
+                            },
+                        ) { Text("Open on TV") }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        mano.algo.caster.server.ClipboardSync.push(shared.url, "Share")
+                        Toast.makeText(context, "Copied to Clipboard Sync", Toast.LENGTH_SHORT).show()
+                        ShareIntake.clearUrl()
+                    },
+                ) { Text("Clipboard Sync") }
+            },
+            dismissButton = { TextButton(onClick = { ShareIntake.clearUrl() }) { Text("Cancel") } },
         )
     }
 
@@ -816,7 +860,6 @@ fun CasterApp() {
                     lockOn = pinSet,
                     onSetPin = { pinDialog = if (pinSet) "change" else "set" },
                     onRemovePin = { pinDialog = "remove" },
-                    onOpenHistory = { showHistory = true },
                     onClearResume = {
                         ResumeStore.clear()
                         Toast.makeText(context, "Resume points forgotten", Toast.LENGTH_SHORT).show()
@@ -850,10 +893,8 @@ fun CasterApp() {
     LaunchedEffect(pagerState) {
         snapshotFlow { pagerState.settledPage }
             .collect { settled ->
-                if (!pagerState.isScrollInProgress) {
-                    val target = AppTab.entries[settled]
-                    if (activeTab != target) activeTab = target
-                }
+                val target = AppTab.entries[settled]
+                if (activeTab != target) activeTab = target
             }
     }
 
@@ -863,15 +904,13 @@ fun CasterApp() {
     val btHidState by BluetoothHidController.state.collectAsStateWithLifecycle()
     val wifiFileState by PcWifiFileBridge.state.collectAsStateWithLifecycle()
     val dongleState by PcWifiDongleController.state.collectAsStateWithLifecycle()
-    val castState by CastController.state.collectAsStateWithLifecycle()
     val pcConnected = when (pcRemoteMode) {
         PcRemoteController.Mode.BLUETOOTH -> btHidState is BluetoothHidController.State.Connected
         PcRemoteController.Mode.WIFI_FILE -> wifiFileState is PcWifiFileBridge.State.Connected
         PcRemoteController.Mode.WIFI_DONGLE -> dongleState is PcWifiDongleController.State.Connected
     }
     val nowMs = System.currentTimeMillis()
-    val tvOrCastConnected = tvConnected || castState.device != null || remotes.any { nowMs - it.reportedAt < RemoteControl.FRESH_MS * 2 }
-    val remoteConnected = if (remoteMode == 0) tvOrCastConnected else pcConnected
+    val tvOrCastConnected = tvConnected || castNow.device != null || remotes.any { nowMs - it.reportedAt < RemoteControl.FRESH_MS * 2 }
     var remoteOverlayOpen by remember { mutableStateOf(false) }
     val serverConnected = sshState is SshSession.State.Connected ||
         rdpState is RdpSession.State.Connected ||
@@ -915,11 +954,126 @@ fun CasterApp() {
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier.weight(1f),
                     )
+                    val alerts = remember(notificationsOn, localNetworkOk) {
+                        buildList {
+                            if (!notificationsOn) {
+                                add(
+                                    SetupWarning(
+                                        title = "Notifications are off",
+                                        text = "Without them you won't see a TV asking to connect while another app is open, and the request runs out.",
+                                        button = "Turn on",
+                                        onClick = { openNotificationSettings(context) },
+                                    ),
+                                )
+                            }
+                            if (!localNetworkOk) {
+                                add(
+                                    SetupWarning(
+                                        title = "Local network access is off",
+                                        text = "Android is blocking this phone from other devices on your Wi-Fi, so TVs and Chromecasts can't reach it.",
+                                        button = "Allow",
+                                        onClick = { openAppSettings(context) },
+                                    ),
+                                )
+                            }
+                        }
+                    }
+                    val hasAlerts = (sharingLive && request != null) || alerts.isNotEmpty() || !unrestricted
+
                     when (state) {
                         is ServerState.Running -> StatusPill("Live", LiveGreen, pulsing = true)
                         is ServerState.Error -> StatusPill("Problem", scheme.error, pulsing = false)
                         ServerState.Starting -> StatusPill("Starting", WarnAmber, pulsing = true)
                         ServerState.Stopped -> StatusPill("Off", scheme.outline, pulsing = false)
+                    }
+                    Box {
+                        Surface(
+                            onClick = { showAlertsMenu = true },
+                            shape = CircleShape,
+                            color = scheme.surfaceContainerHigh,
+                            border = BorderStroke(1.dp, scheme.outlineVariant.copy(alpha = 0.5f)),
+                            modifier = Modifier.size(38.dp),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    Icons.Filled.Notifications,
+                                    contentDescription = "Alerts",
+                                    tint = if (hasAlerts) WarnAmber else scheme.onSurfaceVariant,
+                                    modifier = Modifier.size(19.dp),
+                                )
+                                if (hasAlerts) {
+                                    Box(
+                                        Modifier
+                                            .align(Alignment.TopEnd)
+                                            .padding(7.dp)
+                                            .size(7.dp)
+                                            .background(scheme.error, CircleShape),
+                                    )
+                                }
+                            }
+                        }
+                        DropdownMenu(
+                            expanded = showAlertsMenu,
+                            onDismissRequest = { showAlertsMenu = false },
+                            modifier = Modifier.widthIn(min = 280.dp, max = 340.dp),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                if (!hasAlerts) {
+                                    Text(
+                                        "No alerts — everything is ready.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = scheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp),
+                                    )
+                                } else {
+                                    if (sharingLive) {
+                                        request?.let { req ->
+                                            PairingCard(
+                                                request = req,
+                                                onApprove = {
+                                                    showAlertsMenu = false
+                                                    PairingManager.approve()
+                                                },
+                                                onDeny = {
+                                                    showAlertsMenu = false
+                                                    PairingManager.deny()
+                                                },
+                                            )
+                                        }
+                                    }
+                                    alerts.forEach { warning ->
+                                        key(warning.title) {
+                                            SetupWarningCard(
+                                                SetupWarning(
+                                                    title = warning.title,
+                                                    text = warning.text,
+                                                    button = warning.button,
+                                                    onClick = {
+                                                        showAlertsMenu = false
+                                                        warning.onClick()
+                                                    },
+                                                ),
+                                            )
+                                        }
+                                    }
+                                    if (!unrestricted) {
+                                        BatteryCard(
+                                            onAllow = {
+                                                showAlertsMenu = false
+                                                requestBatteryExemption(context)
+                                            },
+                                            onSettings = {
+                                                showAlertsMenu = false
+                                                openBatteryScreen(context)
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                     Surface(
                         onClick = { showSettings = true },
@@ -1061,45 +1215,12 @@ fun CasterApp() {
             when (AppTab.entries[page]) {
                 AppTab.SHARE -> HomeScreen(
                     state = state,
-                    request = request,
-                    batteryUnrestricted = unrestricted,
                     devices = devices,
                     known = knownScreens,
                     selection = selection,
                     hasStorage = hasStorage,
-                    warnings = buildList {
-                        if (!notificationsOn) {
-                            add(
-                                SetupWarning(
-                                    title = "Notifications are off",
-                                    text = "Without them you won't see a TV asking to connect while another app is open, and the request runs out.",
-                                    button = "Turn on",
-                                    onClick = { openNotificationSettings(context) },
-                                ),
-                            )
-                        }
-                        if (!localNetworkOk) {
-                            add(
-                                SetupWarning(
-                                    title = "Local network access is off",
-                                    text = "Android is blocking this phone from other devices on your Wi-Fi, so TVs and Chromecasts can't reach it.",
-                                    button = "Allow",
-                                    onClick = { openAppSettings(context) },
-                                ),
-                            )
-                        }
-                    },
                     onStart = { if (granted(STORAGE_PERMISSION)) startAfterStorage() else storagePermission.launch(STORAGE_PERMISSION) },
                     onStop = { MediaServerService.stop(context) },
-                    onApprove = { duration, videoMode, photoMode, musicMode ->
-                        ShareSettings.setMode(videoMode)
-                        photoMode?.let { ShareSettings.setPhotoMode(it) }
-                        musicMode?.let { ShareSettings.setMusicMode(it) }
-                        PairingManager.approve(duration)
-                    },
-                    onDeny = { PairingManager.deny() },
-                    onAllowBackground = { requestBatteryExemption(context) },
-                    onAppSettings = { openBatteryScreen(context) },
                     onCastChoose = { withLocalNetwork(runIfDenied = true) { castPicking = true } },
                     onDisconnect = PairingManager::revoke,
                     onDisconnectAll = PairingManager::revokeAll,
@@ -1140,12 +1261,9 @@ fun CasterApp() {
                         ShareSettings.setMusicMode(ShareMode.FOLDERS)
                     },
                     onLimitScreen = { limitFor = it.clientId },
-                    onOpenSettings = { showSettings = true },
                 )
 
                 AppTab.REMOTE -> Column(modifier = Modifier.fillMaxSize()) {
-                    val scheme = MaterialTheme.colorScheme
-                    val pcTouchpadSupported = true
                     LaunchedEffect(activeTab) {
                         if (activeTab == AppTab.REMOTE) {
                             if (BluetoothHidController.hasConnectPermission(context)) {
@@ -1155,18 +1273,13 @@ fun CasterApp() {
                             remoteOverlayOpen = false
                         }
                     }
-                    LaunchedEffect(pcTouchpadSupported) {
-                        if (!pcTouchpadSupported && remoteMode != 0) remoteMode = 0
+                    val modeSwitcher: (@Composable () -> Unit) = {
+                        RemoteModePill(
+                            remoteMode = remoteMode,
+                            onSelect = { remoteMode = it },
+                        )
                     }
-                    val modeSwitcher: (@Composable () -> Unit)? = if (pcTouchpadSupported) {
-                        {
-                            RemoteModePill(
-                                remoteMode = remoteMode,
-                                onSelect = { remoteMode = it },
-                            )
-                        }
-                    } else null
-                    if (!pcTouchpadSupported || remoteMode == 0) {
+                    if (remoteMode == 0) {
                         RemoteScreen(
                             state = tvState,
                             savedHost = tvHost,
@@ -1273,7 +1386,9 @@ private fun RemoteModePill(
             horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            listOf("TV Remote", "PC Remote").forEachIndexed { idx, label ->
+            val activePillBrush = remember { Brush.horizontalGradient(listOf(Indigo40, WebDavCyan)) }
+            val modeLabels = remember { listOf("TV Remote", "PC Remote") }
+            modeLabels.forEachIndexed { idx, label ->
                 val isSel = remoteMode == idx
                 Box(
                     modifier = Modifier
@@ -1282,7 +1397,7 @@ private fun RemoteModePill(
                         .clip(RoundedCornerShape(13.dp))
                         .then(
                             if (isSel) {
-                                Modifier.background(Brush.horizontalGradient(listOf(Indigo40, WebDavCyan)))
+                                Modifier.background(activePillBrush)
                             } else Modifier,
                         )
                         .clickable { onSelect(idx) },

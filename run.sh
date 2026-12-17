@@ -40,7 +40,7 @@ if [ -z "$ANDROID_HOME" ] && [ -d "/home/prasanth/android-sdk" ]; then
 fi
 
 # Match build_apk.sh's JDK so both scripts share the same Gradle daemon and configuration cache.
-for jdk in "$HOME/.gradle/jdks/"*25*; do
+for jdk in "$HOME/.gradle/jdks/"*25* "$HOME/.gradle/jdks/"*21*; do
     if [ -x "$jdk/bin/java" ]; then
         export JAVA_HOME="$jdk"
         break

@@ -18,7 +18,6 @@ import java.net.SocketAddress
 class UpnpServer(
     private val address: Inet4Address,
     private val port: Int,
-    private val friendlyName: String,
     private val serverUuid: String,
 ) {
     @Volatile private var socket: MulticastSocket? = null

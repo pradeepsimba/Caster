@@ -65,10 +65,14 @@ class ScreenMirrorService : Service() {
 
     private var projection: MediaProjection? = null
     private var virtualDisplay: VirtualDisplay? = null
+    private var mp4VirtualDisplay: VirtualDisplay? = null
+    private var mp4Encoder: H264LiveEncoder? = null
     private var imageReader: ImageReader? = null
     private var handlerThread: HandlerThread? = null
     private var handler: Handler? = null
     private var reusableBitmap: Bitmap? = null
+    private var reusableCroppedBitmap: Bitmap? = null
+    private var reusableCropCanvas: android.graphics.Canvas? = null
     private var lastFrameMs = 0L
     private val jpegOut = ByteArrayOutputStream(65536)
 
@@ -170,14 +174,26 @@ class ScreenMirrorService : Service() {
                 bmp.copyPixelsFromBuffer(buffer)
 
                 val cropped = if (bmpWidth != capW) {
-                    Bitmap.createBitmap(bmp, 0, 0, capW, capH)
+                    var cBmp = reusableCroppedBitmap
+                    if (cBmp == null || cBmp.width != capW || cBmp.height != capH) {
+                        cBmp?.recycle()
+                        cBmp = Bitmap.createBitmap(capW, capH, Bitmap.Config.ARGB_8888)
+                        reusableCroppedBitmap = cBmp
+                        reusableCropCanvas = android.graphics.Canvas(cBmp)
+                    }
+                    reusableCropCanvas!!.drawBitmap(
+                        bmp,
+                        android.graphics.Rect(0, 0, capW, capH),
+                        android.graphics.Rect(0, 0, capW, capH),
+                        null,
+                    )
+                    cBmp
                 } else {
                     bmp
                 }
 
                 jpegOut.reset()
                 cropped.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, jpegOut)
-                if (cropped !== bmp) cropped.recycle()
                 LiveMirrorServer.publishJpeg(jpegOut.toByteArray())
             } catch (e: Exception) {
                 CrashLog.note(this, "Mirror frame error: ${e.message}")
@@ -193,6 +209,35 @@ class ScreenMirrorService : Service() {
             densityDpi,
             DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
             reader.surface,
+            null,
+            h,
+        )
+
+        startH264Encoder(mp, capW, capH, densityDpi, h)
+    }
+
+    private fun startH264Encoder(
+        mp: MediaProjection,
+        width: Int,
+        height: Int,
+        densityDpi: Int,
+        h: Handler,
+    ) {
+        val encoder = H264LiveEncoder(
+            context = this,
+            width = width,
+            height = height,
+            projectionForAudio = mp,
+        )
+        val inputSurface = encoder.start() ?: return
+        mp4Encoder = encoder
+        mp4VirtualDisplay = mp.createVirtualDisplay(
+            "CasterLiveMirrorH264",
+            width,
+            height,
+            densityDpi,
+            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+            inputSurface,
             null,
             h,
         )
@@ -246,6 +291,10 @@ class ScreenMirrorService : Service() {
     }
 
     private fun teardownCapture() {
+        runCatching { mp4VirtualDisplay?.release() }
+        mp4VirtualDisplay = null
+        mp4Encoder?.stop()
+        mp4Encoder = null
         runCatching { virtualDisplay?.release() }
         virtualDisplay = null
         runCatching { imageReader?.close() }
@@ -258,6 +307,9 @@ class ScreenMirrorService : Service() {
         handler = null
         reusableBitmap?.recycle()
         reusableBitmap = null
+        reusableCroppedBitmap?.recycle()
+        reusableCroppedBitmap = null
+        reusableCropCanvas = null
     }
 
     override fun onDestroy() {

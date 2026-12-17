@@ -1,13 +1,18 @@
 package mano.algo.caster.server
 
+import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
+import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import android.webkit.MimeTypeMap
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
@@ -20,6 +25,8 @@ data class UploadRecord(
     val fromDevice: String,
     val savedLocation: String,
     val timestampMs: Long = System.currentTimeMillis(),
+    val contentUri: String? = null,
+    val mimeType: String = "application/octet-stream",
 )
 
 /**
@@ -32,8 +39,137 @@ object FileDropManager {
     private val _recent = MutableStateFlow<List<UploadRecord>>(emptyList())
     val recent: StateFlow<List<UploadRecord>> = _recent.asStateFlow()
 
+    @Volatile
+    private var loaded = false
+
+    @Volatile
+    private var cleared = false
+
     fun clearRecent() {
+        cleared = true
+        loaded = true
         _recent.value = emptyList()
+    }
+
+    suspend fun deleteUpload(context: Context, record: UploadRecord): Boolean {
+        val deletedFromStorage = withContext(Dispatchers.IO) {
+            runCatching {
+                val uriStr = record.contentUri
+                if (!uriStr.isNullOrBlank()) {
+                    val uri = Uri.parse(uriStr)
+                    when (uri.scheme) {
+                        "content" -> context.contentResolver.delete(uri, null, null) > 0
+                        "file" -> uri.path?.let { File(it).delete() } ?: false
+                        else -> false
+                    }
+                } else {
+                    File(record.savedLocation).let { !it.exists() || it.delete() }
+                }
+            }.getOrDefault(false)
+        }
+        _recent.value = _recent.value.filterNot { it.id == record.id }
+        return deletedFromStorage
+    }
+
+    suspend fun ensureLoaded(context: Context, force: Boolean = false) {
+        if (cleared || (loaded && !force)) return
+        val scanned = withContext(Dispatchers.IO) { scanSavedUploads(context) }
+        if (cleared) return
+        loaded = true
+        val existing = _recent.value
+        val seen = HashSet<Pair<String, Long>>()
+        val merged = ArrayList<UploadRecord>(existing.size + scanned.size)
+        for (item in existing + scanned) {
+            if (seen.add(item.fileName to item.sizeBytes)) {
+                merged.add(item)
+            }
+        }
+        _recent.value = merged.sortedByDescending { it.timestampMs }.take(MAX_RECENT)
+    }
+
+    private fun scanSavedUploads(context: Context): List<UploadRecord> {
+        val out = ArrayList<UploadRecord>()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val uris = listOf(
+                MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+                MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+            )
+            for (table in uris) {
+                runCatching { out.addAll(queryMediaStore(context, table)) }
+            }
+        }
+        @Suppress("DEPRECATION")
+        val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "Caster")
+        runCatching {
+            dir.listFiles()?.filter { it.isFile }?.forEach { file ->
+                out.add(
+                    UploadRecord(
+                        id = "fs_${file.name.hashCode()}",
+                        fileName = file.name,
+                        sizeBytes = file.length(),
+                        fromDevice = "Saved upload",
+                        savedLocation = file.absolutePath,
+                        timestampMs = file.lastModified(),
+                        contentUri = Uri.fromFile(file).toString(),
+                        mimeType = guessMime(file.name),
+                    ),
+                )
+            }
+        }
+        return out
+    }
+
+    private fun queryMediaStore(context: Context, table: Uri): List<UploadRecord> {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return emptyList()
+        val projection = arrayOf(
+            MediaStore.MediaColumns._ID,
+            MediaStore.MediaColumns.DISPLAY_NAME,
+            MediaStore.MediaColumns.SIZE,
+            MediaStore.MediaColumns.MIME_TYPE,
+            MediaStore.MediaColumns.DATE_MODIFIED,
+            MediaStore.MediaColumns.RELATIVE_PATH,
+        )
+        val selection = "${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ? OR ${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ?"
+        val args = arrayOf("Download/Caster%", "Downloads/Caster%")
+        val sort = "${MediaStore.MediaColumns.DATE_MODIFIED} DESC"
+        val results = ArrayList<UploadRecord>()
+        context.contentResolver.query(table, projection, selection, args, sort)?.use { c ->
+            val idIdx = c.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
+            val nameIdx = c.getColumnIndexOrThrow(MediaStore.MediaColumns.DISPLAY_NAME)
+            val sizeIdx = c.getColumnIndexOrThrow(MediaStore.MediaColumns.SIZE)
+            val mimeIdx = c.getColumnIndexOrThrow(MediaStore.MediaColumns.MIME_TYPE)
+            val modIdx = c.getColumnIndexOrThrow(MediaStore.MediaColumns.DATE_MODIFIED)
+            val pathIdx = c.getColumnIndexOrThrow(MediaStore.MediaColumns.RELATIVE_PATH)
+            while (c.moveToNext() && results.size < MAX_RECENT) {
+                val rowId = c.getLong(idIdx)
+                val name = c.getString(nameIdx) ?: continue
+                val size = c.getLong(sizeIdx)
+                val mime = c.getString(mimeIdx)?.takeIf { it.isNotBlank() } ?: guessMime(name)
+                val modSec = c.getLong(modIdx)
+                val relPath = c.getString(pathIdx).orEmpty().trimEnd('/')
+                results.add(
+                    UploadRecord(
+                        id = "ms_${rowId}",
+                        fileName = name,
+                        sizeBytes = size,
+                        fromDevice = "Saved upload",
+                        savedLocation = if (relPath.isNotEmpty()) "$relPath/$name" else "Downloads/Caster/$name",
+                        timestampMs = modSec * 1000L,
+                        contentUri = ContentUris.withAppendedId(table, rowId).toString(),
+                        mimeType = mime,
+                    ),
+                )
+            }
+        }
+        return results
+    }
+
+    private fun guessMime(fileName: String): String {
+        val ext = fileName.substringAfterLast('.', "").lowercase()
+        if (ext.isEmpty()) return "application/octet-stream"
+        return MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "application/octet-stream"
     }
 
     fun sanitizeFileName(raw: String): String {
@@ -52,13 +188,15 @@ object FileDropManager {
         expectedBytes: Long,
     ): UploadRecord {
         val safeName = sanitizeFileName(rawFileName)
+        val normalizedMime = mimeType.ifBlank { "application/octet-stream" }
         var written = 0L
         val location: String
+        val savedUri: String?
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val values = ContentValues().apply {
                 put(MediaStore.Downloads.DISPLAY_NAME, safeName)
-                put(MediaStore.Downloads.MIME_TYPE, mimeType.ifBlank { "application/octet-stream" })
+                put(MediaStore.Downloads.MIME_TYPE, normalizedMime)
                 put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/Caster")
                 put(MediaStore.Downloads.IS_PENDING, 1)
             }
@@ -73,6 +211,7 @@ object FileDropManager {
                 values.put(MediaStore.Downloads.IS_PENDING, 0)
                 resolver.update(uri, values, null, null)
                 location = "Downloads/Caster/$safeName"
+                savedUri = uri.toString()
             } catch (e: Throwable) {
                 runCatching { resolver.delete(uri, null, null) }
                 throw e
@@ -86,6 +225,7 @@ object FileDropManager {
                 written = copyBounded(input, out, expectedBytes)
             }
             location = dest.absolutePath
+            savedUri = android.net.Uri.fromFile(dest).toString()
         }
 
         val record = UploadRecord(
@@ -94,7 +234,10 @@ object FileDropManager {
             sizeBytes = written,
             fromDevice = fromDevice,
             savedLocation = location,
+            contentUri = savedUri,
+            mimeType = normalizedMime,
         )
+        cleared = false
         _recent.value = (listOf(record) + _recent.value).take(MAX_RECENT)
         return record
     }

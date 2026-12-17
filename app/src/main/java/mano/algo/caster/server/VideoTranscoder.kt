@@ -33,7 +33,7 @@ object VideoTranscoder {
     private const val FRAGMENT_MIN_TICKS = 90_000L // ~1s fragments for fast startup
     private const val FRAGMENT_MAX_TICKS = 270_000L // ~3s max if keyframes are sparse
 
-    private val activeSessions = ConcurrentHashMap<String, AtomicBoolean>()
+    private val activeSessions = ConcurrentHashMap<String, FastBytePipe>()
 
     /**
      * Starts a background transcode/remux session for [uri] starting at [startSec] seconds,
@@ -52,9 +52,8 @@ object VideoTranscoder {
         audioTrackIndex: Int = -1,
     ): InputStream {
         val cancelled = AtomicBoolean(false)
-        activeSessions.put(sessionKey, cancelled)?.set(true)
-
         val pipe = FastBytePipe(maxBufferedBytes = 4 * 1024 * 1024, cancelled = cancelled)
+        activeSessions.put(sessionKey, pipe)?.cancel()
 
         val worker = Thread({
             try {
@@ -73,7 +72,7 @@ object VideoTranscoder {
             } catch (e: Exception) {
                 Log.e(TAG, "Transcode failed for $uri", e)
             } finally {
-                activeSessions.remove(sessionKey, cancelled)
+                activeSessions.remove(sessionKey, pipe)
                 pipe.closeWrite()
             }
         }, "caster-transcode")
@@ -772,14 +771,18 @@ object VideoTranscoder {
             override fun available(): Int = lock.withLock { bufferedBytes }
 
             override fun close() {
-                cancelled.set(true)
-                lock.withLock {
-                    readClosed = true
-                    chunks.clear()
-                    bufferedBytes = 0
-                    notFull.signalAll()
-                    notEmpty.signalAll()
-                }
+                cancel()
+            }
+        }
+
+        fun cancel() {
+            cancelled.set(true)
+            lock.withLock {
+                readClosed = true
+                chunks.clear()
+                bufferedBytes = 0
+                notFull.signalAll()
+                notEmpty.signalAll()
             }
         }
 

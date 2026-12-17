@@ -35,8 +35,8 @@ object TvDiscovery {
     private const val SSDP_PORT = 1900
 
     fun scan(context: Context) {
-        if (_scanning.value) return
-        _scanning.value = true
+        if (!_scanning.compareAndSet(false, true)) return
+        _devices.value = emptyList()
         scope.launch {
             try {
                 LanNetwork.refresh(context)
@@ -83,8 +83,6 @@ object TvDiscovery {
     internal fun parseSsdpResponse(host: String, raw: String): DiscoveredTv? {
         val lower = raw.lowercase()
         val server = lineValue(raw, "server")
-        val st = lineValue(raw, "st")
-        val usn = lineValue(raw, "usn")
         val kindHint = when {
             "webos" in lower || "lge" in lower -> "LG webOS"
             "samsung" in lower || "tizen" in lower -> "Samsung TV"
@@ -93,9 +91,8 @@ object TvDiscovery {
             "dial" in lower || "mediarenderer" in lower -> "Smart TV"
             else -> return null
         }
-        val friendly = server.substringBefore('/').trim().takeIf { it.isNotBlank() && !it.startsWith("Linux") }
-            ?: st.substringAfterLast(':').takeIf { it.isNotBlank() }
-            ?: usn.substringAfter("::").takeIf { it.isNotBlank() }
+        val friendly = server.substringBefore('/').trim()
+            .takeIf { it.isNotBlank() && !it.startsWith("Linux") && !it.startsWith("UPnP") && !it.startsWith("POSIX") }
             ?: host
         return DiscoveredTv(host = host, name = "$kindHint ($friendly)".take(42), kindHint = kindHint)
     }

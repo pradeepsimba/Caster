@@ -66,26 +66,35 @@ internal class WebSocketClient private constructor(
     private fun sendPing() = sendFrame(OP_PING, ByteArray(0))
 
     private fun sendFrame(opcode: Int, payload: ByteArray) {
-        val frame = ByteArrayOutputStream(payload.size + 14)
-        frame.write(0x80 or opcode) // a whole message in one frame
         val size = payload.size
+        val headerLen = when {
+            size < 126 -> 2
+            size < 65_536 -> 4
+            else -> 10
+        }
+        val out = ByteArray(headerLen + 4 + size)
+        out[0] = (0x80 or opcode).toByte()
         when {
-            size < 126 -> frame.write(0x80 or size)
+            size < 126 -> out[1] = (0x80 or size).toByte()
             size < 65_536 -> {
-                frame.write(0x80 or 126)
-                frame.write(size shr 8)
-                frame.write(size and 0xFF)
+                out[1] = (0x80 or 126).toByte()
+                out[2] = (size shr 8).toByte()
+                out[3] = (size and 0xFF).toByte()
             }
             else -> {
-                frame.write(0x80 or 127)
-                for (shift in 56 downTo 0 step 8) frame.write(((size.toLong() shr shift) and 0xFF).toInt())
+                out[1] = (0x80 or 127).toByte()
+                val s = size.toLong()
+                for (i in 0 until 8) out[2 + i] = ((s ushr ((7 - i) * 8)) and 0xFF).toByte()
             }
         }
-        val mask = ByteArray(4).also(random::nextBytes) // a client must mask what it sends
-        frame.write(mask)
-        for (i in payload.indices) frame.write(payload[i].toInt() xor mask[i % 4].toInt())
+        val mask = ByteArray(4).also(random::nextBytes)
+        System.arraycopy(mask, 0, out, headerLen, 4)
+        val payloadOffset = headerLen + 4
+        for (i in 0 until size) {
+            out[payloadOffset + i] = (payload[i].toInt() xor mask[i and 3].toInt()).toByte()
+        }
         synchronized(writeLock) {
-            output.write(frame.toByteArray())
+            output.write(out)
             output.flush()
         }
     }

@@ -17,10 +17,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.AlertDialog
@@ -80,11 +80,17 @@ fun YourScreensSection(
     onLimit: (KnownDevice) -> Unit,
 ) {
     // The phone's own Chromecast access is not a screen. Every other screen has its own row, found by the id its browser keeps.
-    val connected = devices.filter { it.label != PairingManager.CHROMECAST_LABEL }
+    val connected = remember(devices) { devices.filter { it.label != PairingManager.CHROMECAST_LABEL } }
     // A screen that is connected but not in the saved list (approved before the list existed) is still shown.
-    val entries = known + connected
-        .filter { d -> known.none { it.clientId == d.clientId } }
-        .map { KnownDevice(it.clientId, it.label, it.pairedAt) }
+    val entries = remember(known, connected) {
+        known + connected
+            .filter { d -> known.none { it.clientId == d.clientId } }
+            .map { KnownDevice(it.clientId, it.label, it.pairedAt) }
+    }
+    val twinLabels = remember(entries) {
+        entries.groupingBy { it.label }.eachCount().filterValues { it > 1 }.keys
+    }
+    val connectedByClient = remember(connected) { connected.groupBy { it.clientId } }
     if (entries.isEmpty()) {
         if (running) {
             Text(
@@ -114,14 +120,15 @@ fun YourScreensSection(
             if (connected.size > 1) TextButton(onClick = onDisconnectAll) { Text("Disconnect all") }
         }
         entries.forEach { entry ->
-            val live = connected.filter { it.clientId == entry.clientId }
-            // Two screens with the same name get a short ending from their id, so they can be told apart.
-            val twins = entries.count { it.label == entry.label } > 1
-            val name = if (twins) entry.label + " · " + entry.clientId.takeLast(4) else entry.label
-            val limitedCount = if (entry.hasAnyLimit()) {
-                (entry.limit?.size ?: 0) + (entry.photoLimit?.size ?: 0) + (entry.musicLimit?.size ?: 0)
-            } else null
-            ScreenRow(name, live, entry.lastConnected, limitedCount, now, onTap, { onLimit(entry) }) { live.forEach { onDisconnect(it.id) } }
+            key(entry.clientId) {
+                val live = connectedByClient[entry.clientId].orEmpty()
+                // Two screens with the same name get a short ending from their id, so they can be told apart.
+                val name = if (entry.label in twinLabels) entry.label + " · " + entry.clientId.takeLast(4) else entry.label
+                val limitedCount = if (entry.hasAnyLimit()) {
+                    (entry.limit?.size ?: 0) + (entry.photoLimit?.size ?: 0) + (entry.musicLimit?.size ?: 0)
+                } else null
+                ScreenRow(name, live, entry.lastConnected, limitedCount, now, onTap, { onLimit(entry) }) { live.forEach { onDisconnect(it.id) } }
+            }
         }
         // (A screen with a limit stays in the list, so there is nothing to clear when only those are left.)
         if (connected.isEmpty() && known.any { !it.hasAnyLimit() }) {
@@ -396,7 +403,9 @@ private fun MediaShareCard(
         }
     }
 
-    val chosenFolders = folders.orEmpty().filter { it.id in selectedFolders }
+    val chosenFolders = remember(folders, selectedFolders) {
+        folders.orEmpty().filter { it.id in selectedFolders }
+    }
     val shared = when (mode) {
         ShareMode.ALL -> total
         ShareMode.SELECTED -> selectedIds.size
@@ -490,16 +499,18 @@ private fun MediaShareCard(
                         TextButton(onClick = { showFolders = true }) { Text("Change") }
                     }
                     chosenFolders.forEach { folder ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(MaterialTheme.colorScheme.surfaceContainerLow)
-                                .padding(horizontal = 14.dp, vertical = 12.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Text(folder.name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                            Text("${folder.count} $itemNoun", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        key(folder.id) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(folder.name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                                Text("${folder.count} $itemNoun", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
                         }
                     }
                     Text(autoHint, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -520,6 +531,7 @@ private fun FoldersDialog(
     onSave: (Set<Long>) -> Unit,
 ) {
     var picked by rememberSaveable { mutableStateOf(saved.toList()) }
+    val pickedSet = remember(picked) { picked.toSet() }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
@@ -529,9 +541,9 @@ private fun FoldersDialog(
             } else if (folders.isEmpty()) {
                 Text("None were found on this phone.", style = MaterialTheme.typography.bodyMedium)
             } else {
-                Column(modifier = Modifier.heightIn(max = 380.dp).verticalScroll(rememberScrollState())) {
-                    folders.forEach { folder ->
-                        val on = folder.id in picked
+                LazyColumn(modifier = Modifier.heightIn(max = 380.dp)) {
+                    items(folders, key = { it.id }) { folder ->
+                        val on = folder.id in pickedSet
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -551,7 +563,7 @@ private fun FoldersDialog(
             }
         },
         // Unticking every folder is allowed: then no folder is shared.
-        confirmButton = { TextButton(onClick = { onSave(picked.toSet()) }) { Text(if (picked.isEmpty()) "Share none" else "Share ${picked.size}") } },
+        confirmButton = { TextButton(onClick = { onSave(pickedSet) }) { Text(if (pickedSet.isEmpty()) "Share none" else "Share ${pickedSet.size}") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
 }

@@ -20,8 +20,6 @@ data class NowWatching(
  * changes or every few seconds, never on every chunk.
  */
 object ActivityTracker {
-    /** A screen counts as watching until it has been silent this long (a paused video stops asking for data). */
-    const val ACTIVE_WINDOW_MS = 120_000L
     private const val PUBLISH_EVERY_MS = 3_000L
 
     private val entries = ConcurrentHashMap<String, NowWatching>()

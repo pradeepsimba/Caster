@@ -4,5 +4,4 @@
     <color name="notif_title">#F2FFFFFF</color>
     <color name="notif_subtitle">#B3FFFFFF</color>
     <color name="notif_icon">#F2FFFFFF</color>
-    <color name="notif_chip_bg">#1FFFFFFF</color>
 </resources>

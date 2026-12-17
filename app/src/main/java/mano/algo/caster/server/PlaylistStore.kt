@@ -56,12 +56,6 @@ object PlaylistStore {
         return created
     }
 
-    fun rename(id: String, newName: String) {
-        val clean = newName.trim().take(60)
-        if (clean.isEmpty()) return
-        update { list -> list.map { if (it.id == id) it.copy(name = clean) else it } }
-    }
-
     fun delete(id: String) {
         update { list -> list.filterNot { it.id == id } }
     }
@@ -81,21 +75,6 @@ object PlaylistStore {
             list.map { pl ->
                 if (pl.id != playlistId) pl
                 else pl.copy(items = pl.items.filterNot { it.id == mediaId && it.kind == kind })
-            }
-        }
-    }
-
-    fun moveItem(playlistId: String, fromIndex: Int, toIndex: Int) {
-        update { list ->
-            list.map { pl ->
-                if (pl.id != playlistId) pl
-                else if (fromIndex !in pl.items.indices || toIndex !in pl.items.indices || fromIndex == toIndex) pl
-                else {
-                    val mutable = pl.items.toMutableList()
-                    val moved = mutable.removeAt(fromIndex)
-                    mutable.add(toIndex, moved)
-                    pl.copy(items = mutable)
-                }
             }
         }
     }

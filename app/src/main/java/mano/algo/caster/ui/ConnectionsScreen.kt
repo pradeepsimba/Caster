@@ -32,7 +32,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
@@ -122,44 +121,101 @@ fun ConnectionsScreen(
         }
     }
 
-    if (sshState !is SshSession.State.Idle) {
-        SshTerminalScreen(
-            state = sshState,
-            onDisconnect = { SshSession.disconnect() },
-            onReconnect = { profile -> SshSession.connect(profile) },
-            modifier = modifier,
-        )
-        return
+    val sshActive = sshState !is SshSession.State.Idle
+    val rdpActive = rdpState !is RdpSession.State.Idle
+    val vncActive = vncState !is VncSession.State.Idle
+    val telnetActive = telnetState !is TelnetSession.State.Idle
+
+    var focusedSession by remember { mutableStateOf<String?>(null) }
+    androidx.compose.runtime.LaunchedEffect(sshActive) { if (sshActive) focusedSession = "SSH" else if (focusedSession == "SSH") focusedSession = null }
+    androidx.compose.runtime.LaunchedEffect(rdpActive) { if (rdpActive) focusedSession = "RDP" else if (focusedSession == "RDP") focusedSession = null }
+    androidx.compose.runtime.LaunchedEffect(vncActive) { if (vncActive) focusedSession = "VNC" else if (focusedSession == "VNC") focusedSession = null }
+    androidx.compose.runtime.LaunchedEffect(telnetActive) { if (telnetActive) focusedSession = "TELNET" else if (focusedSession == "TELNET") focusedSession = null }
+
+    val activeSessions = buildList {
+        if (sshActive) add("SSH")
+        if (rdpActive) add("RDP")
+        if (vncActive) add("VNC")
+        if (telnetActive) add("TELNET")
     }
 
-    if (rdpState !is RdpSession.State.Idle) {
-        RdpScreen(
-            state = rdpState,
-            onDisconnect = { RdpSession.disconnect() },
-            onReconnect = { profile -> RdpSession.connect(profile) },
-            modifier = modifier,
-        )
-        return
+    @Composable
+    fun ActiveSessionsBar() {
+        if (activeSessions.isEmpty()) return
+        Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh, tonalElevation = 2.dp) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                activeSessions.forEach { kind ->
+                    FilterChip(
+                        selected = focusedSession == kind,
+                        onClick = { focusedSession = kind },
+                        label = { Text(kind, fontSize = 11.sp) },
+                    )
+                }
+                FilterChip(
+                    selected = focusedSession == null,
+                    onClick = { focusedSession = null },
+                    label = { Text("+ Connect", fontSize = 11.sp) },
+                )
+            }
+        }
     }
 
-    if (vncState !is VncSession.State.Idle) {
-        VncScreen(
-            state = vncState,
-            onDisconnect = { VncSession.disconnect() },
-            onReconnect = { profile -> VncSession.connect(profile) },
-            modifier = modifier,
-        )
-        return
-    }
-
-    if (telnetState !is TelnetSession.State.Idle) {
-        TelnetScreen(
-            state = telnetState,
-            onDisconnect = { TelnetSession.disconnect() },
-            onReconnect = { profile -> TelnetSession.connect(profile) },
-            modifier = modifier,
-        )
-        return
+    when (focusedSession) {
+        "SSH" if sshActive -> {
+            Column(modifier = modifier.fillMaxSize()) {
+                if (activeSessions.size > 1) ActiveSessionsBar()
+                SshTerminalScreen(
+                    state = sshState,
+                    onDisconnect = { SshSession.disconnect() },
+                    onReconnect = { profile -> SshSession.connect(profile) },
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            return
+        }
+        "RDP" if rdpActive -> {
+            Column(modifier = modifier.fillMaxSize()) {
+                if (activeSessions.size > 1) ActiveSessionsBar()
+                RdpScreen(
+                    state = rdpState,
+                    onDisconnect = { RdpSession.disconnect() },
+                    onReconnect = { profile -> RdpSession.connect(profile) },
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            return
+        }
+        "VNC" if vncActive -> {
+            Column(modifier = modifier.fillMaxSize()) {
+                if (activeSessions.size > 1) ActiveSessionsBar()
+                VncScreen(
+                    state = vncState,
+                    onDisconnect = { VncSession.disconnect() },
+                    onReconnect = { profile -> VncSession.connect(profile) },
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            return
+        }
+        "TELNET" if telnetActive -> {
+            Column(modifier = modifier.fillMaxSize()) {
+                if (activeSessions.size > 1) ActiveSessionsBar()
+                TelnetScreen(
+                    state = telnetState,
+                    onDisconnect = { TelnetSession.disconnect() },
+                    onReconnect = { profile -> TelnetSession.connect(profile) },
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            return
+        }
     }
 
     activeFileProfile?.let { fp ->
@@ -177,7 +233,7 @@ fun ConnectionsScreen(
             RemoteProtocol.RDP -> RdpSession.connect(profile)
             RemoteProtocol.VNC -> VncSession.connect(profile)
             RemoteProtocol.TELNET -> TelnetSession.connect(profile)
-            RemoteProtocol.WEBDAV, RemoteProtocol.FTP -> activeFileProfile = profile
+            RemoteProtocol.WEBDAV, RemoteProtocol.FTP, RemoteProtocol.SMB -> activeFileProfile = profile
         }
     }
 
@@ -586,6 +642,7 @@ private fun ConnectionCard(
         RemoteProtocol.TELNET -> TelnetEmerald
         RemoteProtocol.WEBDAV -> WebDavCyan
         RemoteProtocol.FTP -> FtpAmber
+        RemoteProtocol.SMB -> Sky40
     }
 
     Surface(
@@ -704,21 +761,27 @@ private fun ConnectionEditorDialog(
     var passphrase by remember { mutableStateOf(initial?.passphrase ?: "") }
     var rdpDomain by remember { mutableStateOf(initial?.rdpDomain ?: "") }
     var macAddress by remember { mutableStateOf(initial?.macAddress ?: "") }
-    var sshTunnels by remember { mutableStateOf(initial?.sshTunnels ?: "") }
     var useHttps by remember { mutableStateOf(initial?.useHttps ?: false) }
     var showAdvanced by remember { mutableStateOf(false) }
+    var keyBusy by remember { mutableStateOf(false) }
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
 
     val pemPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri != null) {
-            runCatching {
-                context.contentResolver.openInputStream(uri)?.use { it.readBytes().toString(Charsets.UTF_8) }
-            }.onSuccess { content ->
-                if (!content.isNullOrBlank()) {
-                    privateKeyPem = content
-                    Toast.makeText(context, "Key loaded", Toast.LENGTH_SHORT).show()
+            scope.launch {
+                val res = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    runCatching {
+                        context.contentResolver.openInputStream(uri)?.use { it.readBytes().toString(Charsets.UTF_8) }
+                    }
                 }
-            }.onFailure {
-                Toast.makeText(context, "Failed to read key file", Toast.LENGTH_SHORT).show()
+                res.onSuccess { content ->
+                    if (!content.isNullOrBlank()) {
+                        privateKeyPem = content
+                        Toast.makeText(context, "Key loaded", Toast.LENGTH_SHORT).show()
+                    }
+                }.onFailure {
+                    Toast.makeText(context, "Failed to read key file", Toast.LENGTH_SHORT).show()
+                }
             }
         }
     }
@@ -790,6 +853,46 @@ private fun ConnectionEditorDialog(
                     ) {
                         Text(if (privateKeyPem.isBlank()) "Import .pem Key File" else ".pem Key Loaded (Tap to replace)")
                     }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        OutlinedButton(
+                            onClick = {
+                                if (keyBusy) return@OutlinedButton
+                                keyBusy = true
+                                scope.launch {
+                                    val kp = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                                        mano.algo.caster.remote.SshKeyGen.generateRsa2048()
+                                    }
+                                    privateKeyPem = kp.privateKeyPem
+                                    passphrase = ""
+                                    keyBusy = false
+                                    Toast.makeText(context, "Generated RSA-2048 keypair", Toast.LENGTH_SHORT).show()
+                                }
+                            },
+                            enabled = !keyBusy,
+                            modifier = Modifier.weight(1f),
+                        ) { Text(if (keyBusy) "Generating…" else "Generate Key") }
+                        if (privateKeyPem.isNotBlank()) {
+                            OutlinedButton(
+                                onClick = {
+                                    val pem = privateKeyPem
+                                    val pass = passphrase
+                                    scope.launch {
+                                        val pub = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                                            mano.algo.caster.remote.SshKeyGen.publicKeyFromPrivate(pem, pass)
+                                        }
+                                        if (pub != null) {
+                                            val cm = context.getSystemService(android.content.ClipboardManager::class.java)
+                                            cm?.setPrimaryClip(android.content.ClipData.newPlainText("SSH Public Key", pub))
+                                            Toast.makeText(context, "Public key copied", Toast.LENGTH_SHORT).show()
+                                        } else {
+                                            Toast.makeText(context, "Unlock or check key first", Toast.LENGTH_SHORT).show()
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.weight(1f),
+                            ) { Text("Copy PubKey") }
+                        }
+                    }
                     var passphraseVisible by remember { mutableStateOf(false) }
                     OutlinedTextField(
                         value = passphrase,
@@ -824,15 +927,6 @@ private fun ConnectionEditorDialog(
                                 value = rdpDomain,
                                 onValueChange = { rdpDomain = it },
                                 label = { Text("Windows Domain (optional)") },
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                        }
-                        if (protocol == RemoteProtocol.SSH) {
-                            OutlinedTextField(
-                                value = sshTunnels,
-                                onValueChange = { sshTunnels = it },
-                                label = { Text("Local Tunnels (e.g. L:8080:127.0.0.1:80)") },
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth(),
                             )
@@ -882,7 +976,6 @@ private fun ConnectionEditorDialog(
                             rdpDomain = rdpDomain.trim(),
                             lastConnectedMs = initial?.lastConnectedMs ?: 0L,
                             macAddress = macAddress.trim(),
-                            sshTunnels = sshTunnels.trim(),
                             useHttps = useHttps,
                         ),
                     )

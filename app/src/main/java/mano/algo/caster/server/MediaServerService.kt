@@ -66,12 +66,14 @@ sealed interface ServerState {
         val requestedName: String? = null,
         /** The phone is the hotspot; names stop resolving there while the screen is off, so lead with the IP. */
         val hotspot: Boolean = false,
+        val https: Boolean = false,
     ) : ServerState {
         val portChanged: Boolean get() = port != requestedPort
         /** The name asked for was already used on this network, so another one was picked. */
         val nameChanged: Boolean get() = announcedName != null && requestedName != null && announcedName != "$requestedName.local"
-        val baseUrl: String get() = "http://$host:$port/"
-        val nameUrl: String? get() = announcedName?.let { "http://$it:$port/" }
+        private val scheme: String get() = if (https) "https" else "http"
+        val baseUrl: String get() = "$scheme://$host:$port/"
+        val nameUrl: String? get() = announcedName?.let { "$scheme://$it:$port/" }
     }
     data class Error(val message: String) : ServerState
 }
@@ -99,6 +101,7 @@ class MediaServerService : Service() {
     private var boundHost: String? = null
     private var boundRequestedPort = 0
     private var boundRequestedName = ""
+    private var boundUseHttps = false
     private var mdns: MdnsResponder? = null
     private var upnp: UpnpServer? = null
 
@@ -129,9 +132,9 @@ class MediaServerService : Service() {
                 mano.algo.caster.quick.ShareShortcut.update(applicationContext)
             }
         }
-        // Changing the port in Settings takes effect right away: rebind on the new one.
+        // Changing the port, hostname, or HTTPS in Settings takes effect right away: rebind on the new one.
         scope.launch {
-            ShareSettings.state.map { it.port to it.hostname }.distinctUntilChanged().drop(1).collect { reconcile() }
+            ShareSettings.state.map { Triple(it.port, it.hostname, it.useHttps) }.distinctUntilChanged().drop(1).collect { reconcile() }
         }
         // Auto-stop timer: counted from when sharing started, and re-read if the owner changes it meanwhile.
         val startedAt = SystemClock.elapsedRealtime()
@@ -225,13 +228,7 @@ class MediaServerService : Service() {
         CastController.stop()   // the Chromecast's access just ended with the server, so end its session too
         RemoteControl.clear()
         releaseMediaSession()
-        mdns?.stop()
-        mdns = null
-        upnp?.stop()
-        upnp = null
-        server?.stop()
-        server = null
-        boundHost = null
+        stopServerLocked(async = true)
         releaseLocks()
         // A start that failed leaves its reason on screen instead of replacing it with a plain "stopped".
         if (!startFailed) _state.value = ServerState.Stopped
@@ -266,7 +263,8 @@ class MediaServerService : Service() {
             }
             val wanted = ShareSettings.state.value.port
             val wantedName = ShareSettings.state.value.hostname
-            if (host == boundHost && boundRequestedPort == wanted && server?.isAlive == true) {
+            val useHttps = ShareSettings.state.value.useHttps
+            if (host == boundHost && boundRequestedPort == wanted && boundUseHttps == useHttps && server?.isAlive == true) {
                 if (boundRequestedName == wantedName) return@withLock // unchanged
                 // Only the name changed: keep the server (and any video playing) and just announce a new name.
                 mdns?.stop()
@@ -286,11 +284,16 @@ class MediaServerService : Service() {
                 return@withLock
             }
 
-            stopServerLocked()
+            stopServerLocked(async = false)
             // The preferred port first, then the next ones up; the OS picks any free port (0) as the last resort.
             val candidates = (wanted..minOf(wanted + PORT_FALLBACKS, ShareSettings.MAX_PORT)) + 0
             for (candidatePort in candidates) {
                 val candidate = LocalMediaServer(this@MediaServerService, host, candidatePort)
+                if (useHttps) {
+                    runCatching {
+                        candidate.makeSecure(mano.algo.caster.security.SelfSignedCert.sslServerSocketFactory(), null)
+                    }.onFailure { Log.w(TAG, "HTTPS setup failed, falling back to HTTP", it) }
+                }
                 try {
                     candidate.start(NanoHTTPD.SOCKET_READ_TIMEOUT, false)
                 } catch (e: IOException) {
@@ -302,10 +305,11 @@ class MediaServerService : Service() {
                 boundHost = host
                 boundRequestedPort = wanted
                 boundRequestedName = wantedName
+                boundUseHttps = useHttps
                 val name = startMdns(ip!!, wantedName)
                 upnp?.stop()
                 upnp = runCatching {
-                    UpnpServer(ip, port, wantedName, ShareSettings.instanceId).also { it.start() }
+                    UpnpServer(ip, port, ShareSettings.instanceId).also { it.start() }
                 }.getOrNull()
                 if (destroyed) { // the service ended while this was binding
                     stopServerLocked()
@@ -315,6 +319,7 @@ class MediaServerService : Service() {
                     ServerState.Running(
                         host, port, name, requestedPort = wanted, requestedName = wantedName,
                         hotspot = lan.isHotspot,
+                        https = useHttps,
                     ),
                     "Sharing your videos",
                 )
@@ -324,14 +329,27 @@ class MediaServerService : Service() {
         }
     }
 
-    private fun stopServerLocked() {
-        mdns?.stop()
+    private fun stopServerLocked(async: Boolean = false) {
+        val oldMdns = mdns
         mdns = null
-        upnp?.stop()
+        val oldUpnp = upnp
         upnp = null
-        server?.stop()
+        val oldServer = server
         server = null
         boundHost = null
+        boundUseHttps = false
+        if (oldMdns == null && oldUpnp == null && oldServer == null) return
+        val closeAll = {
+            runCatching { oldMdns?.stop() }
+            runCatching { oldUpnp?.stop() }
+            runCatching { oldServer?.stop() }
+            Unit
+        }
+        if (async) {
+            Thread(closeAll, "caster-stop").start()
+        } else {
+            closeAll()
+        }
     }
 
     /**

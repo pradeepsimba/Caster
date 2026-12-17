@@ -114,13 +114,22 @@ object PairingManager {
     /** Screens approved before, the newest first. Connected or not, they stay listed until cleared. */
     val known: StateFlow<List<KnownDevice>> = _known.asStateFlow()
 
+    private const val HISTORY_ALIAS = "caster_pairing_history_key"
+    private const val HISTORY_KEY_ENC = "known_enc"
+
     /** Loads the list of screens used before. Safe to call often. */
     @Synchronized
     fun init(context: android.content.Context) {
         if (historyContext != null) return
         historyContext = context.applicationContext
-        _known.value = context.applicationContext.getSharedPreferences(HISTORY_PREFS, android.content.Context.MODE_PRIVATE)
-            .getString(HISTORY_KEY, "").orEmpty().lines().mapNotNull { line ->
+        val prefs = context.applicationContext.getSharedPreferences(HISTORY_PREFS, android.content.Context.MODE_PRIVATE)
+        val enc = prefs.getString(HISTORY_KEY_ENC, null)
+        val raw = if (!enc.isNullOrBlank()) {
+            runCatching { mano.algo.caster.security.SecretBox.decrypt(enc, HISTORY_ALIAS) }.getOrDefault("")
+        } else {
+            prefs.getString(HISTORY_KEY, "").orEmpty()
+        }
+        val parsed = raw.lines().mapNotNull { line ->
                 val parts = line.split('\t', limit = 7)
                 val time = parts.getOrNull(0)?.toLongOrNull() ?: return@mapNotNull null
                 when {
@@ -137,6 +146,11 @@ object PairingManager {
                     else -> null
                 }
             }
+        _known.value = parsed
+        // Migrate legacy plaintext history into Keystore-encrypted storage.
+        if (enc.isNullOrBlank() && parsed.isNotEmpty()) {
+            saveKnown(parsed)
+        }
     }
 
     // A limit is saved as nothing (no limit), "none" (the empty set) or the ids with commas between them.
@@ -154,18 +168,22 @@ object PairingManager {
 
     private fun saveKnown(list: List<KnownDevice>) {
         _known.value = list
+        val payload = list.joinToString("\n") {
+            listOf(
+                it.lastConnected.toString(),
+                it.clientId,
+                it.label,
+                formatLimit(it.limit),
+                formatLimit(it.photoLimit),
+                formatLimit(it.musicLimit),
+                it.bandwidthLimitKbps.toString(),
+            ).joinToString("\t")
+        }
+        val encrypted = runCatching { mano.algo.caster.security.SecretBox.encrypt(payload, HISTORY_ALIAS) }.getOrNull() ?: return
         historyContext?.getSharedPreferences(HISTORY_PREFS, android.content.Context.MODE_PRIVATE)?.edit()
-            ?.putString(HISTORY_KEY, list.joinToString("\n") {
-                listOf(
-                    it.lastConnected.toString(),
-                    it.clientId,
-                    it.label,
-                    formatLimit(it.limit),
-                    formatLimit(it.photoLimit),
-                    formatLimit(it.musicLimit),
-                    it.bandwidthLimitKbps.toString(),
-                ).joinToString("\t")
-            })?.apply()
+            ?.putString(HISTORY_KEY_ENC, encrypted)
+            ?.remove(HISTORY_KEY)
+            ?.apply()
     }
 
     /** Keeps the newest screens, but a screen that has a limit is never dropped to make room: its limit would be lost with it. */
@@ -371,15 +389,6 @@ object PairingManager {
             it.photoLimit = null
             it.musicLimit = null
         }
-        publishDevices()
-    }
-
-    /** Sets per-screen bandwidth cap in kilobits/sec (0 = unlimited). */
-    @Synchronized
-    fun setBandwidthLimit(clientId: String, kbps: Int) {
-        val clean = kbps.coerceAtLeast(0)
-        saveKnown(_known.value.map { if (it.clientId == clientId) it.copy(bandwidthLimitKbps = clean) else it })
-        clients.values.filter { it.clientId == clientId }.forEach { it.bandwidthLimitKbps = clean }
         publishDevices()
     }
 

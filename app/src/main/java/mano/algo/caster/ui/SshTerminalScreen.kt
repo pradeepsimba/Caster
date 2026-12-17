@@ -20,6 +20,8 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -56,6 +58,7 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -101,6 +104,7 @@ import kotlinx.coroutines.launch
 import mano.algo.caster.remote.ConnectionProfile
 import mano.algo.caster.remote.SftpEntry
 import mano.algo.caster.remote.SshSession
+import mano.algo.caster.remote.SshSnippetStore
 import mano.algo.caster.ui.theme.LiveGreen
 import mano.algo.caster.ui.theme.WarnAmber
 
@@ -220,9 +224,21 @@ fun SshTerminalScreen(
         imm.hideSoftInputFromWindow(hostView.windowToken, 0)
     }
 
+    var selectedTab by remember { mutableIntStateOf(0) }
+    var showSnippets by remember { mutableStateOf(false) }
+    var newSnippetLabel by remember { mutableStateOf("") }
+    var newSnippetCmd by remember { mutableStateOf("") }
+    val snippets by SshSnippetStore.snippets.collectAsStateWithLifecycle()
+    LaunchedEffect(context) { SshSnippetStore.ensureLoaded(context) }
+    var editingEntry by remember { mutableStateOf<SftpEntry?>(null) }
+
     BackHandler {
         hideKeyboard()
-        onDisconnect()
+        if (state is SshSession.State.Connected && selectedTab != 0) {
+            selectedTab = 0
+        } else {
+            onDisconnect()
+        }
     }
 
     androidx.compose.runtime.DisposableEffect(Unit) {
@@ -240,8 +256,6 @@ fun SshTerminalScreen(
         SshSession.State.Idle -> return
     }
 
-    var selectedTab by remember { mutableIntStateOf(0) }
-    var editingEntry by remember { mutableStateOf<SftpEntry?>(null) }
     val scheme = MaterialTheme.colorScheme
 
     if (state !is SshSession.State.Connected) {
@@ -435,6 +449,109 @@ fun SshTerminalScreen(
                     )
                 }
             }
+            if (selectedTab == 0) {
+                TextButton(onClick = { showSnippets = true }) {
+                    Text("Snippets", fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+
+        if (showSnippets) {
+            AlertDialog(
+                onDismissRequest = { showSnippets = false },
+                title = { Text("SSH Command Snippets") },
+                text = {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        snippets.forEach { snip ->
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = scheme.surfaceContainerHigh,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        SshSession.sendText(snip.command + "\n")
+                                        showSnippets = false
+                                    },
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(snip.label, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
+                                        Text(
+                                            snip.command,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = scheme.onSurfaceVariant,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { SshSnippetStore.remove(context, snip.id) },
+                                        modifier = Modifier.size(32.dp),
+                                    ) {
+                                        Icon(Icons.Default.Close, contentDescription = "Delete snippet", modifier = Modifier.size(16.dp))
+                                    }
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        if (profile.privateKeyPem.isNotBlank()) {
+                            OutlinedButton(
+                                onClick = {
+                                    val pub = mano.algo.caster.remote.SshKeyGen.publicKeyFromPrivate(
+                                        profile.privateKeyPem,
+                                        profile.passphrase,
+                                    )
+                                    if (pub != null) {
+                                        SshSession.sendText(mano.algo.caster.remote.SshKeyGen.buildInstallCommand(pub) + "\n")
+                                        showSnippets = false
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("Install Key on Server (ssh-copy-id)")
+                            }
+                        }
+                        OutlinedTextField(
+                            value = newSnippetLabel,
+                            onValueChange = { newSnippetLabel = it },
+                            label = { Text("New snippet name") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        OutlinedTextField(
+                            value = newSnippetCmd,
+                            onValueChange = { newSnippetCmd = it },
+                            label = { Text("Command") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Button(
+                            onClick = {
+                                if (newSnippetLabel.isNotBlank() && newSnippetCmd.isNotBlank()) {
+                                    SshSnippetStore.add(context, newSnippetLabel, newSnippetCmd)
+                                    newSnippetLabel = ""
+                                    newSnippetCmd = ""
+                                }
+                            },
+                            enabled = newSnippetLabel.isNotBlank() && newSnippetCmd.isNotBlank(),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text("Save Snippet")
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { showSnippets = false }) { Text("Close") }
+                },
+            )
         }
 
         // Sleek pill switcher for Terminal / SFTP
@@ -482,7 +599,7 @@ fun SshTerminalScreen(
 
         when (selectedTab) {
             0 -> TerminalPane(
-                autoShowKeyboard = true,
+                autoShowKeyboard = false,
                 onHideKeyboard = hideKeyboard,
                 modifier = Modifier.weight(1f),
             )
@@ -732,7 +849,10 @@ private fun TerminalPane(
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                 modifier = Modifier.fillMaxSize(),
             ) {
-                items(snapshot.lines.size) { idx ->
+                items(
+                    count = snapshot.lines.size,
+                    contentType = { "terminal_line" },
+                ) { idx ->
                     val line = snapshot.lines[idx]
                     val isCursorLine = idx == snapshot.cursorRow
                     val cursorCol = snapshot.cursorCol
@@ -965,7 +1085,26 @@ private fun SftpPane(
     val scheme = MaterialTheme.colorScheme
 
     var isGridView by rememberSaveable { mutableStateOf(true) }
+    var pathHistory by remember { mutableStateOf<List<String>>(emptyList()) }
     var pendingDownload by remember { mutableStateOf<SftpEntry?>(null) }
+
+    fun navigateTo(targetPath: String) {
+        if (currentPath.isNotBlank() && currentPath != targetPath) {
+            pathHistory = pathHistory + currentPath
+        }
+        SshSession.openSftp(targetPath)
+    }
+
+    BackHandler(enabled = pathHistory.isNotEmpty() || currentPath != "/") {
+        if (pathHistory.isNotEmpty()) {
+            val prev = pathHistory.last()
+            pathHistory = pathHistory.dropLast(1)
+            SshSession.openSftp(prev)
+        } else {
+            val parent = currentPath.trimEnd('/').substringBeforeLast('/', "").ifEmpty { "/" }
+            SshSession.openSftp(parent)
+        }
+    }
     var pendingDelete by remember { mutableStateOf<SftpEntry?>(null) }
     var showMkdir by remember { mutableStateOf(false) }
     var newDirName by remember { mutableStateOf("") }
@@ -975,9 +1114,11 @@ private fun SftpPane(
         pendingDownload = null
         if (uri != null && target != null) {
             scope.launch {
-                val res = context.contentResolver.openOutputStream(uri)?.use { out ->
-                    SshSession.downloadFile(target.path, out)
-                } ?: Result.failure(IllegalStateException("Cannot open destination"))
+                val res = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    context.contentResolver.openOutputStream(uri)?.use { out ->
+                        SshSession.downloadFile(target.path, out)
+                    } ?: Result.failure(IllegalStateException("Cannot open destination"))
+                }
                 Toast.makeText(
                     context,
                     if (res.isSuccess) "Downloaded ${target.name}" else "Download failed: ${res.exceptionOrNull()?.message}",
@@ -989,12 +1130,15 @@ private fun SftpPane(
 
     val uploadLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri != null) {
-            val fileName = resolveDisplayName(context, uri)
-            val remotePath = if (currentPath == "/") "/$fileName" else "${currentPath.trimEnd('/')}/$fileName"
             scope.launch {
-                val res = context.contentResolver.openInputStream(uri)?.use { input ->
-                    SshSession.uploadFile(input, remotePath)
-                } ?: Result.failure(IllegalStateException("Cannot read file"))
+                val (fileName, res) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    val name = resolveDisplayName(context, uri)
+                    val remotePath = if (currentPath == "/") "/$name" else "${currentPath.trimEnd('/')}/$name"
+                    val r = context.contentResolver.openInputStream(uri)?.use { input ->
+                        SshSession.uploadFile(input, remotePath)
+                    } ?: Result.failure(IllegalStateException("Cannot read file"))
+                    name to r
+                }
                 Toast.makeText(
                     context,
                     if (res.isSuccess) "Uploaded $fileName" else "Upload failed: ${res.exceptionOrNull()?.message}",
@@ -1026,7 +1170,7 @@ private fun SftpPane(
                 IconButton(
                     onClick = {
                         val parent = currentPath.trimEnd('/').substringBeforeLast('/', "").ifEmpty { "/" }
-                        SshSession.openSftp(parent)
+                        navigateTo(parent)
                     },
                     modifier = Modifier.size(36.dp),
                 ) {
@@ -1113,7 +1257,7 @@ private fun SftpPane(
                     val entry = entries[idx]
                     val openPrimary: () -> Unit = {
                         when {
-                            entry.isDir -> SshSession.openSftp(entry.path)
+                            entry.isDir -> navigateTo(entry.path)
                             isLikelyTextFile(entry.name) -> onEditFile(entry)
                             else -> {
                                 pendingDownload = entry
@@ -1143,7 +1287,7 @@ private fun SftpPane(
                     val entry = entries[idx]
                     val openPrimary: () -> Unit = {
                         when {
-                            entry.isDir -> SshSession.openSftp(entry.path)
+                            entry.isDir -> navigateTo(entry.path)
                             isLikelyTextFile(entry.name) -> onEditFile(entry)
                             else -> {
                                 pendingDownload = entry

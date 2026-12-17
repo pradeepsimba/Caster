@@ -5,38 +5,49 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.text.format.DateUtils
 import android.widget.Toast
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
+import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -44,7 +55,9 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -53,36 +66,47 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import mano.algo.caster.cast.CastController
+import mano.algo.caster.cast.DlnaRendererClient
 import mano.algo.caster.remote.ConnectionProfile
 import mano.algo.caster.remote.ConnectionStore
 import mano.algo.caster.remote.LanHost
 import mano.algo.caster.remote.LanScanner
 import mano.algo.caster.remote.ProbeResult
 import mano.algo.caster.remote.RemoteProtocol
+import mano.algo.caster.remote.TransferQueue
+import mano.algo.caster.server.AutomationScene
+import mano.algo.caster.server.AutomationStore
 import mano.algo.caster.server.ClipboardSync
+import mano.algo.caster.server.FileDropManager
 import mano.algo.caster.server.MediaServerService
 import mano.algo.caster.server.PairingManager
 import mano.algo.caster.server.ServerState
+import mano.algo.caster.server.WatchLog
 import mano.algo.caster.tv.TvRemote
 import mano.algo.caster.tv.WakeOnLan
-import mano.algo.caster.ui.theme.LiveGreen
 import java.net.URLEncoder
 
 /**
- * Tools & Diagnostics hub:
- * - LAN Service Scanner (1-tap save to Connect)
- * - URL / IPTV Stream Relay (to Chromecast or TV)
- * - Two-Way Clipboard Sync
- * - Quick navigation to Watch History and Settings
+ * SSH-styled Tools & Diagnostics hub:
+ * - Stream Relay (Chromecast & TV Remote)
+ * - Automation Scenes & Wake-on-LAN Quick Actions
+ * - Network Diagnostics (LAN Speed Test, LAN Scanner & Port Probe)
+ * - Clipboard Sync, File Drop Inbox & Quick QR Generator
+ * - Watch History (view & clear on-device playback log)
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -94,15 +118,36 @@ fun ToolsScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val serverState by MediaServerService.state.collectAsStateWithLifecycle()
     val scanning by LanScanner.scanning.collectAsStateWithLifecycle()
     val progress by LanScanner.progress.collectAsStateWithLifecycle()
     val hosts by LanScanner.hosts.collectAsStateWithLifecycle()
     val latestClip by ClipboardSync.latest.collectAsStateWithLifecycle()
     val clipHistory by ClipboardSync.history.collectAsStateWithLifecycle()
+    val recentUploads by FileDropManager.recent.collectAsStateWithLifecycle()
+    val transferTasks by TransferQueue.tasks.collectAsStateWithLifecycle()
+    val scenes by AutomationStore.scenes.collectAsStateWithLifecycle()
+    val watchHistory by WatchLog.entries.collectAsStateWithLifecycle()
+    val watchHistoryEnabled by WatchLog.enabled.collectAsStateWithLifecycle()
 
+    LaunchedEffect(context) { AutomationStore.ensureLoaded(context) }
+
+    // Media state
     var streamUrl by remember { mutableStateOf("") }
     var streamTitle by remember { mutableStateOf("") }
 
+    // Automation state
+    var showAddScene by remember { mutableStateOf(false) }
+    var sceneName by remember { mutableStateOf("") }
+    var sceneWolMac by remember { mutableStateOf("") }
+    var sceneTvIp by remember { mutableStateOf("") }
+    var sceneWebhook by remember { mutableStateOf("") }
+
+    // Network diagnostics state
+    var speedResult by remember { mutableStateOf<String?>(null) }
+    var speedTesting by remember { mutableStateOf(false) }
+
+    // LAN scanner state
     var hostFilter by remember { mutableStateOf("All") }
     var hostQuery by remember { mutableStateOf("") }
     var inspectedHostIp by remember { mutableStateOf<String?>(null) }
@@ -111,6 +156,9 @@ fun ToolsScreen(
     var probePortInput by remember { mutableStateOf("80") }
     var probeResult by remember { mutableStateOf<ProbeResult?>(null) }
     var probing by remember { mutableStateOf(false) }
+
+    // Quick QR state
+    var qrInput by remember { mutableStateOf("") }
 
     val filteredHosts = remember(hosts, hostFilter, hostQuery) {
         hosts.filter { h ->
@@ -129,157 +177,92 @@ fun ToolsScreen(
             matchesFilter && matchesQuery
         }
     }
-
     val inspectedHost = inspectedHostIp?.let { ip -> hosts.firstOrNull { it.ip == ip } }
+    val wolHosts = remember(hosts) { hosts.filter { !it.mac.isNullOrBlank() } }
 
     LazyColumn(
-        modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
+        modifier = modifier
+            .fillMaxSize()
+            .background(SshStyle.Bg),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        // 1. LAN Service Scanner
+        // Header Banner (Matches SSH / Remote Connect Hero Header)
         item {
-            ToolCard(
-                title = "LAN Service Scanner",
-                subtitle = "Discover devices, open ports, web UIs, banners & network tools on Wi-Fi",
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(24.dp))
+                    .background(HeroBrush)
+                    .padding(horizontal = 18.dp, vertical = 16.dp),
             ) {
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Button(
-                        onClick = { scope.launch { LanScanner.scanSubnet(context) } },
-                        enabled = !scanning,
-                    ) {
-                        Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.size(6.dp))
-                        Text(if (scanning) "Scanning…" else "Scan Wi-Fi")
-                    }
-                    OutlinedButton(onClick = { showProbeBox = !showProbeBox }) {
-                        Text(if (showProbeBox) "Hide Probe" else "Port Probe")
-                    }
-                    if (hosts.isNotEmpty() && !scanning) {
-                        OutlinedButton(onClick = {
-                            LanScanner.clear()
-                            hostQuery = ""
-                            hostFilter = "All"
-                            probeResult = null
-                        }) {
-                            Text("Clear")
-                        }
-                    }
-                    if (hosts.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(
-                            "${filteredHosts.size}/${hosts.size} devices",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = LiveGreen,
-                            modifier = Modifier.align(Alignment.CenterVertically),
+                            "Tools & Diagnostics",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White,
+                        )
+                        Text(
+                            "Stream relay, LAN scanner, automation & sync utilities.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color.White.copy(alpha = 0.84f),
                         )
                     }
-                }
-                if (scanning) {
-                    LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
-                }
-                if (showProbeBox) {
                     Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                        shape = RoundedCornerShape(14.dp),
+                        color = Color(0xFF07111A).copy(alpha = 0.34f),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.20f)),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("Custom Host & Port Probe", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                                OutlinedTextField(
-                                    value = probeHostInput,
-                                    onValueChange = { probeHostInput = it },
-                                    label = { Text("IP or Hostname") },
-                                    singleLine = true,
-                                    modifier = Modifier.weight(1.7f),
-                                )
-                                OutlinedTextField(
-                                    value = probePortInput,
-                                    onValueChange = { probePortInput = it.filter { ch -> ch.isDigit() }.take(5) },
-                                    label = { Text("Port") },
-                                    singleLine = true,
-                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                    modifier = Modifier.weight(1f),
-                                )
-                            }
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                listOf(22, 80, 443, 445, 3389, 8080).forEach { quickPort ->
-                                    AssistChip(
-                                        onClick = { probePortInput = quickPort.toString() },
-                                        label = { Text("${LanScanner.portLabel(quickPort)} ($quickPort)") },
-                                    )
-                                }
-                            }
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                FilledTonalButton(
-                                    enabled = !probing && probeHostInput.isNotBlank() && (probePortInput.toIntOrNull() ?: 0) in 1..65535,
-                                    onClick = {
-                                        val port = probePortInput.toIntOrNull() ?: return@FilledTonalButton
-                                        probing = true
-                                        scope.launch {
-                                            probeResult = LanScanner.probeDiagnostic(context, probeHostInput, port)
-                                            probing = false
-                                        }
-                                    },
-                                ) {
-                                    Text(if (probing) "Probing…" else "Run Probe")
-                                }
-                                probeResult?.let { res ->
-                                    Text(
-                                        res.detail,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = if (res.reachable) LiveGreen else MaterialTheme.colorScheme.error,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-                if (hosts.isNotEmpty()) {
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf("All", "Web", "Remote", "TV/Media", "Files").forEach { tag ->
-                            FilterChip(
-                                selected = hostFilter == tag,
-                                onClick = { hostFilter = tag },
-                                label = { Text(tag) },
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(IntrinsicSize.Min)
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            HeroStatCell(
+                                value = "${hosts.size}",
+                                label = if (scanning) "LAN · SCANNING" else "LAN HOSTS",
+                                dotColor = if (scanning || hosts.isNotEmpty()) SshStyle.Green else Color.White.copy(alpha = 0.45f),
+                                modifier = Modifier.weight(1f),
+                            )
+                            VerticalDivider(
+                                color = Color.White.copy(alpha = 0.18f),
+                                thickness = 1.dp,
+                                modifier = Modifier
+                                    .fillMaxHeight()
+                                    .padding(horizontal = 12.dp, vertical = 2.dp),
+                            )
+                            HeroStatCell(
+                                value = "${scenes.size}",
+                                label = "SCENES",
+                                dotColor = if (scenes.isNotEmpty()) SshStyle.Amber else Color.White.copy(alpha = 0.45f),
+                                modifier = Modifier.weight(1f),
                             )
                         }
                     }
-                    if (hosts.size > 4 || hostQuery.isNotEmpty()) {
-                        OutlinedTextField(
-                            value = hostQuery,
-                            onValueChange = { hostQuery = it },
-                            label = { Text("Filter by IP, hostname, or port") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-                }
-                filteredHosts.forEach { host ->
-                    LanHostRow(
-                        host = host,
-                        onInspect = { inspectedHostIp = host.ip },
-                        onOpenWeb = { url -> openUrlInBrowser(context, url) },
-                        onCopyIp = {
-                            copyToClipboard(context, "IP Address", host.ip)
-                        },
-                    )
                 }
             }
         }
 
-        // 2. URL / IPTV Stream Relay
+        // 1. MEDIA: Stream Relay
         item {
-            ToolCard(title = "URL / IPTV Stream Relay", subtitle = "Cast any HTTP(S) video or .m3u8 stream to Chromecast or TV") {
+            SshStyledCard(
+                badge = "MEDIA",
+                badgeColor = SshStyle.Accent,
+                title = "Stream Relay & IPTV",
+                subtitle = "Cast URLs to Chromecast or TV Remote",
+            ) {
                 OutlinedTextField(
                     value = streamUrl,
                     onValueChange = { streamUrl = it },
                     label = { Text("Stream URL (https://…)") },
                     singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    colors = SshStyle.fieldColors(),
                     modifier = Modifier.fillMaxWidth(),
                 )
                 OutlinedTextField(
@@ -287,14 +270,19 @@ fun ToolsScreen(
                     onValueChange = { streamTitle = it },
                     label = { Text("Title (optional)") },
                     singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    colors = SshStyle.fieldColors(),
                     modifier = Modifier.fillMaxWidth(),
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(
                         enabled = streamUrl.isNotBlank(),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = SshStyle.Accent, contentColor = Color(0xFF07111A)),
+                        modifier = Modifier.weight(1f).height(44.dp),
                         onClick = {
                             val clean = streamUrl.trim()
-                            val running = MediaServerService.state.value as? ServerState.Running
+                            val running = serverState as? ServerState.Running
                             CastController.init(context)
                             val target = if (running != null) {
                                 val token = PairingManager.issueLocal(PairingManager.CHROMECAST_LABEL)
@@ -309,53 +297,433 @@ fun ToolsScreen(
                     ) {
                         Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.size(4.dp))
-                        Text("Cast")
+                        Text("Chromecast", maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     OutlinedButton(
                         enabled = streamUrl.isNotBlank(),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, SshStyle.CardBorder),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = SshStyle.TextPrimary),
+                        modifier = Modifier.weight(1f).height(44.dp),
                         onClick = {
                             TvRemote.openUrl(streamUrl.trim())
                             Toast.makeText(context, "Sent URL to TV", Toast.LENGTH_SHORT).show()
                         },
-                    ) { Text("Send to TV") }
+                    ) { Text("Send to TV", maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                }
+                val dlnaRenderers by DlnaRendererClient.renderers.collectAsStateWithLifecycle()
+                val dlnaScanning by DlnaRendererClient.scanning.collectAsStateWithLifecycle()
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    OutlinedButton(
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, SshStyle.CardBorder),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = SshStyle.TextPrimary),
+                        onClick = { DlnaRendererClient.discover(context) },
+                    ) {
+                        Text(if (dlnaScanning) "Scanning DLNA…" else "Scan DLNA TVs")
+                    }
+                    if (dlnaRenderers.isNotEmpty()) {
+                        Text(
+                            "${dlnaRenderers.size} found",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = SshStyle.TextMuted,
+                        )
+                    }
+                }
+                if (dlnaRenderers.isNotEmpty()) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        dlnaRenderers.forEach { renderer ->
+                            AssistChip(
+                                onClick = {
+                                    val url = streamUrl.trim()
+                                    if (url.isBlank()) {
+                                        Toast.makeText(context, "Enter a Stream URL first", Toast.LENGTH_SHORT).show()
+                                    } else {
+                                        DlnaRendererClient.castUrl(renderer, url, streamTitle.ifBlank { "Caster Stream" }) { _, msg ->
+                                            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                                                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                            }
+                                        }
+                                    }
+                                },
+                                label = { Text("Push to ${renderer.name}", color = SshStyle.TextPrimary) },
+                                colors = AssistChipDefaults.assistChipColors(containerColor = SshStyle.CardBg),
+                                border = BorderStroke(1.dp, SshStyle.CardBorder),
+                            )
+                        }
+                    }
                 }
             }
         }
 
-        // 4. Two-Way Clipboard Sync
+        // 2. AUTOMATION & WAKE-ON-LAN
         item {
-            ToolCard(title = "Clipboard Sync", subtitle = "Share text between phone, paired browsers & VNC") {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilledTonalButton(onClick = {
-                        val cm = context.getSystemService(ClipboardManager::class.java)
-                        val text = cm?.primaryClip?.getItemAt(0)?.text?.toString().orEmpty()
-                        if (text.isNotBlank()) {
-                            ClipboardSync.push(text, "Phone")
-                            Toast.makeText(context, "Pushed to Caster clipboard", Toast.LENGTH_SHORT).show()
-                        } else {
-                            Toast.makeText(context, "Phone clipboard is empty", Toast.LENGTH_SHORT).show()
+            SshStyledCard(
+                badge = "AUTOMATION",
+                badgeColor = SshStyle.Violet,
+                title = "Scenes & Wake-on-LAN",
+                subtitle = "1-tap Movie Night routines, webhooks & quick WoL",
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    scenes.forEach { scene ->
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = SshStyle.ChipBg,
+                            border = BorderStroke(1.dp, SshStyle.CardBorder),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        scope.launch {
+                                            val summary = AutomationStore.run(context, scene)
+                                            Toast.makeText(context, summary, Toast.LENGTH_SHORT).show()
+                                        }
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = SshStyle.Violet.copy(alpha = 0.18f),
+                                    modifier = Modifier.size(32.dp),
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(Icons.Filled.PlayArrow, contentDescription = "Run scene", tint = SshStyle.Violet, modifier = Modifier.size(18.dp))
+                                    }
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(scene.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = SshStyle.TextPrimary)
+                                    val details = buildList {
+                                        if (scene.startMediaServer) add("Media Server")
+                                        if (scene.wolMac.isNotBlank()) add("WoL ${scene.wolMac}")
+                                        if (scene.tvIp.isNotBlank()) add("TV ${scene.tvIp}")
+                                        if (scene.webhookUrl.isNotBlank()) add("Webhook")
+                                    }.joinToString(" · ").ifEmpty { "Tap to run" }
+                                    Text(details, style = MaterialTheme.typography.bodySmall, color = SshStyle.TextMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                IconButton(onClick = { AutomationStore.remove(context, scene.id) }, modifier = Modifier.size(30.dp)) {
+                                    Icon(Icons.Filled.Close, contentDescription = "Delete scene", tint = SshStyle.TextMuted, modifier = Modifier.size(16.dp))
+                                }
+                            }
                         }
-                    }) { Text("Push Phone Clip") }
+                    }
+                    if (wolHosts.isNotEmpty()) {
+                        Text("Quick Wake-on-LAN", style = MaterialTheme.typography.labelMedium, color = SshStyle.TextMuted)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            wolHosts.forEach { h ->
+                                AssistChip(
+                                    onClick = {
+                                        scope.launch {
+                                            val ok = runCatching { withContext(Dispatchers.IO) { WakeOnLan.send(h.mac!!, h.ip) } }.isSuccess
+                                            Toast.makeText(context, if (ok) "WoL sent to ${h.hostname}" else "WoL failed", Toast.LENGTH_SHORT).show()
+                                        }
+                                    },
+                                    label = { Text("Wake ${h.hostname}", color = SshStyle.TextPrimary) },
+                                    colors = AssistChipDefaults.assistChipColors(containerColor = SshStyle.ChipBg),
+                                    border = BorderStroke(1.dp, SshStyle.CardBorder),
+                                )
+                            }
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = { showAddScene = !showAddScene },
+                        border = BorderStroke(1.dp, SshStyle.CardBorder),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = SshStyle.Violet),
+                    ) { Text(if (showAddScene) "Cancel" else "+ New Scene") }
+                    AnimatedVisibility(visible = showAddScene) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(value = sceneName, onValueChange = { sceneName = it }, label = { Text("Scene name (e.g. Movie Night)") }, singleLine = true, shape = RoundedCornerShape(12.dp), colors = SshStyle.fieldColors(), modifier = Modifier.fillMaxWidth())
+                            OutlinedTextField(value = sceneWolMac, onValueChange = { sceneWolMac = it }, label = { Text("PC MAC for Wake-on-LAN (optional)") }, singleLine = true, shape = RoundedCornerShape(12.dp), colors = SshStyle.fieldColors(), modifier = Modifier.fillMaxWidth())
+                            OutlinedTextField(value = sceneTvIp, onValueChange = { sceneTvIp = it }, label = { Text("TV IP address (optional)") }, singleLine = true, shape = RoundedCornerShape(12.dp), colors = SshStyle.fieldColors(), modifier = Modifier.fillMaxWidth())
+                            OutlinedTextField(value = sceneWebhook, onValueChange = { sceneWebhook = it }, label = { Text("Webhook URL (optional, e.g. Home Assistant)") }, singleLine = true, shape = RoundedCornerShape(12.dp), colors = SshStyle.fieldColors(), modifier = Modifier.fillMaxWidth())
+                            Button(
+                                enabled = sceneName.isNotBlank(),
+                                colors = ButtonDefaults.buttonColors(containerColor = SshStyle.Violet, contentColor = Color(0xFF0B0E14)),
+                                onClick = {
+                                    AutomationStore.add(
+                                        context,
+                                        AutomationScene(
+                                            name = sceneName.trim(),
+                                            wolMac = sceneWolMac.trim(),
+                                            startMediaServer = true,
+                                            tvIp = sceneTvIp.trim(),
+                                            webhookUrl = sceneWebhook.trim(),
+                                        ),
+                                    )
+                                    sceneName = ""; sceneWolMac = ""; sceneTvIp = ""; sceneWebhook = ""; showAddScene = false
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) { Text("Save Scene") }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. NETWORK: Speed Test & LAN Service Scanner
+        item {
+            SshStyledCard(
+                badge = "NETWORK",
+                badgeColor = SshStyle.Green,
+                title = "Network Diagnostics & LAN Scanner",
+                subtitle = "Speed test, port probe & device discovery",
+            ) {
+                // Wi-Fi + Speed test strip
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = SshStyle.ChipBg,
+                    border = BorderStroke(1.dp, SshStyle.CardBorder),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            val running = serverState as? ServerState.Running
+                            Text(
+                                running?.let { "${it.host}:${it.port}" } ?: "Server stopped",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (running != null) SshStyle.Green else SshStyle.TextMuted,
+                            )
+                            Text(
+                                speedResult ?: (running?.announcedName ?: "Start sharing to run LAN speed test"),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = SshStyle.TextMuted,
+                            )
+                        }
+                        FilledTonalButton(
+                            enabled = serverState is ServerState.Running && !speedTesting,
+                            colors = ButtonDefaults.filledTonalButtonColors(
+                                containerColor = SshStyle.Green.copy(alpha = 0.18f),
+                                contentColor = SshStyle.Green,
+                            ),
+                            onClick = {
+                                val running = serverState as? ServerState.Running ?: return@FilledTonalButton
+                                speedTesting = true
+                                scope.launch {
+                                    speedResult = ToolsHelpers.measureLanSpeedMbps(running.baseUrl)
+                                    speedTesting = false
+                                }
+                            },
+                        ) { Text(if (speedTesting) "Testing…" else "Speed Test") }
+                    }
+                }
+
+                HorizontalDivider(color = SshStyle.CardBorder)
+
+                // LAN Scanner controls
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = { scope.launch { LanScanner.scanSubnet(context) } },
+                        enabled = !scanning,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = SshStyle.Green, contentColor = Color(0xFF07111A)),
+                        modifier = Modifier.weight(1f).height(44.dp),
+                    ) {
+                        Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.size(6.dp))
+                        Text(if (scanning) "Scanning…" else "Scan Wi-Fi", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    OutlinedButton(
+                        onClick = { showProbeBox = !showProbeBox },
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, SshStyle.CardBorder),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = SshStyle.TextPrimary),
+                        modifier = Modifier.weight(1f).height(44.dp),
+                    ) { Text(if (showProbeBox) "Hide Probe" else "Port Probe", maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                    if (hosts.isNotEmpty() && !scanning) {
+                        OutlinedButton(
+                            onClick = { LanScanner.clear(); hostQuery = ""; hostFilter = "All"; probeResult = null },
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, SshStyle.CardBorder),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = SshStyle.TextMuted),
+                            modifier = Modifier.height(44.dp),
+                        ) { Text("Clear") }
+                    }
+                }
+                if (hosts.isNotEmpty()) {
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = SshStyle.Green.copy(alpha = 0.16f),
+                    ) {
+                        Text(
+                            "${filteredHosts.size}/${hosts.size} devices discovered",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = SshStyle.Green,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        )
+                    }
+                }
+                if (scanning) {
+                    LinearProgressIndicator(progress = { progress }, color = SshStyle.Green, trackColor = SshStyle.ChipBg, modifier = Modifier.fillMaxWidth())
+                }
+                if (showProbeBox) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = SshStyle.ChipBg,
+                        border = BorderStroke(1.dp, SshStyle.CardBorder),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("Custom Host & Port Probe", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, color = SshStyle.TextPrimary)
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                OutlinedTextField(value = probeHostInput, onValueChange = { probeHostInput = it }, label = { Text("IP or Hostname") }, singleLine = true, shape = RoundedCornerShape(12.dp), colors = SshStyle.fieldColors(), modifier = Modifier.weight(1.7f))
+                                OutlinedTextField(value = probePortInput, onValueChange = { probePortInput = it.filter { ch -> ch.isDigit() }.take(5) }, label = { Text("Port") }, singleLine = true, shape = RoundedCornerShape(12.dp), colors = SshStyle.fieldColors(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1f))
+                            }
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                listOf(22, 80, 443, 445, 3389, 8080).forEach { quickPort ->
+                                    AssistChip(
+                                        onClick = { probePortInput = quickPort.toString() },
+                                        label = { Text("${LanScanner.portLabel(quickPort)} ($quickPort)", color = SshStyle.TextPrimary) },
+                                        colors = AssistChipDefaults.assistChipColors(containerColor = SshStyle.CardBg),
+                                        border = BorderStroke(1.dp, SshStyle.CardBorder),
+                                    )
+                                }
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                FilledTonalButton(
+                                    enabled = !probing && probeHostInput.isNotBlank() && (probePortInput.toIntOrNull() ?: 0) in 1..65535,
+                                    onClick = {
+                                        val port = probePortInput.toIntOrNull() ?: return@FilledTonalButton
+                                        probing = true
+                                        scope.launch {
+                                            probeResult = LanScanner.probeDiagnostic(context, probeHostInput, port)
+                                            probing = false
+                                        }
+                                    },
+                                ) { Text(if (probing) "Probing…" else "Run Probe") }
+                                probeResult?.let { res ->
+                                    Text(res.detail, style = MaterialTheme.typography.bodySmall, color = if (res.reachable) SshStyle.Green else MaterialTheme.colorScheme.error, modifier = Modifier.weight(1f))
+                                }
+                            }
+                        }
+                    }
+                }
+                if (hosts.isNotEmpty()) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf("All", "Web", "Remote", "TV/Media", "Files").forEach { tag ->
+                            FilterChip(
+                                selected = hostFilter == tag,
+                                onClick = { hostFilter = tag },
+                                label = { Text(tag) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = SshStyle.Green.copy(alpha = 0.2f),
+                                    selectedLabelColor = SshStyle.Green,
+                                    labelColor = SshStyle.TextMuted,
+                                ),
+                            )
+                        }
+                    }
+                    if (hosts.size > 4 || hostQuery.isNotEmpty()) {
+                        OutlinedTextField(value = hostQuery, onValueChange = { hostQuery = it }, label = { Text("Filter by IP, hostname, or port") }, singleLine = true, shape = RoundedCornerShape(12.dp), colors = SshStyle.fieldColors(), modifier = Modifier.fillMaxWidth())
+                    }
+                }
+                filteredHosts.forEach { host ->
+                    LanHostRow(
+                        host = host,
+                        onInspect = { inspectedHostIp = host.ip },
+                        onOpenWeb = { url -> openUrlInBrowser(context, url) },
+                        onCopyIp = { copyToClipboard(context, "IP Address", host.ip) },
+                    )
+                }
+            }
+        }
+
+        // 4. SYNC & INBOX: Clipboard Sync + File Drop / Transfers
+        item {
+            SshStyledCard(
+                badge = "SYNC & INBOX",
+                badgeColor = SshStyle.Teal,
+                title = "Clipboard & Received Files",
+                subtitle = "Two-way clipboard sync and File Drop / Transfer Queue inbox",
+            ) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    FilledTonalButton(
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.filledTonalButtonColors(containerColor = SshStyle.Teal.copy(alpha = 0.18f), contentColor = SshStyle.Teal),
+                        modifier = Modifier.weight(1f).height(44.dp),
+                        onClick = {
+                            val cm = context.getSystemService(ClipboardManager::class.java)
+                            val text = cm?.primaryClip?.getItemAt(0)?.text?.toString().orEmpty()
+                            if (text.isNotBlank()) {
+                                ClipboardSync.push(text, "Phone")
+                                Toast.makeText(context, "Pushed to Caster clipboard", Toast.LENGTH_SHORT).show()
+                            } else {
+                                Toast.makeText(context, "Phone clipboard is empty", Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                    ) { Text("Push Clip", maxLines = 1, overflow = TextOverflow.Ellipsis) }
                     OutlinedButton(
                         enabled = latestClip != null,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, SshStyle.CardBorder),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = SshStyle.TextPrimary),
+                        modifier = Modifier.weight(1f).height(44.dp),
                         onClick = {
                             val clip = latestClip ?: return@OutlinedButton
-                            context.getSystemService(ClipboardManager::class.java)
-                                ?.setPrimaryClip(ClipData.newPlainText("Caster sync", clip.text))
-                            Toast.makeText(context, "Copied to phone", Toast.LENGTH_SHORT).show()
+                            copyToClipboard(context, "Caster sync", clip.text)
                         },
-                    ) { Text("Copy Latest") }
+                    ) { Text("Copy Latest", maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                    if (clipHistory.isNotEmpty()) {
+                        TextButton(onClick = { ClipboardSync.clear() }) { Text("Clear", color = SshStyle.TextMuted) }
+                    }
                 }
                 if (clipHistory.isNotEmpty()) {
-                    clipHistory.take(4).forEach { entry ->
+                    clipHistory.take(3).forEach { entry ->
                         Surface(
                             shape = RoundedCornerShape(10.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                            color = SshStyle.ChipBg,
+                            border = BorderStroke(1.dp, SshStyle.CardBorder),
+                            modifier = Modifier.fillMaxWidth().clickable { copyToClipboard(context, entry.source, entry.text) },
+                        ) {
+                            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(entry.source, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, color = SshStyle.Teal)
+                                Text(entry.text, style = MaterialTheme.typography.bodySmall, color = SshStyle.TextPrimary, maxLines = 2)
+                            }
+                        }
+                    }
+                }
+                if (recentUploads.isNotEmpty() || transferTasks.isNotEmpty()) {
+                    HorizontalDivider(color = SshStyle.CardBorder)
+                    Text("Recent Uploads & Transfers", style = MaterialTheme.typography.labelMedium, color = SshStyle.TextMuted)
+                    recentUploads.take(3).forEach { up ->
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = SshStyle.ChipBg,
+                            border = BorderStroke(1.dp, SshStyle.CardBorder),
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Column(modifier = Modifier.padding(10.dp)) {
-                                Text(entry.source, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
-                                Text(entry.text, style = MaterialTheme.typography.bodySmall, maxLines = 2)
+                                Text(up.fileName, style = MaterialTheme.typography.labelLarge, color = SshStyle.TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text("${up.fromDevice} · ${up.savedLocation}", style = MaterialTheme.typography.bodySmall, color = SshStyle.TextMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                    transferTasks.take(3).forEach { t ->
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = SshStyle.ChipBg,
+                            border = BorderStroke(1.dp, SshStyle.CardBorder),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(modifier = Modifier.padding(10.dp)) {
+                                Text("${t.direction.name}: ${t.fileName}", style = MaterialTheme.typography.labelLarge, color = SshStyle.TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text("${t.protocol.name} · ${t.status.name}", style = MaterialTheme.typography.bodySmall, color = SshStyle.TextMuted)
                             }
                         }
                     }
@@ -363,11 +731,137 @@ fun ToolsScreen(
             }
         }
 
-        // 5. History & Settings shortcuts
+        // 5. UTILITY: Quick QR Generator
         item {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedButton(onClick = onOpenHistory, modifier = Modifier.weight(1f)) { Text("Watch History") }
-                Button(onClick = onOpenSettings, modifier = Modifier.weight(1f)) { Text("App Settings") }
+            SshStyledCard(
+                badge = "UTILITY",
+                badgeColor = SshStyle.Amber,
+                title = "Quick QR Generator",
+                subtitle = "Turn any URL, Wi-Fi password, or note into a scannable QR code",
+            ) {
+                OutlinedTextField(
+                    value = qrInput,
+                    onValueChange = { qrInput = it },
+                    label = { Text("Text or URL to encode") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    colors = SshStyle.fieldColors(),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (qrInput.isNotBlank()) {
+                    val bmp by androidx.compose.runtime.produceState<androidx.compose.ui.graphics.ImageBitmap?>(initialValue = null, qrInput) {
+                        kotlinx.coroutines.delay(150)
+                        val trimmed = qrInput.trim()
+                        value = if (trimmed.isEmpty()) null else kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                            qrBitmap(trimmed, 384)
+                        }
+                    }
+                    bmp?.let { qr ->
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Image(
+                                bitmap = qr,
+                                contentDescription = "Generated QR Code",
+                                modifier = Modifier
+                                    .size(180.dp)
+                                    .clip(RoundedCornerShape(14.dp)),
+                            )
+                            FilledTonalButton(
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.filledTonalButtonColors(
+                                    containerColor = SshStyle.Amber.copy(alpha = 0.18f),
+                                    contentColor = SshStyle.Amber,
+                                ),
+                                onClick = {
+                                    val trimmed = qrInput.trim()
+                                    if (trimmed.isNotEmpty()) {
+                                        scope.launch {
+                                            val res = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                                saveQrToDownloads(context, trimmed)
+                                            }
+                                            res.onSuccess { msg ->
+                                                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                            }.onFailure { err ->
+                                                Toast.makeText(
+                                                    context,
+                                                    "Download failed: ${err.message ?: "error"}",
+                                                    Toast.LENGTH_SHORT,
+                                                ).show()
+                                            }
+                                        }
+                                    }
+                                },
+                            ) {
+                                Text("Download QR Code")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 6. HISTORY: Watch History
+        item {
+            SshStyledCard(
+                badge = "HISTORY",
+                badgeColor = SshStyle.Pink,
+                title = "Watch History",
+                subtitle = when {
+                    !watchHistoryEnabled -> "Watch history is turned off · Private on-device log"
+                    watchHistory.isEmpty() -> "No videos watched yet · Private on-device log"
+                    else -> "${watchHistory.size} recorded · Private on-device log"
+                },
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    FilledTonalButton(
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.filledTonalButtonColors(
+                            containerColor = SshStyle.Pink.copy(alpha = 0.18f),
+                            contentColor = SshStyle.Pink,
+                        ),
+                        modifier = Modifier.weight(1f).height(44.dp),
+                        onClick = onOpenHistory,
+                    ) { Text("Show Watch", maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                    OutlinedButton(
+                        enabled = watchHistory.isNotEmpty(),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, SshStyle.CardBorder),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = SshStyle.TextPrimary),
+                        modifier = Modifier.weight(1f).height(44.dp),
+                        onClick = {
+                            WatchLog.clear()
+                            Toast.makeText(context, "Watch history cleared", Toast.LENGTH_SHORT).show()
+                        },
+                    ) { Text("Clear History", maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                }
+                if (watchHistory.isNotEmpty()) {
+                    watchHistory.take(3).forEach { entry ->
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = SshStyle.ChipBg,
+                            border = BorderStroke(1.dp, SshStyle.CardBorder),
+                            modifier = Modifier.fillMaxWidth().clickable(onClick = onOpenHistory),
+                        ) {
+                            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(entry.video, style = MaterialTheme.typography.labelLarge, color = SshStyle.TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(
+                                    "${entry.screen} · ${DateUtils.getRelativeTimeSpanString(entry.time)}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = SshStyle.TextMuted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
 
@@ -399,27 +893,6 @@ fun ToolsScreen(
     }
 }
 
-@Composable
-private fun ToolCard(
-    title: String,
-    subtitle: String,
-    content: @Composable () -> Unit,
-) {
-    Card(
-        shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            content()
-        }
-    }
-}
-
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun LanHostRow(
@@ -431,7 +904,8 @@ private fun LanHostRow(
     val primaryWebUrl = host.openPorts.firstNotNullOfOrNull { LanScanner.webUrlFor(host.ip, it) }
     Surface(
         shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHighest,
+        color = SshStyle.ChipBg,
+        border = BorderStroke(1.dp, SshStyle.CardBorder),
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onInspect),
@@ -443,26 +917,26 @@ private fun LanHostRow(
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(host.hostname, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                    Text(host.hostname, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = SshStyle.TextPrimary)
                     val meta = buildString {
                         append(host.ip)
                         append(" · ${host.latencyMs}ms")
                         if (!host.mac.isNullOrBlank()) append(" · ${host.mac}")
                     }
-                    Text(meta, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    if (host.openPorts.isEmpty()) {
-                        Text(
-                            "Online · tap to inspect or scan more ports",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
+                    Text(meta, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace, color = SshStyle.TextMuted)
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     if (primaryWebUrl != null) {
-                        OutlinedButton(onClick = { onOpenWeb(primaryWebUrl) }) { Text("Web") }
+                        OutlinedButton(
+                            onClick = { onOpenWeb(primaryWebUrl) },
+                            border = BorderStroke(1.dp, SshStyle.CardBorder),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = SshStyle.TextPrimary),
+                        ) { Text("Web") }
                     }
-                    FilledTonalButton(onClick = onInspect) { Text("Inspect") }
+                    FilledTonalButton(
+                        onClick = onInspect,
+                        colors = ButtonDefaults.filledTonalButtonColors(containerColor = SshStyle.Accent.copy(alpha = 0.16f), contentColor = SshStyle.Accent),
+                    ) { Text("Inspect") }
                 }
             }
             if (host.openPorts.isNotEmpty()) {
@@ -470,14 +944,16 @@ private fun LanHostRow(
                     host.openPorts.forEach { port ->
                         AssistChip(
                             onClick = onInspect,
-                            label = { Text("${LanScanner.portLabel(port)} ($port)") },
+                            label = { Text("${LanScanner.portLabel(port)} ($port)", color = SshStyle.TextPrimary) },
+                            colors = AssistChipDefaults.assistChipColors(containerColor = SshStyle.CardBg),
+                            border = BorderStroke(1.dp, SshStyle.CardBorder),
                         )
                     }
                 }
             } else {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    AssistChip(onClick = onCopyIp, label = { Text("Copy IP") })
-                    AssistChip(onClick = onInspect, label = { Text("More Ports") })
+                    AssistChip(onClick = onCopyIp, label = { Text("Copy IP", color = SshStyle.TextPrimary) }, colors = AssistChipDefaults.assistChipColors(containerColor = SshStyle.CardBg), border = BorderStroke(1.dp, SshStyle.CardBorder))
+                    AssistChip(onClick = onInspect, label = { Text("More Ports", color = SshStyle.TextPrimary) }, colors = AssistChipDefaults.assistChipColors(containerColor = SshStyle.CardBg), border = BorderStroke(1.dp, SshStyle.CardBorder))
                 }
             }
         }
@@ -500,7 +976,6 @@ private fun LanHostInspectorDialog(
     var profileName by remember(host.ip) { mutableStateOf(host.hostname.takeIf { it != host.ip } ?: host.ip) }
     var profileUser by remember { mutableStateOf("") }
     var savedAny by remember { mutableStateOf(false) }
-
     val primaryWebUrl = host.openPorts.firstNotNullOfOrNull { LanScanner.webUrlFor(host.ip, it) }
 
     AlertDialog(
@@ -520,46 +995,26 @@ private fun LanHostInspectorDialog(
         },
         text = {
             Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState()),
+                modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Text("Quick Actions", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    AssistChip(
-                        onClick = { copyToClipboard(context, "IP Address", host.ip) },
-                        label = { Text("Copy IP") },
-                    )
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    AssistChip(onClick = { copyToClipboard(context, "IP Address", host.ip) }, label = { Text("Copy IP") })
                     if (!host.mac.isNullOrBlank()) {
-                        AssistChip(
-                            onClick = { copyToClipboard(context, "MAC Address", host.mac) },
-                            label = { Text("Copy MAC") },
-                        )
+                        AssistChip(onClick = { copyToClipboard(context, "MAC Address", host.mac) }, label = { Text("Copy MAC") })
                         AssistChip(
                             onClick = {
                                 scope.launch {
-                                    val sent = runCatching {
-                                        withContext(Dispatchers.IO) { WakeOnLan.send(host.mac, host.ip) }
-                                    }.isSuccess
-                                    Toast.makeText(
-                                        context,
-                                        if (sent) "Sent Wake-on-LAN to ${host.mac}" else "Failed to send Wake-on-LAN",
-                                        Toast.LENGTH_SHORT,
-                                    ).show()
+                                    val sent = runCatching { withContext(Dispatchers.IO) { WakeOnLan.send(host.mac, host.ip) } }.isSuccess
+                                    Toast.makeText(context, if (sent) "Sent Wake-on-LAN to ${host.mac}" else "Failed to send Wake-on-LAN", Toast.LENGTH_SHORT).show()
                                 }
                             },
                             label = { Text("Wake-on-LAN") },
                         )
                     }
                     if (primaryWebUrl != null) {
-                        AssistChip(
-                            onClick = { openUrlInBrowser(context, primaryWebUrl) },
-                            label = { Text("Open Browser") },
-                        )
+                        AssistChip(onClick = { openUrlInBrowser(context, primaryWebUrl) }, label = { Text("Open Browser") })
                     }
                     AssistChip(
                         onClick = {
@@ -568,121 +1023,51 @@ private fun LanHostInspectorDialog(
                                 scope.launch {
                                     val found = LanScanner.scanHostExtraPorts(context, host.ip)
                                     scanningMore = false
-                                    Toast.makeText(
-                                        context,
-                                        if (found.isEmpty()) "No extra common ports found"
-                                        else "Found ${found.size} more port(s): ${found.joinToString()}",
-                                        Toast.LENGTH_SHORT,
-                                    ).show()
+                                    Toast.makeText(context, if (found.isEmpty()) "No extra common ports found" else "Found ${found.size} more port(s): ${found.joinToString()}", Toast.LENGTH_SHORT).show()
                                 }
                             }
                         },
                         label = { Text(if (scanningMore) "Scanning…" else "Scan More Ports") },
                     )
                     if (5555 in host.openPorts) {
-                        AssistChip(
-                            onClick = {
-                                TvRemote.connectAdb(context, host.ip)
-                                Toast.makeText(context, "Connecting ADB to ${host.ip}…", Toast.LENGTH_SHORT).show()
-                            },
-                            label = { Text("TV ADB") },
-                        )
+                        AssistChip(onClick = { TvRemote.connectAdb(context, host.ip); Toast.makeText(context, "Connecting ADB to ${host.ip}…", Toast.LENGTH_SHORT).show() }, label = { Text("TV ADB") })
                     }
                     if (8008 in host.openPorts || 8001 in host.openPorts) {
-                        AssistChip(
-                            onClick = {
-                                TvRemote.connect(context, host.ip)
-                                Toast.makeText(context, "Connecting TV Remote to ${host.ip}…", Toast.LENGTH_SHORT).show()
-                            },
-                            label = { Text("TV Remote") },
-                        )
+                        AssistChip(onClick = { TvRemote.connect(context, host.ip); Toast.makeText(context, "Connecting TV Remote to ${host.ip}…", Toast.LENGTH_SHORT).show() }, label = { Text("TV Remote") })
                     }
                 }
-
                 HorizontalDivider()
-
-                Text(
-                    if (host.openPorts.isEmpty()) "No standard ports open"
-                    else "Open Services (${host.openPorts.size})",
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.SemiBold,
-                )
-
+                Text(if (host.openPorts.isEmpty()) "No standard ports open" else "Open Services (${host.openPorts.size})", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
                 host.openPorts.forEach { port ->
                     val proto = LanScanner.protocolForPort(port)
                     val webUrl = LanScanner.webUrlFor(host.ip, port)
                     val probe = banners[port]
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerHighest,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
+                    Surface(shape = RoundedCornerShape(10.dp), color = MaterialTheme.colorScheme.surfaceContainerHighest, modifier = Modifier.fillMaxWidth()) {
                         Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    "${LanScanner.portLabel(port)} · $port",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.Medium,
-                                )
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                Text("${LanScanner.portLabel(port)} · $port", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
                                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    TextButton(onClick = {
-                                        scope.launch {
-                                            banners[port] = LanScanner.probeDiagnostic(context, host.ip, port)
-                                        }
-                                    }) { Text("Probe") }
-                                    if (webUrl != null) {
-                                        TextButton(onClick = { openUrlInBrowser(context, webUrl) }) { Text("Open") }
-                                    }
+                                    TextButton(onClick = { scope.launch { banners[port] = LanScanner.probeDiagnostic(context, host.ip, port) } }) { Text("Probe") }
+                                    if (webUrl != null) TextButton(onClick = { openUrlInBrowser(context, webUrl) }) { Text("Open") }
                                     if (proto != null || port == 8080) {
                                         val targetProto = proto ?: RemoteProtocol.WEBDAV
-                                        TextButton(onClick = {
-                                            saveExpandedFor = targetProto to port
-                                        }) { Text("Save") }
+                                        TextButton(onClick = { saveExpandedFor = targetProto to port }) { Text("Save") }
                                     }
                                 }
                             }
                             probe?.let { res ->
-                                Text(
-                                    res.detail,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = if (res.reachable) LiveGreen else MaterialTheme.colorScheme.error,
-                                )
+                                Text(res.detail, style = MaterialTheme.typography.bodySmall, color = if (res.reachable) SshStyle.Green else MaterialTheme.colorScheme.error)
                             }
                         }
                     }
                 }
-
                 saveExpandedFor?.let { (proto, port) ->
                     HorizontalDivider()
-                    Text(
-                        "Save ${proto.name} ($port) to Connect",
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    OutlinedTextField(
-                        value = profileName,
-                        onValueChange = { profileName = it },
-                        label = { Text("Profile Name") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    OutlinedTextField(
-                        value = profileUser,
-                        onValueChange = { profileUser = it },
-                        label = { Text("Username (optional)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
+                    Text("Save ${proto.name} ($port) to Connect", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                    OutlinedTextField(value = profileName, onValueChange = { profileName = it }, label = { Text("Profile Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = profileUser, onValueChange = { profileUser = it }, label = { Text("Username (optional)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = {
-                            onSaveToConnect(proto, port, profileName, profileUser)
-                            savedAny = true
-                            saveExpandedFor = null
-                        }) { Text("Save Profile") }
+                        Button(onClick = { onSaveToConnect(proto, port, profileName, profileUser); savedAny = true; saveExpandedFor = null }) { Text("Save Profile") }
                         OutlinedButton(onClick = { saveExpandedFor = null }) { Text("Cancel") }
                     }
                 }
@@ -690,9 +1075,7 @@ private fun LanHostInspectorDialog(
         },
         confirmButton = {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (savedAny) {
-                    TextButton(onClick = onGoToConnect) { Text("Open Connect") }
-                }
+                if (savedAny) TextButton(onClick = onGoToConnect) { Text("Open Connect") }
                 Button(onClick = onDismiss) { Text("Close") }
             }
         },
@@ -706,9 +1089,46 @@ private fun copyToClipboard(context: Context, label: String, text: String) {
 }
 
 private fun openUrlInBrowser(context: Context, url: String) {
-    runCatching {
-        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-    }.onFailure {
-        Toast.makeText(context, "No browser app found for $url", Toast.LENGTH_SHORT).show()
+    runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+        .onFailure { Toast.makeText(context, "No browser app found for $url", Toast.LENGTH_SHORT).show() }
+}
+
+@Composable
+private fun HeroStatCell(
+    value: String,
+    label: String,
+    dotColor: Color,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(8.dp)
+                .clip(CircleShape)
+                .background(dotColor),
+        )
+        Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+            Text(
+                text = value,
+                style = MaterialTheme.typography.titleMedium,
+                fontFamily = FontFamily.Monospace,
+                fontWeight = FontWeight.Bold,
+                color = Color.White,
+                lineHeight = 20.sp,
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.SemiBold,
+                letterSpacing = 0.8.sp,
+                color = Color.White.copy(alpha = 0.72f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }

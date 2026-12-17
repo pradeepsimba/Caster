@@ -6,7 +6,6 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -15,10 +14,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -45,25 +42,16 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
-import mano.algo.caster.server.ShareMode
-import mano.algo.caster.server.ShareSelection
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import mano.algo.caster.R
 import mano.algo.caster.server.PairRequest
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 
 /** The corner size every card in the app shares. */
 val CardShape = RoundedCornerShape(24.dp)
@@ -89,68 +77,13 @@ fun CasterCard(
 }
 
 /** The deep gradient behind the "sharing is on" card. */
-val HeroBrush: Brush
-    get() = Brush.linearGradient(
-        colors = listOf(
-            mano.algo.caster.ui.theme.HeroStart,
-            mano.algo.caster.ui.theme.HeroMid,
-            mano.algo.caster.ui.theme.HeroEnd,
-        ),
-    )
-
-/** Shrinks a little while it is pressed, so a button feels like something that is pushed. */
-@Composable
-fun Modifier.pressScale(interaction: MutableInteractionSource, pressedScale: Float = 0.96f): Modifier {
-    val pressed by interaction.collectIsPressedAsState()
-    val scale by animateFloatAsState(if (pressed) pressedScale else 1f, tween(90), label = "pressScale")
-    return this.graphicsLayer { scaleX = scale; scaleY = scale }
-}
-
-/** The app logo; [rings] adds expanding signal rings behind it while sharing is live. */
-@Composable
-fun PulsingLogo(
-    rings: Boolean,
-    modifier: Modifier = Modifier,
-    ringColor: Color = MaterialTheme.colorScheme.primary,
-    size: androidx.compose.ui.unit.Dp = 176.dp,
-) {
-    Box(modifier = modifier.size(size), contentAlignment = Alignment.Center) {
-        if (rings) Rings(ringColor)
-        Image(
-            painter = painterResource(R.drawable.ic_caster_logo),
-            contentDescription = "Caster",
-            modifier = Modifier.size(size / 2),
-        )
-    }
-}
-
-@Composable
-private fun Rings(color: Color) {
-    val transition = rememberInfiniteTransition(label = "rings")
-    val phase = transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(2800, easing = LinearEasing)),
-        label = "phase",
-    )
-    // The animated value is read inside the draw block, so each frame only redraws; nothing recomposes.
-    Canvas(Modifier.fillMaxSize()) {
-        val maxRadius = size.minDimension / 2
-        // A soft glow under the logo, then the rings spreading out from it.
-        drawCircle(
-            brush = Brush.radialGradient(listOf(color.copy(alpha = 0.28f), Color.Transparent), radius = maxRadius * 0.9f),
-            radius = maxRadius * 0.9f,
-        )
-        repeat(3) { i ->
-            val p = (phase.value + i / 3f) % 1f
-            drawCircle(
-                color = color.copy(alpha = (1f - p) * 0.45f),
-                radius = maxRadius * (0.5f + 0.5f * p),
-                style = Stroke(width = 2.dp.toPx()),
-            )
-        }
-    }
-}
+val HeroBrush: Brush = Brush.linearGradient(
+    colors = listOf(
+        mano.algo.caster.ui.theme.HeroStart,
+        mano.algo.caster.ui.theme.HeroMid,
+        mano.algo.caster.ui.theme.HeroEnd,
+    ),
+)
 
 /** A small coloured dot; when [pulsing] a ring spreads out from it, the way a "live" light does. */
 @Composable
@@ -199,51 +132,12 @@ fun StatusPill(label: String, color: Color, pulsing: Boolean) {
 }
 
 @Composable
-fun SectionTitle(title: String, subtitle: String? = null) {
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.padding(top = 4.dp)) {
-        Text(title, style = MaterialTheme.typography.headlineMedium)
-        if (subtitle != null) {
-            Text(subtitle, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-    }
-}
-
-/** A frosted button for use on the dark gradient card. */
-@Composable
-fun GlassButton(label: String, onClick: () -> Unit, modifier: Modifier = Modifier, icon: ImageVector? = null) {
-    Surface(
-        onClick = onClick,
-        modifier = modifier,
-        shape = RoundedCornerShape(14.dp),
-        color = Color.White.copy(alpha = 0.16f),
-        contentColor = Color.White,
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp).padding(horizontal = 12.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.Center,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (icon != null) {
-                Icon(icon, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-            }
-            Text(label, style = MaterialTheme.typography.labelLarge, maxLines = 1)
-        }
-    }
-}
-
-@Composable
 fun PairingCard(
     request: PairRequest,
-    selection: ShareSelection,
-    onApprove: (durationMs: Long, videoMode: ShareMode, photoMode: ShareMode?, musicMode: ShareMode?) -> Unit,
+    onApprove: () -> Unit,
     onDeny: () -> Unit,
 ) {
     val haptic = LocalHapticFeedback.current
-    var access by rememberSaveable { androidx.compose.runtime.mutableLongStateOf(0L) }
-    var videoMode by rememberSaveable { mutableStateOf(selection.mode) }
-    var photoMode by rememberSaveable { mutableStateOf(selection.photoMode) }
-    var musicMode by rememberSaveable { mutableStateOf(selection.musicMode) }
 
     Card(
         shape = CardShape,
@@ -276,54 +170,6 @@ fun PairingCard(
                 textAlign = TextAlign.Center,
                 modifier = Modifier.alpha(0.85f),
             )
-
-            // Video sharing options
-            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("Videos to share", style = MaterialTheme.typography.labelMedium)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(ShareMode.FOLDERS to "Folders", ShareMode.SELECTED to "Only some").forEach { (mode, label) ->
-                        androidx.compose.material3.FilterChip(
-                            selected = videoMode == mode,
-                            onClick = { videoMode = mode },
-                            label = { Text(label) },
-                        )
-                    }
-                }
-            }
-
-            // Photos & Music sharing options (without "All" option)
-            if (selection.shareExtras) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("Photos to share", style = MaterialTheme.typography.labelMedium)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf(ShareMode.FOLDERS to "Folders", ShareMode.SELECTED to "Only some").forEach { (mode, label) ->
-                            androidx.compose.material3.FilterChip(
-                                selected = photoMode == mode,
-                                onClick = { photoMode = mode },
-                                label = { Text(label) },
-                            )
-                        }
-                    }
-                }
-                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("Music to share", style = MaterialTheme.typography.labelMedium)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf(ShareMode.FOLDERS to "Folders", ShareMode.SELECTED to "Only some").forEach { (mode, label) ->
-                            androidx.compose.material3.FilterChip(
-                                selected = musicMode == mode,
-                                onClick = { musicMode = mode },
-                                label = { Text(label) },
-                            )
-                        }
-                    }
-                }
-            }
-
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf(0L to "Always", 60 * 60_000L to "1 hour", 24 * 60 * 60_000L to "1 day").forEach { (ms, label) ->
-                    androidx.compose.material3.FilterChip(selected = access == ms, onClick = { access = ms }, label = { Text(label) })
-                }
-            }
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedButton(
                     onClick = { haptic.performHapticFeedback(HapticFeedbackType.Reject); onDeny() },
@@ -333,7 +179,7 @@ fun PairingCard(
                 Button(
                     onClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.Confirm)
-                        onApprove(access, videoMode, if (selection.shareExtras) photoMode else null, if (selection.shareExtras) musicMode else null)
+                        onApprove()
                     },
                     modifier = Modifier.weight(1f).height(52.dp),
                     shape = RoundedCornerShape(16.dp),

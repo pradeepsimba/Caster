@@ -422,12 +422,17 @@ object LgTvCommands {
         return items
     }
 
+    private val strRegexCache = java.util.concurrent.ConcurrentHashMap<String, Regex>()
+    private val boolRegexCache = java.util.concurrent.ConcurrentHashMap<String, Regex>()
+
     private fun jsonStr(obj: String, key: String): String? =
-        Regex(""""$key"\s*:\s*"((?:[^"\\]|\\.)*)"""").find(obj)?.groupValues?.get(1)
+        strRegexCache.getOrPut(key) { Regex(""""$key"\s*:\s*"((?:[^"\\]|\\.)*)"""") }
+            .find(obj)?.groupValues?.get(1)
             ?.replace("\\\"", "\"")?.replace("\\\\", "\\")?.replace("\\/", "/")
 
     private fun jsonBool(obj: String, key: String): Boolean? =
-        Regex(""""$key"\s*:\s*(true|false)""").find(obj)?.groupValues?.get(1)?.toBooleanStrictOrNull()
+        boolRegexCache.getOrPut(key) { Regex(""""$key"\s*:\s*(true|false)""") }
+            .find(obj)?.groupValues?.get(1)?.toBooleanStrictOrNull()
 
     fun parseExternalInputs(message: String): List<TvInput> {
         val objs = extractArrayObjects(message, "devices")

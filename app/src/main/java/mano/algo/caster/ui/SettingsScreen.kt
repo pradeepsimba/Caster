@@ -1,7 +1,8 @@
 package mano.algo.caster.ui
 
-import android.os.Build
-import androidx.compose.animation.AnimatedVisibility
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
@@ -23,21 +24,14 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -56,9 +50,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -71,6 +62,7 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import mano.algo.caster.security.BackupManager
 import mano.algo.caster.server.ServerState
 import mano.algo.caster.server.ShareSettings
 import mano.algo.caster.ui.theme.LiveGreen
@@ -91,7 +83,6 @@ fun SettingsScreen(
     lockOn: Boolean,
     onSetPin: () -> Unit,
     onRemovePin: () -> Unit,
-    onOpenHistory: () -> Unit,
     onClearResume: () -> Unit,
     wifiOffer: Boolean,
     onWifiOffer: (Boolean) -> Unit,
@@ -102,14 +93,28 @@ fun SettingsScreen(
     modifier: Modifier = Modifier,
 ) {
     val focus = LocalFocusManager.current
-    val scope = rememberCoroutineScope()
 
-    Column(
-        modifier = modifier
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 18.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+    MaterialTheme(
+        colorScheme = MaterialTheme.colorScheme.copy(
+            background = SshStyle.Bg,
+            surface = SshStyle.CardBg,
+            surfaceContainerLow = SshStyle.CardBg,
+            surfaceContainerHigh = SshStyle.ChipBg,
+            surfaceContainerHighest = SshStyle.ChipBg,
+            onSurface = SshStyle.TextPrimary,
+            onSurfaceVariant = SshStyle.TextMuted,
+            outline = SshStyle.CardBorder,
+            outlineVariant = SshStyle.CardBorder,
+            primary = SshStyle.Accent,
+        ),
     ) {
+        Column(
+            modifier = modifier
+                .background(SshStyle.Bg)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
         // 1. TOP HERO: Web connection address & quick actions
         AddressHeroCard(state = state, onCopy = onCopy, onShare = onShare)
 
@@ -157,6 +162,8 @@ fun SettingsScreen(
             SettingsDivider()
 
             TrustedWifiRow()
+            SettingsDivider()
+            LocalHttpsRow()
         }
 
         // 4. SECURITY & PRIVACY
@@ -168,8 +175,9 @@ fun SettingsScreen(
                 onRemovePin = onRemovePin,
             )
 
-            if (lockOn && mano.algo.caster.security.PinLock.canUseBiometric(LocalContext.current)) {
-                val ctx = LocalContext.current
+            val ctx = LocalContext.current
+            val canBiometric = remember(ctx) { mano.algo.caster.security.PinLock.canUseBiometric(ctx) }
+            if (lockOn && canBiometric) {
                 var bioOn by remember { mutableStateOf(mano.algo.caster.security.PinLock.isBiometricEnabled(ctx)) }
                 SettingsDivider()
                 SettingsSwitchRow(
@@ -193,21 +201,17 @@ fun SettingsScreen(
             SettingsDivider()
 
             HistoryRow(
-                onOpenHistory = onOpenHistory,
                 onClearResume = onClearResume,
             )
+
+            SettingsDivider()
+
+            EncryptedBackupRow()
         }
 
         // 5. NETWORK & SERVER
         SectionHeader("Network & Server")
         SettingsGroup {
-            SpeedTestRow(
-                state = state,
-                scope = scope,
-            )
-
-            SettingsDivider()
-
             DeviceNameRow(
                 state = state,
                 preferredName = preferredName,
@@ -232,6 +236,7 @@ fun SettingsScreen(
         DiagnosticsCard()
 
         Spacer(modifier = Modifier.height(16.dp))
+        }
     }
 }
 
@@ -244,9 +249,22 @@ private fun PcAppLinksSection() {
     val context = LocalContext.current
     val focus = LocalFocusManager.current
     val selection by ShareSettings.state.collectAsStateWithLifecycle()
-    var winUrl by remember(selection.pcAppWindowsUrl) { mutableStateOf(selection.pcAppWindowsUrl) }
-    var linuxUrl by remember(selection.pcAppLinuxUrl) { mutableStateOf(selection.pcAppLinuxUrl) }
+    var winUrl by rememberSaveable(selection.pcAppWindowsUrl) { mutableStateOf(selection.pcAppWindowsUrl) }
+    var linuxUrl by rememberSaveable(selection.pcAppLinuxUrl) { mutableStateOf(selection.pcAppLinuxUrl) }
+    val hasSavedLinks = selection.pcAppWindowsUrl.isNotEmpty() || selection.pcAppLinuxUrl.isNotEmpty()
+    var isEditing by rememberSaveable(hasSavedLinks) { mutableStateOf(!hasSavedLinks) }
     val changed = winUrl.trim() != selection.pcAppWindowsUrl || linuxUrl.trim() != selection.pcAppLinuxUrl
+
+    fun saveLinks() {
+        focus.clearFocus()
+        if (!changed) {
+            isEditing = winUrl.trim().isEmpty() && linuxUrl.trim().isEmpty()
+            return
+        }
+        ShareSettings.setPcAppLinks(winUrl, linuxUrl)
+        isEditing = winUrl.trim().isEmpty() && linuxUrl.trim().isEmpty()
+        android.widget.Toast.makeText(context, "PC app links saved", android.widget.Toast.LENGTH_SHORT).show()
+    }
 
     Column(
         modifier = Modifier
@@ -269,40 +287,41 @@ private fun PcAppLinksSection() {
         OutlinedTextField(
             value = winUrl,
             onValueChange = { winUrl = it },
+            enabled = isEditing,
             label = { Text("Windows (.exe) link") },
             placeholder = { Text("https://…/Caster.exe") },
             singleLine = true,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next),
             shape = RoundedCornerShape(14.dp),
+            colors = SshStyle.fieldColors(),
             modifier = Modifier.fillMaxWidth(),
         )
         OutlinedTextField(
             value = linuxUrl,
             onValueChange = { linuxUrl = it },
+            enabled = isEditing,
             label = { Text("Linux (.deb) link") },
             placeholder = { Text("https://…/caster-pc-remote_1.0.0_all.deb") },
             singleLine = true,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Done),
             keyboardActions = KeyboardActions(
-                onDone = {
-                    focus.clearFocus()
-                    ShareSettings.setPcAppLinks(winUrl, linuxUrl)
-                    android.widget.Toast.makeText(context, "PC app links saved", android.widget.Toast.LENGTH_SHORT).show()
-                },
+                onDone = { saveLinks() },
             ),
             shape = RoundedCornerShape(14.dp),
+            colors = SshStyle.fieldColors(),
             modifier = Modifier.fillMaxWidth(),
         )
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            if (selection.pcAppWindowsUrl.isNotEmpty() || selection.pcAppLinuxUrl.isNotEmpty()) {
+            if (!isEditing && hasSavedLinks) {
                 OutlinedButton(
                     onClick = {
                         winUrl = ""
                         linuxUrl = ""
                         ShareSettings.setPcAppLinks("", "")
+                        isEditing = true
                         focus.clearFocus()
                         android.widget.Toast.makeText(context, "PC app links cleared", android.widget.Toast.LENGTH_SHORT).show()
                     },
@@ -310,18 +329,35 @@ private fun PcAppLinksSection() {
                 ) {
                     Text("Clear")
                 }
-            }
-            Spacer(modifier = Modifier.weight(1f))
-            Button(
-                onClick = {
-                    focus.clearFocus()
-                    ShareSettings.setPcAppLinks(winUrl, linuxUrl)
-                    android.widget.Toast.makeText(context, "PC app links saved", android.widget.Toast.LENGTH_SHORT).show()
-                },
-                enabled = changed,
-                shape = RoundedCornerShape(12.dp),
-            ) {
-                Text("Save Links")
+                Spacer(modifier = Modifier.weight(1f))
+                Button(
+                    onClick = { isEditing = true },
+                    shape = RoundedCornerShape(12.dp),
+                ) {
+                    Text("Edit")
+                }
+            } else {
+                if (hasSavedLinks) {
+                    OutlinedButton(
+                        onClick = {
+                            winUrl = selection.pcAppWindowsUrl
+                            linuxUrl = selection.pcAppLinuxUrl
+                            focus.clearFocus()
+                            isEditing = false
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                    ) {
+                        Text("Cancel")
+                    }
+                }
+                Spacer(modifier = Modifier.weight(1f))
+                Button(
+                    onClick = ::saveLinks,
+                    enabled = changed,
+                    shape = RoundedCornerShape(12.dp),
+                ) {
+                    Text("Save Links")
+                }
             }
         }
     }
@@ -334,27 +370,28 @@ private fun SectionHeader(title: String) {
         style = MaterialTheme.typography.labelSmall,
         fontWeight = FontWeight.Bold,
         letterSpacing = 1.2.sp,
-        color = MaterialTheme.colorScheme.primary,
+        color = SshStyle.Accent,
         modifier = Modifier.padding(start = 4.dp, top = 2.dp),
     )
 }
 
 @Composable
 private fun SettingsGroup(content: @Composable ColumnScope.() -> Unit) {
-    Card(
-        shape = RoundedCornerShape(24.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = SshStyle.CardBg,
+        border = BorderStroke(1.dp, SshStyle.CardBorder),
         modifier = Modifier.fillMaxWidth(),
-        content = content,
-    )
+    ) {
+        Column(content = content)
+    }
 }
 
 @Composable
 private fun SettingsDivider() {
     HorizontalDivider(
         modifier = Modifier.padding(horizontal = 16.dp),
-        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
+        color = SshStyle.CardBorder,
     )
 }
 
@@ -374,14 +411,12 @@ private fun AddressHeroCard(
         if (s.hotspot) listOf(s.baseUrl) else listOfNotNull(s.nameUrl, s.baseUrl)
     } else emptyList()
 
-    Card(
-        shape = RoundedCornerShape(26.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = if (isRunning) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.surfaceContainerLow,
-        ),
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = SshStyle.CardBg,
         border = BorderStroke(
             width = if (isRunning) 1.5.dp else 1.dp,
-            color = if (isRunning) MaterialTheme.colorScheme.primary.copy(alpha = 0.5f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
+            color = if (isRunning) SshStyle.Accent.copy(alpha = 0.6f) else SshStyle.CardBorder,
         ),
         modifier = Modifier.fillMaxWidth(),
     ) {
@@ -501,12 +536,12 @@ private fun SettingsSwitchRow(
         horizontalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
+            Text(title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold, color = SshStyle.TextPrimary)
             if (subtitle != null) {
                 Text(
                     subtitle,
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = SshStyle.TextMuted,
                 )
             }
         }
@@ -540,7 +575,7 @@ private fun AutoStopSection(
                 .horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            val options = listOf(0 to "Off", 30 to "30 min", 60 to "1 hour", 120 to "2 hours", 240 to "4 hours")
+            val options = remember { listOf(0 to "Off", 30 to "30 min", 60 to "1 hour", 120 to "2 hours", 240 to "4 hours") }
             options.forEach { (minutes, label) ->
                 val selected = currentMinutes == minutes
                 FilterChip(
@@ -620,7 +655,7 @@ private fun AppLockRow(
 @Composable
 private fun TrustedWifiRow() {
     val shareState by mano.algo.caster.server.ShareSettings.state.collectAsStateWithLifecycle()
-    val currentText = shareState.trustedWifiSsids.joinToString(", ")
+    val currentText = remember(shareState.trustedWifiSsids) { shareState.trustedWifiSsids.joinToString(", ") }
     var text by rememberSaveable(currentText) { mutableStateOf(currentText) }
     val changed = text.trim() != currentText
     Column(
@@ -639,6 +674,8 @@ private fun TrustedWifiRow() {
                 onValueChange = { text = it },
                 placeholder = { Text("HomeWiFi, Studio5G") },
                 singleLine = true,
+                shape = RoundedCornerShape(14.dp),
+                colors = SshStyle.fieldColors(),
                 modifier = Modifier.weight(1f),
             )
             if (changed) {
@@ -651,6 +688,31 @@ private fun TrustedWifiRow() {
                 ) { Text("Save") }
             }
         }
+    }
+}
+
+@Composable
+private fun LocalHttpsRow() {
+    val shareState by ShareSettings.state.collectAsStateWithLifecycle()
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text("Local HTTPS (self-signed)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Medium)
+            Text(
+                "Enables browser clipboard & wake-lock APIs; restart sharing to apply. Chromecast/DLNA require HTTP.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Switch(
+            checked = shareState.useHttps,
+            onCheckedChange = { ShareSettings.setUseHttps(it) },
+        )
     }
 }
 
@@ -714,6 +776,7 @@ private fun WebPasswordRow(
                 }
             }),
             shape = RoundedCornerShape(14.dp),
+            colors = SshStyle.fieldColors(),
         )
 
         Row(
@@ -750,58 +813,8 @@ private fun WebPasswordRow(
 
 @Composable
 private fun HistoryRow(
-    onOpenHistory: () -> Unit,
     onClearResume: () -> Unit,
 ) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 18.dp, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text("Playback & History", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
-            Text(
-                "Manage watched video log and saved resume positions",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            OutlinedButton(
-                onClick = onOpenHistory,
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.weight(1f),
-            ) {
-                Text("Watch History")
-            }
-            OutlinedButton(
-                onClick = onClearResume,
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.weight(1f),
-            ) {
-                Text("Clear Resume")
-            }
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------
-// 4. NETWORK & ADVANCED ROWS
-// ---------------------------------------------------------------------------
-
-@Composable
-private fun SpeedTestRow(
-    state: ServerState,
-    scope: kotlinx.coroutines.CoroutineScope,
-) {
-    var speedResult by rememberSaveable { mutableStateOf<String?>(null) }
-    var speedTesting by remember { mutableStateOf(false) }
-
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -810,51 +823,26 @@ private fun SpeedTestRow(
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text("Local Wi-Fi Speed Test", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
+            Text("Resume Positions", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold, color = SshStyle.TextPrimary)
             Text(
-                speedResult ?: if (state is ServerState.Running) "Benchmark throughput between phone and network" else "Start sharing first to test",
+                "Clear saved playback timestamps (Watch History is in Tools)",
                 style = MaterialTheme.typography.bodySmall,
-                color = if (speedResult != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                fontWeight = if (speedResult != null) FontWeight.Medium else FontWeight.Normal,
+                color = SshStyle.TextMuted,
             )
         }
-
-        Button(
-            onClick = {
-                val running = state as? ServerState.Running ?: return@Button
-                scope.launch {
-                    speedTesting = true
-                    speedResult = null
-                    try {
-                        val start = System.nanoTime()
-                        val bytes = withContext(Dispatchers.IO) {
-                            (java.net.URL("${running.baseUrl}api/speed").openConnection() as java.net.HttpURLConnection).run {
-                                connectTimeout = 5_000
-                                readTimeout = 10_000
-                                try {
-                                    inputStream.readBytes()
-                                } finally {
-                                    disconnect()
-                                }
-                            }
-                        }
-                        val elapsed = ((System.nanoTime() - start) / 1e9).coerceAtLeast(1e-6)
-                        val mbps = bytes.size / elapsed / 1_000_000
-                        speedResult = "%.1f MB/s (%.0f Mbps)".format(mbps, mbps * 8)
-                    } catch (_: Exception) {
-                        speedResult = "Failed"
-                    } finally {
-                        speedTesting = false
-                    }
-                }
-            },
-            enabled = state is ServerState.Running && !speedTesting,
+        OutlinedButton(
+            onClick = onClearResume,
             shape = RoundedCornerShape(12.dp),
+            border = BorderStroke(1.dp, SshStyle.CardBorder),
         ) {
-            Text(if (speedTesting) "Testing…" else "Run Test")
+            Text("Clear", color = SshStyle.TextPrimary)
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// 4. NETWORK & ADVANCED ROWS
+// ---------------------------------------------------------------------------
 
 @Composable
 private fun DeviceNameRow(
@@ -915,6 +903,7 @@ private fun DeviceNameRow(
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii, imeAction = ImeAction.Done),
                 keyboardActions = KeyboardActions(onDone = { apply() }),
                 shape = RoundedCornerShape(14.dp),
+                colors = SshStyle.fieldColors(),
             )
 
             Button(
@@ -1000,6 +989,7 @@ private fun PortRow(
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
                 keyboardActions = KeyboardActions(onDone = { apply() }),
                 shape = RoundedCornerShape(14.dp),
+                colors = SshStyle.fieldColors(),
             )
 
             Button(
@@ -1057,6 +1047,160 @@ private fun AboutRow() {
             "Caster streams media exclusively across your local Wi-Fi network. No cloud, no tracking, and no external relay servers.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+@Composable
+private fun EncryptedBackupRow() {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var pendingMode by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) } // "export" or "import"
+    var passphrase by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
+    var pendingImportText by remember { mutableStateOf<String?>(null) }
+
+    val exportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/octet-stream"),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        val pass = passphrase
+        passphrase = ""
+        scope.launch {
+            val res = withContext(Dispatchers.IO) {
+                runCatching {
+                    val bundle = BackupManager.exportBundle(ctx, pass)
+                    ctx.contentResolver.openOutputStream(uri)?.use { out ->
+                        out.write(bundle.toByteArray(Charsets.UTF_8))
+                    } ?: error("Unable to write file")
+                }
+            }
+            Toast.makeText(
+                ctx,
+                res.fold(
+                    onSuccess = { "Encrypted backup saved" },
+                    onFailure = { it.message ?: "Export failed" },
+                ),
+                Toast.LENGTH_SHORT,
+            ).show()
+        }
+    }
+
+    val importLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val text = withContext(Dispatchers.IO) {
+                runCatching {
+                    ctx.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                }.getOrNull()
+            }
+            if (text.isNullOrBlank()) {
+                Toast.makeText(ctx, "Could not read backup file", Toast.LENGTH_SHORT).show()
+            } else {
+                pendingImportText = text
+                pendingMode = "import"
+            }
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Text("Encrypted config backup", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
+        Text(
+            "Export or restore saved connections, SSH snippets, automations, and TV macros with a passphrase.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            OutlinedButton(
+                onClick = {
+                    passphrase = ""
+                    pendingMode = "export"
+                },
+                modifier = Modifier.weight(1f),
+            ) {
+                Text("Export")
+            }
+            FilledTonalButton(
+                onClick = {
+                    passphrase = ""
+                    importLauncher.launch(arrayOf("*/*"))
+                },
+                modifier = Modifier.weight(1f),
+            ) {
+                Text("Restore")
+            }
+        }
+    }
+
+    if (pendingMode != null) {
+        val isExport = pendingMode == "export"
+        AlertDialog(
+            onDismissRequest = {
+                pendingMode = null
+                pendingImportText = null
+                passphrase = ""
+            },
+            title = { Text(if (isExport) "Encrypt Backup" else "Decrypt & Restore") },
+            text = {
+                OutlinedTextField(
+                    value = passphrase,
+                    onValueChange = { passphrase = it },
+                    label = { Text("Passphrase (min 4 chars)") },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                Button(
+                    enabled = passphrase.length >= 4,
+                    onClick = {
+                        val mode = pendingMode
+                        val importText = pendingImportText
+                        val pass = passphrase
+                        pendingMode = null
+                        pendingImportText = null
+                        if (mode == "export") {
+                            exportLauncher.launch("caster-backup.cstr")
+                            passphrase = pass
+                        } else if (mode == "import" && importText != null) {
+                            passphrase = ""
+                            scope.launch {
+                                val res = withContext(Dispatchers.IO) {
+                                    runCatching { BackupManager.importBundle(ctx, importText, pass) }
+                                }
+                                Toast.makeText(
+                                    ctx,
+                                    res.fold(
+                                        onSuccess = { s ->
+                                            "Restored ${s.connections} connections, ${s.snippets} snippets, ${s.automations} scenes, ${s.tvMacros} macros"
+                                        },
+                                        onFailure = { "Restore failed: wrong passphrase or invalid file" },
+                                    ),
+                                    Toast.LENGTH_LONG,
+                                ).show()
+                            }
+                        }
+                    },
+                ) {
+                    Text(if (isExport) "Choose File" else "Restore")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    pendingMode = null
+                    pendingImportText = null
+                    passphrase = ""
+                }) {
+                    Text("Cancel")
+                }
+            },
         )
     }
 }

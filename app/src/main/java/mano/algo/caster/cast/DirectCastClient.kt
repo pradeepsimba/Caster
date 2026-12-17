@@ -2,9 +2,7 @@ package mano.algo.caster.cast
 
 import android.content.Context
 import com.google.android.gms.cast.CastMediaControlIntent
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -97,7 +95,7 @@ internal object CastMessageCodec {
     }
 
     fun readFrame(input: InputStream): CastMessage {
-        val data = DataInputStream(input)
+        val data = input as? DataInputStream ?: DataInputStream(input)
         val len = data.readInt()
         if (len <= 0 || len > 1024 * 1024) throw IOException("Invalid Cast frame length: $len")
         val buf = ByteArray(len)
@@ -345,13 +343,6 @@ internal class DirectCastSession(
         return tid
     }
 
-    fun requestMediaStatus() {
-        val tid = transportId ?: return
-        runCatching {
-            send(tid, NS_MEDIA, """{"type":"GET_STATUS","requestId":${requestIds.getAndIncrement()}}""")
-        }
-    }
-
     fun load(media: JSONObject, autoplay: Boolean = true, currentTimeSec: Double? = null, activeTrackIds: LongArray? = null) {
         val tid = launchReceiver() ?: return
         val req = JSONObject()
@@ -450,6 +441,10 @@ internal class DirectCastSession(
 
     private fun send(destinationId: String, namespace: String, payloadJson: String) {
         if (closed.get()) return
+        sendFrame(destinationId, namespace, payloadJson)
+    }
+
+    private fun sendFrame(destinationId: String, namespace: String, payloadJson: String) {
         val frame = CastMessageCodec.encode(
             CastMessageCodec.CastMessage(
                 sourceId = SENDER_ID,
@@ -482,10 +477,11 @@ internal class DirectCastSession(
     }
 
     private fun startReader(input: InputStream) {
+        val buffered = DataInputStream(java.io.BufferedInputStream(input, 16_384))
         Thread({
             try {
                 while (!closed.get()) {
-                    val msg = CastMessageCodec.readFrame(input)
+                    val msg = CastMessageCodec.readFrame(buffered)
                     handleMessage(msg)
                 }
             } catch (_: Throwable) {
@@ -591,8 +587,8 @@ internal class DirectCastSession(
     private fun close(error: String?) {
         if (!closed.compareAndSet(false, true)) return
         synchronized(launchLock) { launchLock.notifyAll() }
-        runCatching { transportId?.let { send(it, NS_CONNECTION, """{"type":"CLOSE"}""") } }
-        runCatching { send(RECEIVER_ID, NS_CONNECTION, """{"type":"CLOSE"}""") }
+        runCatching { transportId?.let { sendFrame(it, NS_CONNECTION, """{"type":"CLOSE"}""") } }
+        runCatching { sendFrame(RECEIVER_ID, NS_CONNECTION, """{"type":"CLOSE"}""") }
         runCatching { socket?.close() }
         socket = null
         output = null

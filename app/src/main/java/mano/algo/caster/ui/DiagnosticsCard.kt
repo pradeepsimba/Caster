@@ -30,6 +30,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import mano.algo.caster.CrashLog
 
@@ -37,6 +38,7 @@ import mano.algo.caster.CrashLog
 @Composable
 fun DiagnosticsCard() {
     val context = LocalContext.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
     var report by remember { mutableStateOf("") }
     var loaded by remember { mutableStateOf(false) }
 
@@ -95,7 +97,10 @@ fun DiagnosticsCard() {
                             .setPrimaryClip(ClipData.newPlainText("Caster report", report))
                         Toast.makeText(context, "Copied", Toast.LENGTH_SHORT).show()
                     }, shape = RoundedCornerShape(14.dp)) { Text("Copy report") }
-                    TextButton(onClick = { CrashLog.clear(context); report = "" }) { Text("Clear") }
+                    TextButton(onClick = {
+                        report = ""
+                        scope.launch(kotlinx.coroutines.Dispatchers.IO) { CrashLog.clear(context) }
+                    }) { Text("Clear") }
                 }
             }
         }

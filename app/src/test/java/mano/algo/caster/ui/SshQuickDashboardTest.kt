@@ -88,21 +88,133 @@ class SshQuickDashboardTest {
     }
 
     @Test
-    fun parseServices_parsesSystemctlWithFailedFirst() {
-        val sample = """
-            ===SYSTEMCTL===
-            ssh.service loaded active running OpenBSD Secure Shell server
-            nginx.service loaded failed failed A high performance web server
+    fun quickPresets_replacesServicesWithDeploy() {
+        val names = QuickPreset.entries.map { it.name }
+        assertTrue("DEPLOY" in names)
+        assertTrue("SERVICES" !in names)
+    }
+
+    @Test
+    fun parseDeployTargets_keepsOnlyShScripts() {
+        val raw = """
+            /home/user/ProjectZ/scripts/update.sh
+            /home/user/ProjectZ/scripts/update.sh
+            /home/user/ProjectZ/docker-compose.yml
+            /home/user/OtherApp/compose.yaml
+            /home/user/notes.txt
+        """.trimIndent()
+        val targets = parseDeployTargets(raw)
+        assertEquals(1, targets.size)
+        assertEquals("/home/user/ProjectZ/scripts/update.sh", targets[0].path)
+    }
+
+    @Test
+    fun parseDeployScanResult_and_groupShTargetsByMainFolder_groupsByProjectFolder() {
+        val raw = """
+            ===HOME===
+            /home/user
+            ===FILES===
+            /home/user/ProjectZ/scripts/update.sh
+            /home/user/ProjectZ/docker-compose.yml
+            /home/user/OtherApp/scripts/deploy.sh
         """.trimIndent()
 
-        val res = parseServices(sample)
-        assertTrue(res is QuickServicesResult.Services)
-        val items = (res as QuickServicesResult.Services).items
-        assertEquals(2, items.size)
-        assertEquals("nginx", items[0].name)
-        assertTrue(items[0].isFailed)
-        assertEquals("ssh", items[1].name)
-        assertTrue(items[1].isRunning)
+        val scan = parseDeployScanResult(raw)
+        assertEquals("/home/user", scan.homeDir)
+        assertEquals(2, scan.targets.size)
+
+        val shGroups = groupShTargetsByMainFolder(scan.targets, scan.homeDir)
+        assertEquals(2, shGroups.size)
+        assertEquals("ProjectZ", shGroups[0].groupName)
+        assertEquals(1, shGroups[0].targets.size)
+        assertEquals("OtherApp", shGroups[1].groupName)
+        assertEquals(1, shGroups[1].targets.size)
+
+        val nestedShGroups = groupShTargetsByMainFolder(
+            listOf(
+                DeployTarget("/home/user/apps/Alpha/deploy.sh"),
+                DeployTarget("/home/user/apps/Beta/scripts/update.sh"),
+            ),
+            "/home/user",
+        )
+        assertEquals(2, nestedShGroups.size)
+        assertEquals("Alpha", nestedShGroups[0].groupName)
+        assertEquals("Beta", nestedShGroups[1].groupName)
+    }
+
+    @Test
+    fun groupShTargetsByMainFolder_keepsSeparateConfigsDistinctAndDisambiguatesNames() {
+        val groups = groupShTargetsByMainFolder(
+            listOf(
+                DeployTarget("/home/user/init.sh"),
+                DeployTarget("/home/user/apps/Caster/deploy.sh"),
+                DeployTarget("/home/user/projects/Caster/scripts/prod/update.sh"),
+                DeployTarget("/home/user/work/my-app/docker/build.sh"),
+                DeployTarget("/home/user/backup/my_app/run.sh"),
+                DeployTarget("/home/user/ProjectZ/deploy.sh"),
+                DeployTarget("/home/user/ProjectZ/backend/start.sh"),
+            ),
+            "/home/user",
+        )
+
+        assertEquals(6, groups.size)
+        assertEquals("~", groups[0].groupName)
+        assertEquals(1, groups[0].targets.size)
+
+        assertEquals("apps/Caster", groups[1].groupName)
+        assertEquals("apps/Caster", groups[1].groupPath)
+        assertEquals(1, groups[1].targets.size)
+
+        assertEquals("projects/Caster", groups[2].groupName)
+        assertEquals("projects/Caster", groups[2].groupPath)
+        assertEquals(1, groups[2].targets.size)
+
+        assertEquals("my-app", groups[3].groupName)
+        assertEquals("work/my-app", groups[3].groupPath)
+        assertEquals(1, groups[3].targets.size)
+
+        assertEquals("my_app", groups[4].groupName)
+        assertEquals("backup/my_app", groups[4].groupPath)
+        assertEquals(1, groups[4].targets.size)
+
+        assertEquals("ProjectZ", groups[5].groupName)
+        assertEquals("ProjectZ", groups[5].groupPath)
+        assertEquals(2, groups[5].targets.size)
+    }
+
+    @Test
+    fun detectDeployStepIndex_tracksLiveDeployPhases() {
+        assertEquals(0, detectDeployStepIndex("=== Git Stash ===", gitStash = true))
+        assertEquals(1, detectDeployStepIndex("Pulling web...", gitStash = true))
+        assertEquals(2, detectDeployStepIndex("Step 2/5 : RUN npm build", gitStash = false))
+        assertEquals(3, detectDeployStepIndex("Container app Started", gitStash = false))
+        assertEquals(4, detectDeployStepIndex("Container app Healthy", gitStash = false))
+    }
+
+    @Test
+    fun buildRunShScriptCommand_runsScriptInItsDirectoryWithOptionalStash() {
+        val cmd = buildRunShScriptCommand("/home/user/ProjectZ/scripts/update.sh", gitStash = false)
+        assertTrue(cmd.contains("cd '/home/user/ProjectZ/scripts'"))
+        assertTrue(cmd.contains("./'update.sh'"))
+        assertTrue(!cmd.contains("git stash"))
+
+        val stashCmd = buildRunShScriptCommand("~/Project Z/scripts/update.sh", gitStash = true)
+        assertTrue(stashCmd.contains("\"\$HOME/Project Z/scripts\""))
+        assertTrue(stashCmd.contains("git stash push -u"))
+    }
+
+    @Test
+    fun detectDeployStage_recognizesDockerStages() {
+        assertEquals("Starting deployment…", detectDeployStage(""))
+        assertEquals("Pulling Docker images…", detectDeployStage("Pulling web..."))
+        assertEquals("Building Docker image…", detectDeployStage("Step 3/8 : RUN npm ci"))
+        assertEquals("Starting containers…", detectDeployStage("Container projectz-app Started"))
+    }
+
+    @Test
+    fun stripAnsiAndCarriageReturn_cleansTerminalEscapes() {
+        val dirty = "\u001B[32mBuilding...\u001B[0m\r\nDone"
+        assertEquals("Building...\nDone", stripAnsiAndCarriageReturn(dirty))
     }
 
     @Test
@@ -323,5 +435,80 @@ class SshQuickDashboardTest {
         assertTrue(cmd.contains("docker stats --no-stream"))
         assertTrue(cmd.contains("===PS==="))
         assertTrue(cmd.contains("===STATS==="))
+        assertTrue(cmd.contains("===TOP==="))
+        assertTrue(cmd.contains("top -H -b -n 1"))
+    }
+
+    @Test
+    fun parseDockerTopProcesses_parsesProcpsTopAndLimitsToTop5() {
+        val lines = """
+            top - 10:00:00 up 1 day,  2:34,  0 users,  load average: 0.15, 0.10, 0.05
+            Threads:  42 total,   1 running,  41 sleeping,   0 stopped,   0 zombie
+              PID USER      PR  NI    VIRT    RES    SHR S  %CPU  %MEM     TIME+ COMMAND
+              101 root      20   0  123456  12000   4000 S   2.1   1.0   0:01.00 worker-a
+              102 root      20   0  223456  45678   8000 R  78.4  12.3   1:23.45 node /app/server.js --port 3000
+              103 app       20   0  113456  10000   3000 S   0.5   0.8   0:00.20 idle-loop
+              104 root      20   0  153456  22000   5000 S  19.0   4.5   0:10.00 ffmpeg -i input.mp4
+              105 root      20   0  143456  18000   4000 S  12.5   3.2   0:05.00 python3 worker.py
+              106 root      20   0  133456  15000   4000 S   8.3   2.1   0:03.00 redis-server
+              107 root      20   0  103456   9000   2000 S   0.0   0.4   0:00.01 sh
+        """.trimIndent().lines()
+
+        val procs = parseDockerTopProcesses(lines)
+        assertEquals(5, procs.size)
+        assertEquals("102", procs[0].pid)
+        assertEquals(78.4f, procs[0].cpuPercent, 0.01f)
+        assertEquals(12.3f, procs[0].memPercent ?: -1f, 0.01f)
+        assertEquals("R", procs[0].state)
+        assertEquals("45678", procs[0].resMem)
+        assertEquals("node /app/server.js --port 3000", procs[0].command)
+        assertEquals("104", procs[1].pid)
+        assertEquals("105", procs[2].pid)
+        assertEquals("106", procs[3].pid)
+        assertEquals("101", procs[4].pid)
+    }
+
+    @Test
+    fun parseDockerTopProcesses_parsesBusyboxTop() {
+        val lines = """
+            Mem: 3200000K used, 4750000K free, 12000K shrd, 150000K buff, 2500000K cached
+            CPU:   5% usr   1% sys   0% nic  93% idle   0% io   0% irq   0% sirq
+              PID  PPID USER     STAT   VSZ %VSZ CPU %CPU COMMAND
+              201     1 root     S     120m   2%   0   3% nginx: worker process
+              202     1 root     R     250m   6%   1  44% java -jar app.jar
+        """.trimIndent().lines()
+
+        val procs = parseDockerTopProcesses(lines)
+        assertEquals(2, procs.size)
+        assertEquals("202", procs[0].pid)
+        assertEquals(44.0f, procs[0].cpuPercent, 0.01f)
+        assertEquals(6.0f, procs[0].memPercent ?: -1f, 0.01f)
+        assertEquals("R", procs[0].state)
+        assertEquals("250m", procs[0].resMem)
+        assertEquals("java -jar app.jar", procs[0].command)
+    }
+
+    @Test
+    fun parseDocker_attachesTopProcessesPerContainer() {
+        val raw = """
+            ===PS===
+            ProjectZ	node:20	Up 2 hours	running	0.0.0.0:3000->3000/tcp	12MB	abc123def456
+            ===STATS===
+            ProjectZ	45.2%	256MiB / 2GiB	12.5%	1.2MB / 800kB	0B / 0B	14
+            ===TOP===
+            ---CONTAINER:ProjectZ---
+              PID USER      PR  NI    VIRT    RES    SHR S  %CPU  %MEM     TIME+ COMMAND
+               12 root      20   0  500000 120000  20000 R  41.0   6.0   1:10.00 node index.js
+               19 root      20   0  100000  20000   5000 S   4.2   1.0   0:05.00 libuv-worker
+        """.trimIndent()
+
+        val res = parseDocker(raw)
+        assertTrue(res is QuickDockerResult.Containers)
+        val items = (res as QuickDockerResult.Containers).items
+        assertEquals(1, items.size)
+        assertEquals("ProjectZ", items[0].name)
+        assertEquals("45.2%", items[0].cpuPercent)
+        assertEquals(2, items[0].topProcesses.size)
+        assertEquals("node index.js", items[0].topProcesses[0].command)
     }
 }

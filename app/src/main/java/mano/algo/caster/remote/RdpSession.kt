@@ -63,6 +63,10 @@ object RdpSession {
     private val _initialFrameReady = MutableStateFlow(false)
     val initialFrameReady: StateFlow<Boolean> = _initialFrameReady.asStateFlow()
 
+    /** Latest clipboard text received from the RDP host via `cliprdr`. */
+    private val _remoteClipboard = MutableStateFlow("")
+    val remoteClipboard: StateFlow<String> = _remoteClipboard.asStateFlow()
+
     private var generation = 0L
     private var socket: Socket? = null
     private var input: InputStream? = null
@@ -75,6 +79,11 @@ object RdpSession {
     private var shareId = 0
     private var fbWidth = 1920
     private var fbHeight = 1080
+    private var rdpsndChannelId = 1004
+    private var drdynvcChannelId = 1005
+    private var cliprdrChannelId = 1006
+    @Volatile private var localClipboardText = ""
+    private val audioPlayer = RdpAudioPlayer()
     private var fbPixels = IntArray(1920 * 1080)
     private var frameRev = 0L
     private val fpFragmentBuf = ByteArrayOutputStream()
@@ -135,12 +144,13 @@ object RdpSession {
         scope.launch {
             try {
                 val rawSocket = Socket()
+                mano.algo.caster.tv.LanNetwork.bind(rawSocket)
                 rawSocket.tcpNoDelay = true
                 rawSocket.receiveBufferSize = 262_144
                 rawSocket.connect(InetSocketAddress(profile.host, profile.port), 6_000)
                 rawSocket.soTimeout = 30_000
 
-                var inStream = rawSocket.getInputStream()
+                var inStream: java.io.InputStream = java.io.BufferedInputStream(rawSocket.getInputStream(), 65_536)
                 var outStream = rawSocket.getOutputStream()
 
                 // 1. X.224 Connection Request
@@ -166,7 +176,7 @@ object RdpSession {
                     val sslSocket = wrapTls(rawSocket, profile.host, profile.port)
                     sslSocket.startHandshake()
                     activeSocket = sslSocket
-                    inStream = sslSocket.inputStream
+                    inStream = java.io.BufferedInputStream(sslSocket.inputStream, 65_536)
                     outStream = sslSocket.outputStream
 
                     if ((neg.selectedProtocol and RdpProtocol.PROTOCOL_HYBRID) != 0) {
@@ -205,6 +215,13 @@ object RdpSession {
                 outStream.flush()
                 RdpProtocol.readPacket(inStream)
 
+                // Join RDPSND (1004), DRDYNVC (1005), and CLIPRDR (1006) virtual channels if offered
+                for (vcId in listOf(rdpsndChannelId, drdynvcChannelId, cliprdrChannelId)) {
+                    outStream.write(RdpProtocol.buildMcsChannelJoin(uid, vcId))
+                    outStream.flush()
+                    runCatching { RdpProtocol.readPacket(inStream) }
+                }
+
                 // 5. Client Info PDU
                 outStream.write(
                     RdpProtocol.buildClientInfoPdu(
@@ -230,7 +247,7 @@ object RdpSession {
                 }
 
                 activeSocket.soTimeout = 0
-                val bufferedIn = java.io.BufferedInputStream(inStream, 65_536)
+                val bufferedIn = inStream as? java.io.BufferedInputStream ?: java.io.BufferedInputStream(inStream, 65_536)
                 val bufferedOut = java.io.BufferedOutputStream(outStream, 16_384)
                 ConnectionStore.markConnected(profile.id)
                 _state.value = State.Connected(profile, fbWidth, fbHeight)
@@ -288,9 +305,13 @@ object RdpSession {
                     if (isFastPath) {
                         handleFastPath(payload)
                     } else {
+                        val chId = RdpChannels.extractMcsChannelId(payload)
                         val inner = RdpProtocol.unwrapMcsSendData(payload)
-                        if (inner.size >= 6) {
-                            handleSlowPath(inner, queue)
+                        when (chId) {
+                            rdpsndChannelId -> handleRdpsnd(inner, queue)
+                            drdynvcChannelId -> handleDrdynvc(inner, queue)
+                            cliprdrChannelId -> handleCliprdr(inner, queue)
+                            else -> if (inner.size >= 6) handleSlowPath(inner, queue)
                         }
                     }
                 }
@@ -299,6 +320,65 @@ object RdpSession {
                     _state.value = State.Failed(profile, e.message ?: "RDP connection closed")
                 }
             }
+        }
+    }
+
+    private fun handleRdpsnd(raw: ByteArray, queue: Channel<ByteArray>) {
+        if (raw.size <= 8) return
+        val body = raw.copyOfRange(8, raw.size)
+        val msgType = body[0].toInt() and 0xFF
+        when (msgType) {
+            RdpChannels.SNDC_FORMATS -> {
+                queue.trySend(RdpChannels.wrapChannelPdu(userId, rdpsndChannelId, RdpChannels.buildRdpsndFormatsReply()))
+            }
+            RdpChannels.SNDC_WAVE -> {
+                val wave = RdpChannels.parseRdpsndWave(body) ?: return
+                audioPlayer.playPcm(wave.pcmData)
+                queue.trySend(RdpChannels.wrapChannelPdu(userId, rdpsndChannelId, RdpChannels.buildRdpsndConfirm(wave.timestamp, wave.blockNo)))
+            }
+            RdpChannels.SNDC_TRAINING -> {
+                queue.trySend(RdpChannels.wrapChannelPdu(userId, rdpsndChannelId, RdpChannels.buildRdpsndTrainingReply(body)))
+            }
+        }
+    }
+
+    private fun handleCliprdr(raw: ByteArray, queue: Channel<ByteArray>) {
+        if (raw.size <= 8) return
+        val body = raw.copyOfRange(8, raw.size)
+        val hdr = RdpChannels.parseCliprdrHeader(body) ?: return
+        when (hdr.first) {
+            RdpChannels.CB_MONITOR_READY -> {
+                queue.trySend(RdpChannels.wrapChannelPdu(userId, cliprdrChannelId, RdpChannels.buildCliprdrCaps()))
+                queue.trySend(RdpChannels.wrapChannelPdu(userId, cliprdrChannelId, RdpChannels.buildCliprdrFormatList()))
+            }
+            RdpChannels.CB_FORMAT_LIST -> {
+                queue.trySend(RdpChannels.wrapChannelPdu(userId, cliprdrChannelId, RdpChannels.buildCliprdrFormatListResponse(true)))
+                queue.trySend(RdpChannels.wrapChannelPdu(userId, cliprdrChannelId, RdpChannels.buildCliprdrDataRequest(RdpChannels.CF_UNICODETEXT)))
+            }
+            RdpChannels.CB_FORMAT_DATA_REQUEST -> {
+                queue.trySend(RdpChannels.wrapChannelPdu(userId, cliprdrChannelId, RdpChannels.buildCliprdrTextDataResponse(localClipboardText)))
+            }
+            RdpChannels.CB_FORMAT_DATA_RESPONSE -> {
+                val text = RdpChannels.parseCliprdrUnicodeText(body)
+                if (!text.isNullOrEmpty()) {
+                    _remoteClipboard.value = text
+                }
+            }
+        }
+    }
+
+    /** Sends [text] to the remote Windows clipboard via `cliprdr`. */
+    fun pushClipboardText(text: String) {
+        localClipboardText = text
+        txQueue?.trySend(RdpChannels.wrapChannelPdu(userId, cliprdrChannelId, RdpChannels.buildCliprdrFormatList()))
+    }
+
+    private fun handleDrdynvc(raw: ByteArray, queue: Channel<ByteArray>) {
+        if (raw.size <= 8) return
+        val body = raw.copyOfRange(8, raw.size)
+        val cmd = body[0].toInt() and 0xF0
+        if (cmd == RdpChannels.DYNVC_CAPS_RSP) {
+            queue.trySend(RdpChannels.wrapChannelPdu(userId, drdynvcChannelId, RdpChannels.buildDrdynvcCapsResponse()))
         }
     }
 
@@ -615,6 +695,7 @@ object RdpSession {
     }
 
     private fun closeInternal() {
+        audioPlayer.release()
         initialReadyJob?.cancel()
         initialReadyJob = null
         pendingFrameJob?.cancel()

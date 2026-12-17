@@ -29,6 +29,7 @@ object PcWifiFileBridge {
         val name: String,
         val ip: String,
         val lastSeenMs: Long,
+        val os: String = "",
     )
 
     data class PairRequest(
@@ -54,6 +55,7 @@ object PcWifiFileBridge {
             val activeId: String = "",
             val activeIp: String = "",
             val runningDevices: List<RunningPc> = emptyList(),
+            val os: String = "",
         ) : State()
     }
 
@@ -76,6 +78,9 @@ object PcWifiFileBridge {
     val pendingPair: StateFlow<PairRequest?> = _pendingPair.asStateFlow()
 
     @Volatile
+    private var cachedAuthKey: String? = null
+
+    @Volatile
     private var cachedPairCode: String? = null
 
     @Volatile
@@ -84,10 +89,13 @@ object PcWifiFileBridge {
     @Volatile
     private var paused = false
 
+    @Volatile
+    private var lastPublishedMs = 0L
+
     init {
         scope.launch {
             while (true) {
-                delay(1_000L)
+                delay(if (activeDevices.isEmpty() && _pendingPair.value == null) 5_000L else 1_000L)
                 pruneAndPublish()
             }
         }
@@ -95,12 +103,17 @@ object PcWifiFileBridge {
 
     @Synchronized
     fun authKey(context: Context): String {
+        cachedAuthKey?.let { return it }
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val existing = prefs.getString(KEY_AUTH, null)?.takeIf { it.isNotBlank() }
-        if (existing != null) return existing
+        if (existing != null) {
+            cachedAuthKey = existing
+            return existing
+        }
         val bytes = ByteArray(16).also { SecureRandom().nextBytes(it) }
         val generated = bytes.joinToString("") { "%02x".format(it) }
         prefs.edit().putString(KEY_AUTH, generated).apply()
+        cachedAuthKey = generated
         return generated
     }
 
@@ -110,11 +123,12 @@ object PcWifiFileBridge {
     }
 
     /** Marks a PC receiver as alive (called by `/api/pc-remote/events`). */
-    fun markAlive(pcId: String, pcName: String?, ip: String?) {
+    fun markAlive(pcId: String, pcName: String?, ip: String?, os: String = "") {
         val now = System.currentTimeMillis()
         val cleanName = pcName?.takeIf { it.isNotBlank() } ?: "PC Receiver"
         val cleanIp = ip?.takeIf { it.isNotBlank() } ?: ""
-        activeDevices[pcId] = RunningPc(id = pcId, name = cleanName, ip = cleanIp, lastSeenMs = now)
+        val cleanOs = os.trim().lowercase()
+        activeDevices[pcId] = RunningPc(id = pcId, name = cleanName, ip = cleanIp, lastSeenMs = now, os = cleanOs)
         if (!paused) {
             val curId = selectedId
             val curDev = curId?.let { activeDevices[it] }
@@ -205,11 +219,31 @@ object PcWifiFileBridge {
                 activeId = sel.id,
                 activeIp = sel.ip,
                 runningDevices = running,
+                os = sel.os,
             )
         } else {
             State.WaitingForPc(runningDevices = running)
         }
-        if (_state.value != next) {
+        val prev = _state.value
+        val structuralChanged = when {
+            prev is State.Connected && next is State.Connected ->
+                prev.pcName != next.pcName ||
+                    prev.activeId != next.activeId ||
+                    prev.activeIp != next.activeIp ||
+                    prev.os != next.os ||
+                    prev.runningDevices.size != next.runningDevices.size ||
+                    prev.runningDevices.zip(next.runningDevices).any { (a, b) ->
+                        a.id != b.id || a.name != b.name || a.ip != b.ip || a.os != b.os
+                    }
+            prev is State.WaitingForPc && next is State.WaitingForPc ->
+                prev.runningDevices.size != next.runningDevices.size ||
+                    prev.runningDevices.zip(next.runningDevices).any { (a, b) ->
+                        a.id != b.id || a.name != b.name || a.ip != b.ip || a.os != b.os
+                    }
+            else -> true
+        }
+        if (structuralChanged || now - lastPublishedMs >= 2_500L) {
+            lastPublishedMs = now
             _state.value = next
         }
     }
@@ -285,6 +319,18 @@ object PcWifiFileBridge {
         enqueue("c:$buttonMask")
     }
 
+    fun sendMouseDown(buttonMask: Int) {
+        enqueue("md:$buttonMask")
+    }
+
+    fun sendMouseUp(buttonMask: Int) {
+        enqueue("mu:$buttonMask")
+    }
+
+    fun sendSystemAction(action: String) {
+        enqueue("sys:$action")
+    }
+
     fun sendMouseScroll(wheel: Int) {
         if (wheel == 0) return
         enqueue("s:$wheel")
@@ -332,7 +378,12 @@ object PcWifiFileBridge {
                 }
                 val rem = deadline - System.currentTimeMillis()
                 if (rem <= 0L) break
-                runCatching { (waiter as Object).wait(rem) }
+                try {
+                    (waiter as Object).wait(rem)
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    break
+                }
             }
         }
         return if (isActiveSelected()) drain() else emptyList()
@@ -479,7 +530,6 @@ object PcWifiDongleController {
         val port = parts.getOrNull(1)?.toIntOrNull() ?: DEFAULT_PORT
         val existingName = _devices.value.firstOrNull { it.host == host && it.port == port }?.name
         val label = name?.takeIf { it.isNotBlank() } ?: existingName ?: host
-        saveDevice(context, DongleDevice(host = host, port = port, name = label, online = true))
         scope.launch {
             runCatching {
                 val addr = InetAddress.getByName(host)
@@ -489,6 +539,7 @@ object PcWifiDongleController {
                 if (socket == null || socket?.isClosed == true) {
                     socket = DatagramSocket()
                 }
+                saveDevice(context, DongleDevice(host = host, port = port, name = label, online = true))
                 _state.value = State.Connected(host, port)
             }.onFailure {
                 _state.value = State.Error(it.message ?: "Invalid dongle address")
@@ -499,6 +550,8 @@ object PcWifiDongleController {
     fun disconnect() {
         targetHost = null
         resolvedAddr = null
+        runCatching { socket?.close() }
+        socket = null
         _state.value = State.Unconfigured
     }
 
@@ -507,7 +560,9 @@ object PcWifiDongleController {
         scope.launch {
             val found = linkedMapOf<String, DongleDevice>()
             runCatching {
+                mano.algo.caster.tv.LanNetwork.refresh(context)
                 DatagramSocket().use { sock ->
+                    mano.algo.caster.tv.LanNetwork.bind(sock)
                     sock.broadcast = true
                     val req = DISCOVER_REQ.toByteArray(Charsets.UTF_8)
                     val bcast = InetAddress.getByName("255.255.255.255")

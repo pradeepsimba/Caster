@@ -23,12 +23,9 @@ import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -37,6 +34,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -44,16 +43,12 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -66,6 +61,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -75,6 +71,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -108,8 +105,6 @@ import mano.algo.caster.ui.theme.WebDavCyan
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 
-private const val KEY_F = 0x09
-
 /**
  * Bluetooth HID Combo Mouse, Keyboard & Layout-Based Media Console.
  * Pairs directly with any Windows, macOS, or Linux computer over Bluetooth — no PC app required.
@@ -122,6 +117,14 @@ fun PcTouchpadScreen(
 ) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
+    val pcRemoteVm = remember(context) {
+        val owner = context as? androidx.lifecycle.ViewModelStoreOwner
+        if (owner != null) {
+            androidx.lifecycle.ViewModelProvider.create(owner)[mano.algo.caster.ui.viewmodel.PcRemoteViewModel::class.java]
+        } else {
+            mano.algo.caster.ui.viewmodel.PcRemoteViewModel()
+        }
+    }
     val btState by BluetoothHidController.state.collectAsStateWithLifecycle()
     val remoteMode by PcRemoteController.mode.collectAsStateWithLifecycle()
     val wifiFileState by PcWifiFileBridge.state.collectAsStateWithLifecycle()
@@ -138,6 +141,16 @@ fun PcTouchpadScreen(
     var showQrScanner by remember { mutableStateOf(false) }
     var codeInput by remember { mutableStateOf("") }
     var showFileDisconnectDialog by remember { mutableStateOf(false) }
+    val micStreaming by mano.algo.caster.remote.PcMicStreamer.streaming.collectAsStateWithLifecycle()
+    val reverseScreenOn by mano.algo.caster.remote.PcReverseStream.screenActive.collectAsStateWithLifecycle()
+    val reverseAudioOn by mano.algo.caster.remote.PcReverseStream.audioActive.collectAsStateWithLifecycle()
+    val reverseFrameTick by mano.algo.caster.remote.PcReverseStream.frameTick.collectAsStateWithLifecycle()
+    val micPermLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) mano.algo.caster.remote.PcMicStreamer.start(context)
+        else Toast.makeText(context, "Microphone permission required", Toast.LENGTH_SHORT).show()
+    }
     val qrScope = rememberCoroutineScope()
     var pcRemoteMinimized by rememberSaveable { mutableStateOf(false) }
     var pcControlMode by rememberSaveable { mutableStateOf(true) }
@@ -162,6 +175,18 @@ fun PcTouchpadScreen(
         PcRemoteController.Mode.WIFI_FILE -> wifiFileState is PcWifiFileBridge.State.Connected
         PcRemoteController.Mode.WIFI_DONGLE -> dongleState is PcWifiDongleController.State.Connected
     }
+    var manualWindowsOs by rememberSaveable { mutableStateOf(true) }
+    val connectedOs = if (remoteMode == PcRemoteController.Mode.WIFI_FILE) {
+        (wifiFileState as? PcWifiFileBridge.State.Connected)?.os.orEmpty()
+    } else {
+        ""
+    }
+    val isWindowsTarget = if (connectedOs.isNotEmpty()) {
+        connectedOs.equals("windows", ignoreCase = true)
+    } else {
+        manualWindowsOs
+    }
+    val currentIsWindows by rememberUpdatedState(isWindowsTarget)
 
     LaunchedEffect(isConnected) {
         if (isConnected) {
@@ -806,7 +831,7 @@ fun PcTouchpadScreen(
                                     .background(scheme.onSurfaceVariant.copy(alpha = 0.35f)),
                             )
 
-        // Floating Remote Header: [Disconnect]   [PC Name]   [Switch Media / PC Mode]
+        // Floating Remote Header: [PC Name]   [View] [PC Audio] [Mic] [Switch Mode]
         val connectedName = when (remoteMode) {
             PcRemoteController.Mode.BLUETOOTH -> (btState as? BluetoothHidController.State.Connected)?.device?.name ?: "PC"
             PcRemoteController.Mode.WIFI_FILE -> (wifiFileState as? PcWifiFileBridge.State.Connected)?.pcName ?: "PC"
@@ -819,24 +844,6 @@ fun PcTouchpadScreen(
         ) {
             Surface(
                 onClick = {
-                    when (remoteMode) {
-                        PcRemoteController.Mode.BLUETOOTH -> BluetoothHidController.disconnect()
-                        PcRemoteController.Mode.WIFI_FILE -> showFileDisconnectDialog = true
-                        PcRemoteController.Mode.WIFI_DONGLE -> PcWifiDongleController.disconnect()
-                    }
-                },
-                shape = CircleShape,
-                color = Color(0xFFE53935),
-                contentColor = Color.White,
-                modifier = Modifier.size(38.dp),
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(PlugDongleIcon, contentDescription = "Disconnect", modifier = Modifier.size(18.dp))
-                }
-            }
-
-            Surface(
-                onClick = {
                     if (remoteMode == PcRemoteController.Mode.WIFI_FILE) {
                         showFileDisconnectDialog = true
                     }
@@ -844,7 +851,9 @@ fun PcTouchpadScreen(
                 shape = RoundedCornerShape(50),
                 color = scheme.surfaceContainerHighest,
                 border = BorderStroke(1.dp, LiveGreen.copy(alpha = 0.45f)),
-                modifier = Modifier.height(36.dp),
+                modifier = Modifier
+                    .weight(1f, fill = false)
+                    .height(36.dp),
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 14.dp),
@@ -863,19 +872,83 @@ fun PcTouchpadScreen(
                 }
             }
 
-            Surface(
-                onClick = { pcControlMode = !pcControlMode },
-                shape = CircleShape,
-                color = if (!pcControlMode) scheme.primaryContainer else scheme.surfaceContainerHighest,
-                modifier = Modifier.size(38.dp),
+            Spacer(Modifier.width(8.dp))
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        SwitchModeIcon,
-                        contentDescription = if (pcControlMode) "Switch to Media Control" else "Switch to PC Control",
-                        tint = if (!pcControlMode) scheme.onPrimaryContainer else scheme.onSurfaceVariant,
-                        modifier = Modifier.size(20.dp),
-                    )
+                if (remoteMode == PcRemoteController.Mode.WIFI_FILE) {
+                    Surface(
+                        onClick = { mano.algo.caster.remote.PcReverseStream.setScreenActive(!reverseScreenOn) },
+                        shape = CircleShape,
+                        color = if (reverseScreenOn) LiveGreen.copy(alpha = 0.22f) else scheme.surfaceContainerHighest,
+                        border = if (reverseScreenOn) BorderStroke(1.dp, LiveGreen.copy(alpha = 0.55f)) else null,
+                        modifier = Modifier.size(36.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                ScreenViewIcon,
+                                contentDescription = if (reverseScreenOn) "Live View On" else "Live View Off",
+                                tint = if (reverseScreenOn) LiveGreen else scheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                    Surface(
+                        onClick = { mano.algo.caster.remote.PcReverseStream.setAudioActive(!reverseAudioOn) },
+                        shape = CircleShape,
+                        color = if (reverseAudioOn) LiveGreen.copy(alpha = 0.22f) else scheme.surfaceContainerHighest,
+                        border = if (reverseAudioOn) BorderStroke(1.dp, LiveGreen.copy(alpha = 0.55f)) else null,
+                        modifier = Modifier.size(36.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                PcAudioIcon,
+                                contentDescription = if (reverseAudioOn) "PC Audio On" else "PC Audio Off",
+                                tint = if (reverseAudioOn) LiveGreen else scheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                    Surface(
+                        onClick = {
+                            if (micStreaming) {
+                                mano.algo.caster.remote.PcMicStreamer.stop()
+                            } else if (!mano.algo.caster.remote.PcMicStreamer.start(context)) {
+                                micPermLauncher.launch(android.Manifest.permission.RECORD_AUDIO)
+                            }
+                        },
+                        shape = CircleShape,
+                        color = if (micStreaming) LiveGreen.copy(alpha = 0.22f) else scheme.surfaceContainerHighest,
+                        border = if (micStreaming) BorderStroke(1.dp, LiveGreen.copy(alpha = 0.55f)) else null,
+                        modifier = Modifier.size(36.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                MicIcon,
+                                contentDescription = if (micStreaming) "Mic On" else "Mic Off",
+                                tint = if (micStreaming) LiveGreen else scheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                }
+
+                Surface(
+                    onClick = { pcControlMode = !pcControlMode },
+                    shape = CircleShape,
+                    color = if (!pcControlMode) scheme.primaryContainer else scheme.surfaceContainerHighest,
+                    modifier = Modifier.size(36.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            SwitchModeIcon,
+                            contentDescription = if (pcControlMode) "Switch to Media Control" else "Switch to PC Control",
+                            tint = if (!pcControlMode) scheme.onPrimaryContainer else scheme.onSurfaceVariant,
+                            modifier = Modifier.size(19.dp),
+                        )
+                    }
                 }
             }
         }
@@ -1057,11 +1130,32 @@ fun PcTouchpadScreen(
                             color = scheme.onSurfaceVariant,
                         )
                     }
-                    Icon(
-                        imageVector = if (touchpadOpen) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
-                        contentDescription = if (touchpadOpen) "Hide Touchpad" else "Show Touchpad",
-                        tint = scheme.onSurfaceVariant,
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (connectedOs.isEmpty()) {
+                            Surface(
+                                onClick = { manualWindowsOs = !manualWindowsOs },
+                                shape = RoundedCornerShape(50),
+                                color = scheme.surfaceContainerHighest,
+                                border = BorderStroke(1.dp, scheme.outlineVariant.copy(alpha = 0.45f)),
+                            ) {
+                                Text(
+                                    if (isWindowsTarget) "Win" else "Linux",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = scheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                )
+                            }
+                        }
+                        Icon(
+                            imageVector = if (touchpadOpen) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
+                            contentDescription = if (touchpadOpen) "Hide Touchpad" else "Show Touchpad",
+                            tint = scheme.onSurfaceVariant,
+                        )
+                    }
                 }
 
                 AnimatedVisibility(
@@ -1141,12 +1235,20 @@ fun PcTouchpadScreen(
                                                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                                         if (kotlin.math.abs(threeY) >= kotlin.math.abs(threeX)) {
                                                             if (threeY < 0f) {
-                                                                PcRemoteController.sendKey(HidReports.MOD_LGUI, 0)
+                                                                if (currentIsWindows) {
+                                                                    PcRemoteController.sendKey(HidReports.MOD_LGUI, HidReports.KEY_TAB)
+                                                                } else {
+                                                                    PcRemoteController.sendKey(HidReports.MOD_LGUI, 0)
+                                                                }
                                                             } else {
                                                                 PcRemoteController.sendKey(HidReports.MOD_LGUI, 0x07)
                                                             }
                                                         } else {
-                                                            val navMod = HidReports.MOD_LCTRL or HidReports.MOD_LALT
+                                                            val navMod = if (currentIsWindows) {
+                                                                HidReports.MOD_LCTRL or HidReports.MOD_LGUI
+                                                            } else {
+                                                                HidReports.MOD_LCTRL or HidReports.MOD_LALT
+                                                            }
                                                             if (threeX < 0f) {
                                                                 PcRemoteController.sendKey(navMod, HidReports.KEY_RIGHT)
                                                             } else {
@@ -1158,8 +1260,8 @@ fun PcTouchpadScreen(
                                             } else if (active.size == 2) {
                                                 scrollAccumX += dx
                                                 scrollAccumY += dy
-                                                val stepsX = (scrollAccumX / 28f).roundToInt()
-                                                val stepsY = (scrollAccumY / 28f).roundToInt()
+                                                val stepsX = (scrollAccumX / 28f).toInt()
+                                                val stepsY = (scrollAccumY / 28f).toInt()
                                                 if (kotlin.math.abs(scrollAccumX) > kotlin.math.abs(scrollAccumY) && stepsX != 0) {
                                                     PcRemoteController.sendMouseScrollH(stepsX)
                                                     scrollAccumX -= stepsX * 28f
@@ -1187,25 +1289,37 @@ fun PcTouchpadScreen(
                                 },
                             contentAlignment = Alignment.Center,
                         ) {
-                            val dotColor = scheme.onSurfaceVariant.copy(alpha = 0.14f)
-                            Canvas(modifier = Modifier.fillMaxSize()) {
-                                val step = 28.dp.toPx()
-                                var y = step
-                                while (y < size.height - step / 2) {
-                                    var x = step
-                                    while (x < size.width - step / 2) {
-                                        drawCircle(color = dotColor, radius = 1.3.dp.toPx(), center = Offset(x, y))
-                                        x += step
+                            val liveBmp = if (reverseScreenOn) mano.algo.caster.remote.PcReverseStream.latestFrame else null
+                            if (liveBmp != null) {
+                                @Suppress("UNUSED_VARIABLE")
+                                val tick = reverseFrameTick
+                                androidx.compose.foundation.Image(
+                                    bitmap = remember(liveBmp) { liveBmp.asImageBitmap() },
+                                    contentDescription = "PC Screen",
+                                    contentScale = androidx.compose.ui.layout.ContentScale.Fit,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            } else {
+                                val dotColor = scheme.onSurfaceVariant.copy(alpha = 0.14f)
+                                Canvas(modifier = Modifier.fillMaxSize()) {
+                                    val step = 28.dp.toPx()
+                                    var y = step
+                                    while (y < size.height - step / 2) {
+                                        var x = step
+                                        while (x < size.width - step / 2) {
+                                            drawCircle(color = dotColor, radius = 1.3.dp.toPx(), center = Offset(x, y))
+                                            x += step
+                                        }
+                                        y += step
                                     }
-                                    y += step
                                 }
+                                Text(
+                                    if (reverseScreenOn) "Waiting for PC screen…" else "Touchpad Area",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Medium,
+                                    color = scheme.onSurfaceVariant.copy(alpha = 0.7f),
+                                )
                             }
-                            Text(
-                                "Touchpad Area",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Medium,
-                                color = scheme.onSurfaceVariant.copy(alpha = 0.7f),
-                            )
                         }
 
                         // Docked Mouse Click & Arrow Keys Bar
@@ -1253,52 +1367,151 @@ fun PcTouchpadScreen(
             }
         }
 
-        // 4. Keyboard Shortcuts Grid (3x2) + 3-Finger Nav Shortcuts
-        val shortcuts = listOf(
-            Triple("Esc", 0, HidReports.KEY_ESC),
-            Triple("Tab", 0, HidReports.KEY_TAB),
-            Triple("Alt+Tab", HidReports.MOD_LALT, HidReports.KEY_TAB),
-            Triple("Win", HidReports.MOD_LGUI, 0),
-            Triple("Undo", HidReports.MOD_LCTRL, 0x1D),
-            Triple("F5", 0, HidReports.KEY_F5),
+        // 4. Swipeable Remote-Style Shortcut Deck (General / Browser) + Nav Row
+        val profileList = listOf(
+            "General" to listOf(
+                Triple("Esc", 0, HidReports.KEY_ESC),
+                Triple("Tab", 0, HidReports.KEY_TAB),
+                Triple("Alt+Tab", HidReports.MOD_LALT, HidReports.KEY_TAB),
+                Triple("Win", HidReports.MOD_LGUI, 0),
+                Triple("Undo", HidReports.MOD_LCTRL, 0x1D),
+                Triple("F5", 0, HidReports.KEY_F5),
+            ),
+            "Browser" to listOf(
+                Triple("New Tab", HidReports.MOD_LCTRL, 0x17),
+                Triple("Close", HidReports.MOD_LCTRL, 0x1A),
+                Triple("Reopen", HidReports.MOD_LCTRL or HidReports.MOD_LSHIFT, 0x17),
+                Triple("URL Bar", HidReports.MOD_LCTRL, 0x0F),
+                Triple("Reload", HidReports.MOD_LCTRL, 0x15),
+                Triple("Next Tab", HidReports.MOD_LCTRL, HidReports.KEY_TAB),
+            ),
         )
+        val pagerState = rememberPagerState(pageCount = { profileList.size })
+        val wsMod = if (isWindowsTarget) {
+            HidReports.MOD_LCTRL or HidReports.MOD_LGUI
+        } else {
+            HidReports.MOD_LCTRL or HidReports.MOD_LALT
+        }
+        val overviewKey = if (isWindowsTarget) HidReports.KEY_TAB else 0
         val navShortcuts = listOf(
-            Triple("WS ◀", HidReports.MOD_LCTRL or HidReports.MOD_LALT, HidReports.KEY_LEFT),
-            Triple("Overview", HidReports.MOD_LGUI, 0),
+            Triple("WS ◀", wsMod, HidReports.KEY_LEFT),
+            Triple("Overview", HidReports.MOD_LGUI, overviewKey),
             Triple("Desktop", HidReports.MOD_LGUI, 0x07),
-            Triple("WS ▶", HidReports.MOD_LCTRL or HidReports.MOD_LALT, HidReports.KEY_RIGHT),
+            Triple("WS ▶", wsMod, HidReports.KEY_RIGHT),
         )
         Column(
             modifier = Modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            (shortcuts.chunked(3) + listOf(navShortcuts)).forEach { rowItems ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    profileList[pagerState.currentPage].first,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = scheme.onSurfaceVariant,
+                )
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    rowItems.forEach { (label, mod, key) ->
-                        Surface(
-                            onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                PcRemoteController.sendKey(mod, key)
-                            },
-                            shape = RoundedCornerShape(12.dp),
-                            color = scheme.surfaceContainerHigh,
-                            border = BorderStroke(1.dp, scheme.outlineVariant.copy(alpha = 0.4f)),
-                            modifier = Modifier.weight(1f),
+                    repeat(profileList.size) { idx ->
+                        val active = pagerState.currentPage == idx
+                        Box(
+                            modifier = Modifier
+                                .height(6.dp)
+                                .width(if (active) 18.dp else 6.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (active) scheme.primary else scheme.outlineVariant.copy(alpha = 0.55f),
+                                ),
+                        )
+                    }
+                }
+            }
+
+            HorizontalPager(
+                state = pagerState,
+                modifier = Modifier.fillMaxWidth(),
+                pageSpacing = 12.dp,
+            ) { page ->
+                val shortcuts = profileList[page].second
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    shortcuts.chunked(3).forEach { rowItems ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier.padding(vertical = 12.dp, horizontal = 8.dp),
-                            ) {
-                                Text(
-                                    label,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.Medium,
-                                    maxLines = 1,
-                                )
+                            rowItems.forEach { (label, mod, key) ->
+                                Surface(
+                                    onClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        PcRemoteController.sendKey(mod, key)
+                                    },
+                                    shape = RoundedCornerShape(22.dp),
+                                    color = scheme.surfaceContainerHigh,
+                                    border = BorderStroke(1.dp, scheme.outlineVariant.copy(alpha = 0.45f)),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(50.dp),
+                                ) {
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier.padding(horizontal = 8.dp),
+                                    ) {
+                                        Text(
+                                            label,
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = scheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
                             }
+                        }
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                navShortcuts.forEach { (label, mod, key) ->
+                    Surface(
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            PcRemoteController.sendKey(mod, key)
+                        },
+                        shape = RoundedCornerShape(22.dp),
+                        color = scheme.surfaceContainer,
+                        border = BorderStroke(1.dp, scheme.outlineVariant.copy(alpha = 0.4f)),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(44.dp),
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier.padding(horizontal = 6.dp),
+                        ) {
+                            Text(
+                                label,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Medium,
+                                color = scheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
                     }
                 }
@@ -1364,6 +1577,10 @@ fun PcTouchpadScreen(
                     }
                 },
         )
+        }
+        if (remoteMode == PcRemoteController.Mode.WIFI_FILE) {
+            Spacer(Modifier.height(10.dp))
+            PcPresentationAndSystemCard(viewModel = pcRemoteVm, isConnected = isConnected)
         }
         Spacer(Modifier.height(6.dp))
     }
@@ -1568,130 +1785,6 @@ fun PcTouchpadScreen(
                 TextButton(onClick = { showDongleIpDialog = false }) { Text("Cancel") }
             },
         )
-    }
-}
-
-@Composable
-private fun ModeIconChip(
-    icon: ImageVector,
-    contentDescription: String,
-    selected: Boolean,
-    onClick: () -> Unit,
-) {
-    val scheme = MaterialTheme.colorScheme
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(9.dp),
-        color = if (selected) scheme.primaryContainer else Color.Transparent,
-        contentColor = if (selected) scheme.onPrimaryContainer else scheme.onSurfaceVariant,
-        modifier = Modifier.size(30.dp),
-    ) {
-        Box(contentAlignment = Alignment.Center) {
-            Icon(icon, contentDescription = contentDescription, modifier = Modifier.size(17.dp))
-        }
-    }
-}
-
-@Composable
-private fun MiniPlayerChip(label: String, onClick: () -> Unit) {
-    val scheme = MaterialTheme.colorScheme
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(10.dp),
-        color = scheme.surfaceContainerHighest,
-        border = BorderStroke(1.dp, scheme.outlineVariant.copy(alpha = 0.4f)),
-    ) {
-        Text(
-            label,
-            style = MaterialTheme.typography.labelSmall,
-            fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-        )
-    }
-}
-
-@Composable
-private fun MediaDeckButton(
-    icon: ImageVector,
-    label: String,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val scheme = MaterialTheme.colorScheme
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(18.dp),
-        color = scheme.surfaceContainerHighest.copy(alpha = 0.85f),
-        border = BorderStroke(1.dp, scheme.outlineVariant.copy(alpha = 0.35f)),
-        modifier = modifier.height(54.dp),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Center,
-        ) {
-            Icon(icon, contentDescription = label, modifier = Modifier.size(22.dp))
-            Spacer(Modifier.width(6.dp))
-            Text(label, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
-        }
-    }
-}
-
-@Composable
-private fun SeekPill(label: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
-    val scheme = MaterialTheme.colorScheme
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(12.dp),
-        color = scheme.surfaceContainer,
-        border = BorderStroke(1.dp, scheme.outlineVariant.copy(alpha = 0.35f)),
-        modifier = modifier.height(36.dp),
-    ) {
-        Box(contentAlignment = Alignment.Center) {
-            Text(
-                label,
-                style = MaterialTheme.typography.labelSmall,
-                fontWeight = FontWeight.SemiBold,
-                color = scheme.onSurfaceVariant,
-            )
-        }
-    }
-}
-
-@Composable
-private fun VolumeControlButton(
-    icon: ImageVector,
-    label: String,
-    highlight: Boolean = false,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val scheme = MaterialTheme.colorScheme
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(12.dp),
-        color = if (highlight) scheme.secondaryContainer.copy(alpha = 0.65f) else scheme.surfaceContainer,
-        modifier = modifier.height(42.dp),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxSize().padding(horizontal = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Center,
-        ) {
-            Icon(
-                icon,
-                contentDescription = label,
-                tint = if (highlight) scheme.onSecondaryContainer else scheme.onSurface,
-                modifier = Modifier.size(18.dp),
-            )
-            Spacer(Modifier.width(5.dp))
-            Text(
-                label,
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = if (highlight) scheme.onSecondaryContainer else scheme.onSurface,
-            )
-        }
     }
 }
 
@@ -1944,38 +2037,6 @@ private val ArrowRightIcon: ImageVector by lazy {
             lineTo(10f, 6f)
             lineTo(16f, 12f)
             lineTo(10f, 18f)
-            close()
-        }
-    }.build()
-}
-
-private val MediaSkipPrevIcon: ImageVector by lazy {
-    ImageVector.Builder("SkipPrev", 24.dp, 24.dp, 24f, 24f).apply {
-        path(fill = SolidColor(Color.Black)) {
-            moveTo(6f, 6f)
-            horizontalLineTo(8f)
-            verticalLineTo(18f)
-            horizontalLineTo(6f)
-            close()
-            moveTo(9.5f, 12f)
-            lineTo(18f, 18f)
-            verticalLineTo(6f)
-            close()
-        }
-    }.build()
-}
-
-private val MediaSkipNextIcon: ImageVector by lazy {
-    ImageVector.Builder("SkipNext", 24.dp, 24.dp, 24f, 24f).apply {
-        path(fill = SolidColor(Color.Black)) {
-            moveTo(6f, 18f)
-            lineTo(14.5f, 12f)
-            lineTo(6f, 6f)
-            close()
-            moveTo(16f, 6f)
-            horizontalLineTo(18f)
-            verticalLineTo(18f)
-            horizontalLineTo(16f)
             close()
         }
     }.build()
@@ -2345,6 +2406,87 @@ private val SwitchModeIcon: ImageVector by lazy {
             horizontalLineTo(17.01f)
             verticalLineTo(13f)
             lineTo(21f, 9f)
+            close()
+        }
+    }.build()
+}
+
+private val MicIcon: ImageVector by lazy {
+    ImageVector.Builder("MicIcon", 24.dp, 24.dp, 24f, 24f).apply {
+        path(fill = SolidColor(Color.Black)) {
+            moveTo(12f, 14f)
+            curveTo(13.66f, 14f, 15f, 12.66f, 15f, 11f)
+            verticalLineTo(5f)
+            curveTo(15f, 3.34f, 13.66f, 2f, 12f, 2f)
+            curveTo(10.34f, 2f, 9f, 3.34f, 9f, 5f)
+            verticalLineTo(11f)
+            curveTo(9f, 12.66f, 10.34f, 14f, 12f, 14f)
+            close()
+            moveTo(17.3f, 11f)
+            curveTo(17.3f, 14f, 14.76f, 16.1f, 12f, 16.1f)
+            curveTo(9.24f, 16.1f, 6.7f, 14f, 6.7f, 11f)
+            horizontalLineTo(5f)
+            curveTo(5f, 14.41f, 7.72f, 17.23f, 11f, 17.72f)
+            verticalLineTo(21f)
+            horizontalLineTo(13f)
+            verticalLineTo(17.72f)
+            curveTo(16.28f, 17.23f, 19f, 14.41f, 19f, 11f)
+            horizontalLineTo(17.3f)
+            close()
+        }
+    }.build()
+}
+
+private val ScreenViewIcon: ImageVector by lazy {
+    ImageVector.Builder("ScreenViewIcon", 24.dp, 24.dp, 24f, 24f).apply {
+        path(fill = SolidColor(Color.Black)) {
+            moveTo(21f, 3f)
+            horizontalLineTo(3f)
+            curveTo(1.9f, 3f, 1f, 3.9f, 1f, 5f)
+            verticalLineTo(17f)
+            curveTo(1f, 18.1f, 1.9f, 19f, 3f, 19f)
+            horizontalLineTo(8f)
+            verticalLineTo(21f)
+            horizontalLineTo(16f)
+            verticalLineTo(19f)
+            horizontalLineTo(21f)
+            curveTo(22.1f, 19f, 23f, 18.1f, 23f, 17f)
+            verticalLineTo(5f)
+            curveTo(23f, 3.9f, 22.1f, 3f, 21f, 3f)
+            close()
+            moveTo(21f, 17f)
+            horizontalLineTo(3f)
+            verticalLineTo(5f)
+            horizontalLineTo(21f)
+            verticalLineTo(17f)
+            close()
+        }
+    }.build()
+}
+
+private val PcAudioIcon: ImageVector by lazy {
+    ImageVector.Builder("PcAudioIcon", 24.dp, 24.dp, 24f, 24f).apply {
+        path(fill = SolidColor(Color.Black)) {
+            moveTo(3f, 9f)
+            verticalLineTo(15f)
+            horizontalLineTo(7f)
+            lineTo(12f, 20f)
+            verticalLineTo(4f)
+            lineTo(7f, 9f)
+            horizontalLineTo(3f)
+            close()
+            moveTo(16.5f, 12f)
+            curveTo(16.5f, 10.23f, 15.48f, 8.71f, 14f, 7.97f)
+            verticalLineTo(16.02f)
+            curveTo(15.48f, 15.29f, 16.5f, 13.77f, 16.5f, 12f)
+            close()
+            moveTo(14f, 3.23f)
+            verticalLineTo(5.29f)
+            curveTo(16.89f, 6.15f, 19f, 8.83f, 19f, 12f)
+            curveTo(19f, 15.17f, 16.89f, 17.85f, 14f, 18.71f)
+            verticalLineTo(20.77f)
+            curveTo(18.01f, 19.86f, 21f, 16.28f, 21f, 12f)
+            curveTo(21f, 7.72f, 18.01f, 4.14f, 14f, 3.23f)
             close()
         }
     }.build()

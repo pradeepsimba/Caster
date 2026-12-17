@@ -47,6 +47,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -88,13 +89,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.addPathNodes
@@ -142,7 +147,6 @@ import mano.algo.caster.server.RemoteControl
 import mano.algo.caster.server.RemoteState
 import mano.algo.caster.server.ShareSettings
 import mano.algo.caster.tv.InstalledTvApp
-import mano.algo.caster.tv.TvApp
 import mano.algo.caster.tv.TvInput
 import mano.algo.caster.tv.TvKey
 import mano.algo.caster.tv.TvRemote
@@ -371,17 +375,6 @@ private val PlaylistIcon: ImageVector by lazy {
     ImageVector.Builder("Playlist", 24.dp, 24.dp, 24f, 24f).apply {
         addPath(
             pathData = addPathNodes("M3,10h11v2H3v-2zm0,-4h11v2H3V6zm0,8h7v2H3v-2zm13,-1v8l6,-4 -6,-4z"),
-            fill = SolidColor(Color.Black),
-        )
-    }.build()
-}
-
-private val ArchiveIcon: ImageVector by lazy {
-    ImageVector.Builder("Archive", 24.dp, 24.dp, 24f, 24f).apply {
-        addPath(
-            pathData = addPathNodes(
-                "M20,4H4C2.9,4 2,4.9 2,6V8C2,8.55 2.45,9 3,9V19C3,20.1 3.9,21 5,21H19C20.1,21 21,20.1 21,19V9C21.55,9 22,8.55 22,8V6C22,4.9 21.1,4 20,4ZM20,7.5H4V6H20V7.5ZM5,19V9H19V19H5ZM9,12H15V14H9V12Z",
-            ),
             fill = SolidColor(Color.Black),
         )
     }.build()
@@ -655,7 +648,6 @@ fun RemoteScreen(
     }
 
     val forceDevices = activeTarget == null || state is TvRemote.State.Connecting || state is TvRemote.State.NeedsPin
-    val showingDevices = forceDevices || showDevicesPanel
 
     val effectiveLowerMode = when {
         !caps.dpad && caps.numpad -> LowerMode.NUMPAD
@@ -833,102 +825,6 @@ fun RemoteScreen(
                 onRemote = onRemote,
                 onDismiss = { showPlaylistSheet = false },
             )
-        }
-    }
-}
-
-@Composable
-private fun RemoteTopBar(
-    active: RemoteTarget?,
-    multiTarget: Boolean,
-    hasPower: Boolean,
-    hasInputs: Boolean,
-    modeSwitcher: (@Composable () -> Unit)?,
-    onPower: () -> Unit,
-    onOpenInputs: () -> Unit,
-    onToggleSettings: () -> Unit,
-) {
-    val scheme = MaterialTheme.colorScheme
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = if (modeSwitcher != null) Arrangement.spacedBy(8.dp) else Arrangement.SpaceBetween,
-    ) {
-        if (modeSwitcher != null) {
-            modeSwitcher()
-        }
-
-        // Red Power button (only when device supports Power)
-        if (hasPower) {
-            Surface(
-                onClick = onPower,
-                shape = RoundedCornerShape(12.dp),
-                color = RemotePowerRed,
-                contentColor = Color.White,
-                modifier = Modifier.size(40.dp),
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(PowerIcon, contentDescription = "Power", modifier = Modifier.size(19.dp))
-                }
-            }
-        } else if (modeSwitcher == null) {
-            Spacer(Modifier.size(40.dp))
-        }
-
-        // Inputs / Device switcher
-        Surface(
-            onClick = onOpenInputs,
-            shape = RoundedCornerShape(12.dp),
-            color = scheme.surfaceContainerHigh,
-            border = BorderStroke(
-                1.dp,
-                if (active != null) LiveGreen.copy(alpha = 0.4f) else scheme.outlineVariant.copy(alpha = 0.45f),
-            ),
-            modifier = if (modeSwitcher != null) {
-                Modifier.weight(1f).height(40.dp)
-            } else {
-                Modifier.height(40.dp).widthIn(min = 156.dp, max = 216.dp)
-            },
-        ) {
-            Row(
-                modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
-            ) {
-                if (active != null) {
-                    StatusDot(color = LiveGreen, pulsing = true)
-                } else {
-                    Icon(InputPlugIcon, contentDescription = null, tint = scheme.onSurfaceVariant, modifier = Modifier.size(17.dp))
-                }
-                Text(
-                    text = when {
-                        active == null -> "Devices"
-                        multiTarget || active !is RemoteTarget.Tv || !hasInputs -> active.label
-                        else -> "Inputs"
-                    },
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = scheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
-                )
-                Icon(ChevronDownIcon, contentDescription = null, tint = scheme.onSurfaceVariant, modifier = Modifier.size(17.dp))
-            }
-        }
-
-        // Right: Devices archive button
-        Surface(
-            onClick = onToggleSettings,
-            shape = RoundedCornerShape(12.dp),
-            color = scheme.surfaceContainerHigh,
-            contentColor = scheme.onSurface,
-            border = BorderStroke(1.dp, scheme.outlineVariant.copy(alpha = 0.45f)),
-            modifier = Modifier.size(40.dp),
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(ArchiveIcon, contentDescription = "Devices", modifier = Modifier.size(19.dp))
-            }
         }
     }
 }
@@ -1762,41 +1658,235 @@ private fun AppTileButton(
     modifier: Modifier = Modifier,
 ) {
     val scheme = MaterialTheme.colorScheme
-    val lower = app.title.lowercase()
-    val isFallback = !("youtube" in lower || "netflix" in lower || "prime" in lower || "hotstar" in lower ||
-        "spotify" in lower || "xstream" in lower || "browser" in lower || "web" in lower)
+    val lower = "${app.title} ${app.id}".lowercase()
     val bg = when {
         "youtube" in lower -> Color(0xFFFFFFFF)
         "netflix" in lower -> Color(0xFF141414)
         "prime" in lower -> Color(0xFF00A8E1)
-        "hotstar" in lower -> Color(0xFF0F79E0)
+        "hotstar" in lower || "disney" in lower -> Color(0xFF0F79E0)
         "spotify" in lower -> Color(0xFF1DB954)
         "xstream" in lower -> Color(0xFFB71C1C)
-        "browser" in lower || "web" in lower -> Color(0xFF5C6BC0)
+        "plex" in lower -> Color(0xFF1F2326)
+        "twitch" in lower -> Color(0xFF9146FF)
+        "apple" in lower -> Color(0xFF1C1C1E)
+        "browser" in lower || "web" in lower || "internet" in lower -> Color(0xFF5C6BC0)
         else -> scheme.surfaceContainerHighest
-    }
-    val fg = when {
-        "youtube" in lower -> Color(0xFFFF0000)
-        isFallback -> scheme.onSurface
-        else -> Color.White
     }
 
     Surface(
         onClick = onClick,
-        modifier = modifier,
+        modifier = modifier.semantics { contentDescription = app.title },
         shape = RoundedCornerShape(14.dp),
         color = bg,
     ) {
         Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(6.dp)) {
-            Text(
-                text = app.title,
-                color = fg,
-                style = MaterialTheme.typography.labelSmall,
-                fontWeight = FontWeight.Bold,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                textAlign = TextAlign.Center,
+            TvAppIcon(app = app, lower = lower, fallbackTint = scheme.onSurface)
+        }
+    }
+}
+
+@Composable
+private fun TvAppIcon(
+    app: InstalledTvApp,
+    lower: String,
+    fallbackTint: Color,
+) {
+    when {
+        "youtube" in lower -> {
+            Canvas(modifier = Modifier.size(32.dp)) {
+                val w = size.width
+                val h = size.height * 0.72f
+                val top = (size.height - h) / 2f
+                drawRoundRect(
+                    color = Color(0xFFFF0000),
+                    topLeft = Offset(0f, top),
+                    size = Size(w, h),
+                    cornerRadius = CornerRadius(w * 0.24f, w * 0.24f),
+                )
+                val tri = Path().apply {
+                    moveTo(w * 0.40f, top + h * 0.26f)
+                    lineTo(w * 0.68f, top + h * 0.50f)
+                    lineTo(w * 0.40f, top + h * 0.74f)
+                    close()
+                }
+                drawPath(tri, color = Color.White)
+            }
+        }
+        "netflix" in lower -> {
+            Canvas(modifier = Modifier.size(28.dp)) {
+                val w = size.width
+                val h = size.height
+                val barW = w * 0.22f
+                drawRect(color = Color(0xFFB20710), topLeft = Offset(w * 0.16f, h * 0.08f), size = Size(barW, h * 0.84f))
+                drawRect(color = Color(0xFFB20710), topLeft = Offset(w * 0.62f, h * 0.08f), size = Size(barW, h * 0.84f))
+                val diag = Path().apply {
+                    moveTo(w * 0.16f, h * 0.08f)
+                    lineTo(w * 0.38f, h * 0.08f)
+                    lineTo(w * 0.84f, h * 0.92f)
+                    lineTo(w * 0.62f, h * 0.92f)
+                    close()
+                }
+                drawPath(diag, color = Color(0xFFE50914))
+            }
+        }
+        "prime" in lower -> {
+            Canvas(modifier = Modifier.size(30.dp)) {
+                val w = size.width
+                val h = size.height
+                val tri = Path().apply {
+                    moveTo(w * 0.34f, h * 0.18f)
+                    lineTo(w * 0.74f, h * 0.44f)
+                    lineTo(w * 0.34f, h * 0.66f)
+                    close()
+                }
+                drawPath(tri, color = Color.White)
+                val smile = Path().apply {
+                    moveTo(w * 0.18f, h * 0.76f)
+                    quadraticTo(w * 0.50f, h * 0.94f, w * 0.82f, h * 0.74f)
+                }
+                drawPath(
+                    path = smile,
+                    color = Color.White,
+                    style = Stroke(width = w * 0.09f, cap = StrokeCap.Round),
+                )
+            }
+        }
+        "hotstar" in lower || "disney" in lower -> {
+            Canvas(modifier = Modifier.size(30.dp)) {
+                val cx = size.width / 2f
+                val cy = size.height / 2f
+                val arc = Path().apply {
+                    moveTo(size.width * 0.14f, cy * 1.15f)
+                    quadraticTo(cx, size.height * 0.12f, size.width * 0.86f, cy * 1.05f)
+                }
+                drawPath(
+                    path = arc,
+                    color = Color(0xFFFACC15),
+                    style = Stroke(width = size.width * 0.09f, cap = StrokeCap.Round),
+                )
+                drawLine(
+                    color = Color.White,
+                    start = Offset(cx, size.height * 0.40f),
+                    end = Offset(cx, size.height * 0.78f),
+                    strokeWidth = size.width * 0.10f,
+                    cap = StrokeCap.Round,
+                )
+                drawLine(
+                    color = Color.White,
+                    start = Offset(size.width * 0.31f, size.height * 0.59f),
+                    end = Offset(size.width * 0.69f, size.height * 0.59f),
+                    strokeWidth = size.width * 0.10f,
+                    cap = StrokeCap.Round,
+                )
+            }
+        }
+        "spotify" in lower -> {
+            Canvas(modifier = Modifier.size(28.dp)) {
+                val w = size.width
+                val h = size.height
+                val stroke = Stroke(width = w * 0.11f, cap = StrokeCap.Round)
+                listOf(0.32f to 0.14f, 0.52f to 0.18f, 0.72f to 0.22f).forEach { (y, inset) ->
+                    val wave = Path().apply {
+                        moveTo(w * inset, h * y)
+                        quadraticTo(w * 0.50f, h * (y - 0.12f), w * (1f - inset), h * (y + 0.04f))
+                    }
+                    drawPath(wave, color = Color.White, style = stroke)
+                }
+            }
+        }
+        "xstream" in lower -> {
+            Canvas(modifier = Modifier.size(28.dp)) {
+                val w = size.width
+                val h = size.height
+                val s = Stroke(width = w * 0.14f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                drawLine(Color.White, Offset(w * 0.22f, h * 0.22f), Offset(w * 0.78f, h * 0.78f), strokeWidth = s.width, cap = StrokeCap.Round)
+                drawLine(Color.White, Offset(w * 0.78f, h * 0.22f), Offset(w * 0.22f, h * 0.78f), strokeWidth = s.width, cap = StrokeCap.Round)
+            }
+        }
+        "plex" in lower -> {
+            Canvas(modifier = Modifier.size(28.dp)) {
+                val w = size.width
+                val h = size.height
+                val chevron = Path().apply {
+                    moveTo(w * 0.30f, h * 0.20f)
+                    lineTo(w * 0.72f, h * 0.50f)
+                    lineTo(w * 0.30f, h * 0.80f)
+                    lineTo(w * 0.48f, h * 0.50f)
+                    close()
+                }
+                drawPath(chevron, color = Color(0xFFE5A00D))
+            }
+        }
+        "twitch" in lower -> {
+            Canvas(modifier = Modifier.size(28.dp)) {
+                val w = size.width
+                val h = size.height
+                drawRoundRect(
+                    color = Color.White,
+                    topLeft = Offset(w * 0.16f, h * 0.14f),
+                    size = Size(w * 0.68f, h * 0.62f),
+                    cornerRadius = CornerRadius(w * 0.12f, w * 0.12f),
+                )
+                drawRect(Color(0xFF9146FF), Offset(w * 0.40f, h * 0.30f), Size(w * 0.08f, h * 0.24f))
+                drawRect(Color(0xFF9146FF), Offset(w * 0.58f, h * 0.30f), Size(w * 0.08f, h * 0.24f))
+            }
+        }
+        "browser" in lower || "web" in lower || "internet" in lower -> {
+            Icon(
+                imageVector = WebGlobeIcon,
+                contentDescription = null,
+                tint = Color.White,
+                modifier = Modifier.size(26.dp),
             )
+        }
+        "setting" in lower -> {
+            Icon(
+                imageVector = Icons.Default.Settings,
+                contentDescription = null,
+                tint = fallbackTint,
+                modifier = Modifier.size(26.dp),
+            )
+        }
+        "live" in lower || "tv" in lower && "apple" !in lower -> {
+            Icon(
+                imageVector = LiveTvIcon,
+                contentDescription = null,
+                tint = fallbackTint,
+                modifier = Modifier.size(26.dp),
+            )
+        }
+        "video" in lower || "player" in lower || "vlc" in lower || "kodi" in lower ||
+            "cinema" in lower || "stream" in lower || "apple" in lower -> {
+            Icon(
+                imageVector = Icons.Default.PlayArrow,
+                contentDescription = null,
+                tint = if ("apple" in lower) Color.White else fallbackTint,
+                modifier = Modifier.size(28.dp),
+            )
+        }
+        else -> {
+            val initials = app.title
+                .trim()
+                .split(Regex("\\s+"))
+                .filter { it.isNotEmpty() }
+                .take(2)
+                .joinToString("") { it.first().uppercaseChar().toString() }
+                .ifEmpty { "?" }
+            Surface(
+                shape = CircleShape,
+                color = fallbackTint.copy(alpha = 0.14f),
+                modifier = Modifier.size(34.dp),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Text(
+                        text = initials,
+                        color = fallbackTint,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                    )
+                }
+            }
         }
     }
 }
@@ -2691,23 +2781,23 @@ private fun PlaylistSheetOverlay(
                 }
             }
 
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(260.dp)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                if (target is RemoteTarget.Cast && editingCastQueue) {
-                    val list = sharedVideos
-                    if (list == null) {
-                        Box(modifier = Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
-                            CircularProgressIndicator(modifier = Modifier.size(24.dp), color = scheme.primary)
-                        }
-                    } else if (list.isEmpty()) {
+            if (target is RemoteTarget.Cast && editingCastQueue) {
+                val list = sharedVideos
+                if (list == null) {
+                    Box(modifier = Modifier.fillMaxWidth().height(260.dp), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(modifier = Modifier.size(24.dp), color = scheme.primary)
+                    }
+                } else if (list.isEmpty()) {
+                    Box(modifier = Modifier.fillMaxWidth().height(260.dp)) {
                         Text("No shared videos found.", style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant)
-                    } else {
-                        list.forEach { video ->
+                    }
+                } else {
+                    androidx.compose.foundation.lazy.LazyColumn(
+                        modifier = Modifier.fillMaxWidth().height(260.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        items(list.size, key = { list[it].id }, contentType = { "playlist_row" }) { idx ->
+                            val video = list[idx]
                             val checked = video.id in selectedCastIds
                             PlaylistRow(
                                 title = video.name,
@@ -2718,8 +2808,14 @@ private fun PlaylistSheetOverlay(
                             )
                         }
                     }
-                } else if (target is RemoteTarget.Cast && castPlaylist.isNotEmpty()) {
-                    castPlaylist.forEachIndexed { idx, item ->
+                }
+            } else if (target is RemoteTarget.Cast && castPlaylist.isNotEmpty()) {
+                androidx.compose.foundation.lazy.LazyColumn(
+                    modifier = Modifier.fillMaxWidth().height(260.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    items(castPlaylist.size, key = { idx -> "${castPlaylist[idx].id}_$idx" }, contentType = { "playlist_row" }) { idx ->
+                        val item = castPlaylist[idx]
                         PlaylistRow(
                             title = item.name,
                             active = idx == castIndex,
@@ -2729,21 +2825,29 @@ private fun PlaylistSheetOverlay(
                             },
                         )
                     }
-                } else {
-                    val list = sharedVideos
-                    if (list == null) {
-                        Box(modifier = Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
-                            CircularProgressIndicator(modifier = Modifier.size(24.dp), color = scheme.primary)
-                        }
-                    } else if (list.isEmpty()) {
+                }
+            } else {
+                val list = sharedVideos
+                if (list == null) {
+                    Box(modifier = Modifier.fillMaxWidth().height(260.dp), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(modifier = Modifier.size(24.dp), color = scheme.primary)
+                    }
+                } else if (list.isEmpty()) {
+                    Box(modifier = Modifier.fillMaxWidth().height(260.dp)) {
                         Text("No shared videos found.", style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant)
-                    } else {
-                        val currentTitle = when (target) {
-                            is RemoteTarget.Web -> target.remote.title
-                            is RemoteTarget.Cast -> target.state.title.orEmpty()
-                            else -> ""
-                        }
-                        list.forEach { video ->
+                    }
+                } else {
+                    val currentTitle = when (target) {
+                        is RemoteTarget.Web -> target.remote.title
+                        is RemoteTarget.Cast -> target.state.title.orEmpty()
+                        else -> ""
+                    }
+                    androidx.compose.foundation.lazy.LazyColumn(
+                        modifier = Modifier.fillMaxWidth().height(260.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        items(list.size, key = { list[it].id }, contentType = { "playlist_row" }) { idx ->
+                            val video = list[idx]
                             val active = currentTitle.isNotBlank() && video.name == currentTitle
                             PlaylistRow(
                                 title = video.name,
@@ -3594,7 +3698,6 @@ private fun DevicesPanel(
     val pinLength = if (androidTvCode) 6 else 4
     var pin by rememberSaveable(needsPin != null) { mutableStateOf("") }
 
-    val primaryTv = saved.firstOrNull() ?: if (savedHost.isNotBlank()) TvRemote.SavedTv(savedHost, null, null) else null
     var showManualDialog by rememberSaveable { mutableStateOf(false) }
     var manualHost by rememberSaveable { mutableStateOf(savedHost) }
 

@@ -1,0 +1,9 @@
+{
+  "name": "Caster Media Player",
+  "short_name": "Caster",
+  "description": "Stream videos, photos, music, and live mirror from your phone over Wi-Fi.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0b0e14",
+  "theme_color": "#4f46e5"
+}

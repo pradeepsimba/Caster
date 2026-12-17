@@ -26,6 +26,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -109,18 +110,32 @@ fun TelnetScreen(
                     }
                 }
                 is TelnetSession.State.Connected -> {
-                    val scroll = rememberScrollState()
-                    val text = remember(snapshot) {
-                        snapshot.lines.joinToString("\n") { it.asString().trimEnd() }
+                    val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+                    LaunchedEffect(snapshot.lines.size) {
+                        if (snapshot.lines.isNotEmpty()) {
+                            listState.scrollToItem(snapshot.lines.lastIndex)
+                        }
                     }
-                    Text(
-                        text = text,
-                        color = Color(0xFFE5E7EB),
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 12.sp,
-                        lineHeight = 16.sp,
-                        modifier = Modifier.fillMaxSize().verticalScroll(scroll),
-                    )
+                    androidx.compose.foundation.lazy.LazyColumn(
+                        state = listState,
+                        modifier = Modifier.fillMaxSize(),
+                    ) {
+                        items(
+                            count = snapshot.lines.size,
+                            contentType = { "telnet_line" },
+                        ) { idx ->
+                            val lineText = remember(snapshot.lines[idx]) {
+                                snapshot.lines[idx].asString().trimEnd()
+                            }
+                            Text(
+                                text = lineText,
+                                color = Color(0xFFE5E7EB),
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 12.sp,
+                                lineHeight = 16.sp,
+                            )
+                        }
+                    }
                 }
                 TelnetSession.State.Idle -> Unit
             }

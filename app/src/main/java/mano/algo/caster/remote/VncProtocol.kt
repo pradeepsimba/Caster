@@ -15,7 +15,6 @@ import javax.crypto.spec.SecretKeySpec
 object VncProtocol {
     const val CLIENT_VERSION = "RFB 003.008\n"
 
-    const val SEC_INVALID = 0
     const val SEC_NONE = 1
     const val SEC_VNC_AUTH = 2
 
@@ -141,5 +140,4 @@ object VncProtocol {
     }
 
     fun readInt(dis: DataInputStream): Int = dis.readInt()
-    fun readUShort(dis: DataInputStream): Int = dis.readUnsignedShort()
 }

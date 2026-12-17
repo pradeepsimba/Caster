@@ -2,18 +2,11 @@ package mano.algo.caster.remote
 
 import android.content.Context
 import android.content.SharedPreferences
-import android.security.keystore.KeyGenParameterSpec
-import android.security.keystore.KeyProperties
-import android.util.Base64
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import java.security.KeyStore
+import mano.algo.caster.security.SecretBox
 import java.util.UUID
-import javax.crypto.Cipher
-import javax.crypto.KeyGenerator
-import javax.crypto.SecretKey
-import javax.crypto.spec.GCMParameterSpec
 
 /** Supported remote connection protocols. */
 enum class RemoteProtocol(val label: String, val defaultPort: Int) {
@@ -23,6 +16,7 @@ enum class RemoteProtocol(val label: String, val defaultPort: Int) {
     TELNET("Telnet / Raw", 23),
     WEBDAV("WebDAV", 8080),
     FTP("FTP (Files)", 21),
+    SMB("SMB (Windows Share)", 445),
 }
 
 /** Authentication mechanism for a remote profile. */
@@ -51,7 +45,6 @@ data class ConnectionProfile(
     val rdpHeight: Int = 1080,
     val lastConnectedMs: Long = 0L,
     val macAddress: String = "",
-    val sshTunnels: String = "",
     val useHttps: Boolean = false,
 ) {
     fun displayTitle(): String = name.ifBlank { "$username@$host" }
@@ -97,7 +90,7 @@ internal object ConnectionCodec {
                 p.rdpHeight.toString(),
                 p.lastConnectedMs.toString(),
                 escape(p.macAddress),
-                escape(p.sshTunnels),
+                "",
                 p.useHttps.toString(),
             ).joinToString(FIELD_SEP.toString())
         }
@@ -126,7 +119,6 @@ internal object ConnectionCodec {
                 rdpHeight = parts[12].toIntOrNull()?.coerceIn(480, 2160) ?: 1080,
                 lastConnectedMs = parts[13].toLongOrNull() ?: 0L,
                 macAddress = if (parts.size > 14) unescape(parts[14]) else "",
-                sshTunnels = if (parts.size > 15) unescape(parts[15]) else "",
                 useHttps = if (parts.size > 16) parts[16].toBooleanStrictOrNull() ?: false else false,
             )
         }
@@ -156,57 +148,6 @@ internal object ConnectionCodec {
             }
         }
         return sb.toString()
-    }
-}
-
-/**
- * Encrypts and decrypts profile payloads using a non-exportable AES-256-GCM key in Android Keystore.
- */
-internal object SecretBox {
-    private const val KEY_ALIAS = "caster_remote_profiles_key"
-    private const val KEYSTORE = "AndroidKeyStore"
-    private const val TRANSFORMATION = "AES/GCM/NoPadding"
-    private const val IV_BYTES = 12
-    private const val TAG_BITS = 128
-
-    fun encrypt(plaintext: String): String {
-        val key = getOrCreateKey()
-        val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.ENCRYPT_MODE, key)
-        val iv = cipher.iv
-        val ciphertext = cipher.doFinal(plaintext.toByteArray(Charsets.UTF_8))
-        val combined = ByteArray(iv.size + ciphertext.size)
-        System.arraycopy(iv, 0, combined, 0, iv.size)
-        System.arraycopy(ciphertext, 0, combined, iv.size, ciphertext.size)
-        return Base64.encodeToString(combined, Base64.NO_WRAP)
-    }
-
-    fun decrypt(encoded: String): String {
-        val combined = Base64.decode(encoded, Base64.NO_WRAP)
-        if (combined.size <= IV_BYTES) return ""
-        val iv = combined.copyOfRange(0, IV_BYTES)
-        val ciphertext = combined.copyOfRange(IV_BYTES, combined.size)
-        val key = getOrCreateKey()
-        val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(TAG_BITS, iv))
-        return String(cipher.doFinal(ciphertext), Charsets.UTF_8)
-    }
-
-    private fun getOrCreateKey(): SecretKey {
-        val ks = KeyStore.getInstance(KEYSTORE).apply { load(null) }
-        (ks.getKey(KEY_ALIAS, null) as? SecretKey)?.let { return it }
-        val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE)
-        generator.init(
-            KeyGenParameterSpec.Builder(
-                KEY_ALIAS,
-                KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
-            )
-                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-                .setKeySize(256)
-                .build(),
-        )
-        return generator.generateKey()
     }
 }
 

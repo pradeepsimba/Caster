@@ -1,5 +1,12 @@
 package mano.algo.caster.ui
 
+import android.content.Context
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -26,8 +33,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
@@ -35,11 +44,16 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -47,6 +61,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -57,779 +72,22 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import mano.algo.caster.remote.SshSession
 import java.util.Locale
 import kotlin.math.roundToInt
-
-enum class QuickPreset(
-    val label: String,
-    val command: String,
-    val description: String,
-) {
-    SYSTEM_INFO(
-        label = "System Info",
-        command = "echo \"===CPUSTAT===\"; if [ -r /proc/stat ]; then head -n1 /proc/stat; fi; echo \"===OS===\"; (grep -E '^PRETTY_NAME=' /etc/os-release 2>/dev/null || sw_vers 2>/dev/null); echo \"===UNAME===\"; uname -n; uname -s; uname -r; uname -m; echo \"===CPU===\"; (nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null); echo \"===UPTIME===\"; uptime 2>/dev/null; echo \"===MEM===\"; (free -m 2>/dev/null || free -h 2>/dev/null); echo \"===DISK===\"; (df -P -k 2>/dev/null || df -k 2>/dev/null); echo \"===CPUSTAT===\"; if [ -r /proc/stat ]; then (sleep 0.15 2>/dev/null || sleep 1); head -n1 /proc/stat; else top -l 1 -n 0 2>/dev/null | grep -i \"CPU usage\"; fi",
-        description = "OS, overall usage, CPU, memory & disk",
-    ),
-    DISK_SPACE(
-        label = "Disk Space",
-        command = "df -P -k 2>/dev/null || df -k 2>/dev/null",
-        description = "Mounted filesystems & visual folder/file usage",
-    ),
-    DOCKER(
-        label = "Docker",
-        command = "T=\$(mktemp 2>/dev/null || echo /tmp/.caster_ps_\$\$); docker ps -a --size --format '{{.Names}}\\t{{.Image}}\\t{{.Status}}\\t{{.State}}\\t{{.Ports}}\\t{{.Size}}\\t{{.ID}}' >\"\$T\" 2>&1 & P=\$!; S=\$(docker stats --no-stream --format '{{.Name}}\\t{{.CPUPerc}}\\t{{.MemUsage}}\\t{{.MemPerc}}\\t{{.NetIO}}\\t{{.BlockIO}}\\t{{.PIDs}}' 2>/dev/null); wait \$P; echo \"===PS===\"; cat \"\$T\" 2>/dev/null; rm -f \"\$T\"; echo \"===STATS===\"; [ -n \"\$S\" ] && printf '%s\\n' \"\$S\"",
-        description = "Containers, CPU, memory, disk, I/O & actions",
-    ),
-    SERVICES(
-        label = "Services",
-        command = "if command -v systemctl >/dev/null 2>&1; then echo \"===SYSTEMCTL===\"; systemctl list-units --type=service --state=failed,running --no-pager --no-legend --plain 2>&1 | head -n 50; else echo \"===SERVICE===\"; service --status-all 2>&1 | head -n 40; fi",
-        description = "Failed & active system services",
-    ),
-    TOP_CPU(
-        label = "Top CPU",
-        command = "(ps aux --sort=-%cpu 2>/dev/null || ps aux -r 2>/dev/null || ps aux 2>/dev/null) | head -n 16",
-        description = "Highest CPU & memory processes",
-    ),
-    PORTS(
-        label = "Ports",
-        command = "(ss -tulpn 2>/dev/null || netstat -tulpn 2>/dev/null) | head -n 35",
-        description = "Listening TCP/UDP sockets & processes",
-    ),
-}
-
-// ---------------------------------------------------------------------------
-// Structured data models
-// ---------------------------------------------------------------------------
-
-data class QuickSystemInfo(
-    val hostname: String = "",
-    val osName: String = "",
-    val kernel: String = "",
-    val arch: String = "",
-    val cpuCores: String = "",
-    val cpuUsagePercent: Float? = null,
-    val uptime: String = "",
-    val users: String = "",
-    val loadAverages: List<String> = emptyList(),
-    val memTotalMb: Long? = null,
-    val memUsedMb: Long? = null,
-    val memAvailMb: Long? = null,
-    val swapTotalMb: Long? = null,
-    val swapUsedMb: Long? = null,
-    val rawMemFallback: String? = null,
-    val diskTotalKb: Long? = null,
-    val diskUsedKb: Long? = null,
-    val diskAvailKb: Long? = null,
-    val diskUsedPercent: Int? = null,
-)
-
-data class QuickDiskEntry(
-    val filesystem: String,
-    val mountPoint: String,
-    val totalKb: Long,
-    val usedKb: Long,
-    val availKb: Long,
-    val usedPercent: Int,
-    val isVirtual: Boolean,
-)
-
-data class QuickPathUsageEntry(
-    val path: String,
-    val name: String,
-    val sizeKb: Long,
-)
-
-sealed interface QuickPathUsageResult {
-    data class Success(
-        val targetPath: String,
-        val isDirectory: Boolean,
-        val totalKb: Long,
-        val children: List<QuickPathUsageEntry>,
-    ) : QuickPathUsageResult
-    data class Error(val message: String) : QuickPathUsageResult
-}
-
-data class QuickBrowseEntry(
-    val name: String,
-    val isDirectory: Boolean,
-)
-
-data class QuickBrowseResult(
-    val currentPath: String,
-    val entries: List<QuickBrowseEntry>,
-    val error: String? = null,
-)
-
-data class QuickDockerContainer(
-    val name: String,
-    val image: String,
-    val status: String,
-    val state: String,
-    val ports: List<String>,
-    val id: String = "",
-    val diskSize: String = "",
-    val cpuPercent: String = "",
-    val memUsage: String = "",
-    val memPercent: String = "",
-    val netIo: String = "",
-    val blockIo: String = "",
-    val pids: String = "",
-)
-
-sealed interface QuickDockerResult {
-    data class Containers(val items: List<QuickDockerContainer>) : QuickDockerResult
-    data class Error(val message: String) : QuickDockerResult
-}
-
-data class QuickServiceEntry(
-    val name: String,
-    val status: String,
-    val isFailed: Boolean,
-    val isRunning: Boolean,
-    val description: String = "",
-)
-
-sealed interface QuickServicesResult {
-    data class Services(val items: List<QuickServiceEntry>) : QuickServicesResult
-    data class Error(val message: String) : QuickServicesResult
-}
-
-data class QuickProcessEntry(
-    val pid: String,
-    val user: String,
-    val cpuPercent: Float,
-    val memPercent: Float,
-    val rssKb: Long,
-    val stat: String,
-    val shortName: String,
-    val command: String,
-)
-
-data class QuickPortEntry(
-    val protocol: String,
-    val state: String,
-    val address: String,
-    val port: String,
-    val process: String,
-)
-
-// ---------------------------------------------------------------------------
-// Parsers
-// ---------------------------------------------------------------------------
-
-internal fun parseCpuUsage(lines: List<String>): Float? {
-    val statLines = lines.filter { it.startsWith("cpu ") || it.startsWith("cpu\t") }
-    if (statLines.size >= 2) {
-        fun parseStat(line: String): Pair<Long, Long>? {
-            val nums = line.split(Regex("\\s+")).drop(1).mapNotNull { it.toLongOrNull() }
-            if (nums.size < 4) return null
-            val total = nums.sum()
-            val idle = nums[3] + (nums.getOrNull(4) ?: 0L)
-            return total to idle
-        }
-        val first = parseStat(statLines[0])
-        val second = parseStat(statLines[1])
-        if (first != null && second != null) {
-            val deltaTotal = second.first - first.first
-            val deltaIdle = second.second - first.second
-            if (deltaTotal > 0) {
-                return (((deltaTotal - deltaIdle) * 100.0) / deltaTotal).toFloat().coerceIn(0f, 100f)
-            }
-        }
-    }
-    // macOS fallback: "CPU usage: 12.34% user, 5.67% sys, 81.99% idle"
-    val macLine = lines.firstOrNull { it.contains("CPU usage", ignoreCase = true) }
-    if (macLine != null) {
-        val idleMatch = Regex("""(\d+(?:\.\d+)?)%\s*idle""", RegexOption.IGNORE_CASE).find(macLine)
-        val idlePct = idleMatch?.groupValues?.getOrNull(1)?.toFloatOrNull()
-        if (idlePct != null) {
-            return (100f - idlePct).coerceIn(0f, 100f)
-        }
-    }
-    return null
-}
-
-private fun parseSections(raw: String, trimLines: Boolean = true): Map<String, List<String>> {
-    val sections = mutableMapOf<String, MutableList<String>>()
-    var currentSection = ""
-    raw.lines().forEach { line ->
-        val value = if (trimLines) line.trim() else line.trimEnd('\r')
-        val marker = value.trim()
-        if (marker.startsWith("===") && marker.endsWith("===") && marker.length > 6) {
-            currentSection = marker.removeSurrounding("===")
-            sections.getOrPut(currentSection) { mutableListOf() }
-        } else if (value.isNotEmpty()) {
-            sections.getOrPut(currentSection) { mutableListOf() }.add(value)
-        }
-    }
-    return sections
-}
-
-internal fun parseSystemInfo(raw: String): QuickSystemInfo {
-    val sections = parseSections(raw)
-
-    val osLines = sections["OS"].orEmpty()
-    val prettyOs = osLines.firstOrNull { it.startsWith("PRETTY_NAME=") }
-        ?.substringAfter("PRETTY_NAME=")
-        ?.trim('"', '\'')
-        ?: osLines.joinToString(" ").ifBlank { "" }
-
-    val unameLines = sections["UNAME"].orEmpty()
-    val hostname = unameLines.getOrNull(0).orEmpty()
-    val kernelName = unameLines.getOrNull(1).orEmpty()
-    val kernelRelease = unameLines.getOrNull(2).orEmpty()
-    val arch = unameLines.getOrNull(3).orEmpty()
-
-    val cpuCores = sections["CPU"].orEmpty().firstOrNull()?.toIntOrNull()?.toString().orEmpty()
-    val cpuUsagePercent = parseCpuUsage(sections["CPUSTAT"].orEmpty())
-
-    val uptimeLine = sections["UPTIME"].orEmpty().firstOrNull().orEmpty()
-    var uptimeStr = ""
-    var usersStr = ""
-    val loadList = mutableListOf<String>()
-    if (uptimeLine.isNotEmpty()) {
-        val loadMatch = Regex("""load averages?:\s*(.+)$""", RegexOption.IGNORE_CASE).find(uptimeLine)
-        if (loadMatch != null) {
-            loadList.addAll(
-                loadMatch.groupValues[1]
-                    .split(',', ' ')
-                    .map { it.trim() }
-                    .filter { it.isNotEmpty() }
-                    .take(3)
-            )
-        }
-        val beforeLoad = uptimeLine.substringBefore("load average").trimEnd(',', ' ')
-        val usersMatch = Regex("""(\d+\s+users?)""", RegexOption.IGNORE_CASE).find(beforeLoad)
-        if (usersMatch != null) {
-            usersStr = usersMatch.groupValues[1]
-        }
-        val upMatch = Regex("""\bup\s+(.+?)(?:,\s*\d+\s+users?|$)""", RegexOption.IGNORE_CASE).find(beforeLoad)
-        if (upMatch != null) {
-            uptimeStr = upMatch.groupValues[1].trim().trimEnd(',')
-        }
-    }
-
-    val memLines = sections["MEM"].orEmpty()
-    var memTotal: Long? = null
-    var memUsed: Long? = null
-    var memAvail: Long? = null
-    var swapTotal: Long? = null
-    var swapUsed: Long? = null
-    memLines.forEach { line ->
-        val cols = line.split(Regex("\\s+"))
-        when {
-            cols.firstOrNull()?.startsWith("Mem:", ignoreCase = true) == true && cols.size >= 3 -> {
-                memTotal = cols.getOrNull(1)?.toLongOrNull()
-                memUsed = cols.getOrNull(2)?.toLongOrNull()
-                memAvail = cols.getOrNull(6)?.toLongOrNull() ?: cols.getOrNull(3)?.toLongOrNull()
-            }
-            cols.firstOrNull()?.startsWith("Swap:", ignoreCase = true) == true && cols.size >= 3 -> {
-                swapTotal = cols.getOrNull(1)?.toLongOrNull()
-                swapUsed = cols.getOrNull(2)?.toLongOrNull()
-            }
-        }
-    }
-
-    val fallbackMem = if (memTotal == null && memLines.isNotEmpty()) memLines.joinToString("\n") else null
-
-    val diskLines = sections["DISK"].orEmpty()
-    val diskEntries = if (diskLines.isNotEmpty()) parseDiskSpace(diskLines.joinToString("\n")) else emptyList()
-    val physicalDisks = diskEntries
-        .filter { !it.isVirtual }
-        .distinctBy { it.filesystem }
-        .ifEmpty { diskEntries.filter { it.mountPoint == "/" } }
-        .ifEmpty { diskEntries }
-    val diskTotalKb = if (physicalDisks.isNotEmpty()) physicalDisks.sumOf { it.totalKb } else null
-    val diskUsedKb = if (physicalDisks.isNotEmpty()) physicalDisks.sumOf { it.usedKb } else null
-    val diskAvailKb = if (physicalDisks.isNotEmpty()) physicalDisks.sumOf { it.availKb } else null
-    val diskUsedPercent = if (diskTotalKb != null && diskUsedKb != null && diskTotalKb > 0L) {
-        ((diskUsedKb * 100.0) / diskTotalKb).roundToInt().coerceIn(0, 100)
-    } else if (diskTotalKb != null) {
-        0
-    } else {
-        null
-    }
-
-    return QuickSystemInfo(
-        hostname = hostname,
-        osName = prettyOs.ifBlank { kernelName },
-        kernel = listOf(kernelName, kernelRelease).filter { it.isNotBlank() }.joinToString(" "),
-        arch = arch,
-        cpuCores = cpuCores,
-        cpuUsagePercent = cpuUsagePercent,
-        uptime = uptimeStr,
-        users = usersStr,
-        loadAverages = loadList,
-        memTotalMb = memTotal,
-        memUsedMb = memUsed,
-        memAvailMb = memAvail,
-        swapTotalMb = swapTotal,
-        swapUsedMb = swapUsed,
-        rawMemFallback = fallbackMem,
-        diskTotalKb = diskTotalKb,
-        diskUsedKb = diskUsedKb,
-        diskAvailKb = diskAvailKb,
-        diskUsedPercent = diskUsedPercent,
-    )
-}
-
-internal fun parseDiskSpace(raw: String): List<QuickDiskEntry> {
-    val virtualFs = setOf(
-        "tmpfs", "devtmpfs", "udev", "devfs", "efivarfs", "squashfs", "overlay", "none",
-        "shm", "cgroup", "cgroup2", "pstore", "securityfs", "debugfs", "tracefs",
-        "fusectl", "configfs", "binfmt_misc", "mqueue", "hugetlbfs", "rpc_pipefs",
-    )
-    val entries = mutableListOf<QuickDiskEntry>()
-    raw.lines().drop(1).forEach { line ->
-        val trimmed = line.trim()
-        if (trimmed.isEmpty()) return@forEach
-        val match = Regex("""^(\S+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)%?\s+(.+)$""").find(trimmed)
-            ?: return@forEach
-        val fs = match.groupValues[1]
-        val total = match.groupValues[2].toLongOrNull() ?: 0L
-        val used = match.groupValues[3].toLongOrNull() ?: 0L
-        val avail = match.groupValues[4].toLongOrNull() ?: 0L
-        val pct = match.groupValues[5].toIntOrNull()
-            ?: if (total > 0) ((used * 100.0) / total).roundToInt() else 0
-        val mount = match.groupValues[6].trim()
-        val isVirt = fs.lowercase(Locale.US) in virtualFs ||
-            mount.startsWith("/sys") ||
-            mount.startsWith("/proc") ||
-            mount.startsWith("/dev") ||
-            mount.startsWith("/run")
-        entries += QuickDiskEntry(
-            filesystem = fs,
-            mountPoint = mount,
-            totalKb = total,
-            usedKb = used,
-            availKb = avail,
-            usedPercent = pct.coerceIn(0, 100),
-            isVirtual = isVirt,
-        )
-    }
-    return entries.sortedWith(compareBy<QuickDiskEntry> { it.isVirtual }.thenBy { it.mountPoint })
-}
-
-internal fun resolveSshPath(path: String): String {
-    val trimmed = path.trim()
-    return when {
-        trimmed.isEmpty() || trimmed == "~" -> "\"\$HOME\""
-        trimmed.startsWith("~/") -> "\"\$HOME/\"${shellQuote(trimmed.removePrefix("~/"))}"
-        else -> shellQuote(trimmed)
-    }
-}
-
-internal fun buildPathUsageCommand(path: String): String {
-    val target = resolveSshPath(path)
-    return "TARGET=$target; " +
-        "if [ ! -e \"\$TARGET\" ]; then echo \"===ERR===\"; echo \"Path not found: \$TARGET\"; " +
-        "else echo \"===PATH===\"; (cd \"\$TARGET\" 2>/dev/null && pwd || echo \"\$TARGET\"); " +
-        "echo \"===TYPE===\"; if [ -d \"\$TARGET\" ]; then echo \"dir\"; else echo \"file\"; fi; " +
-        "echo \"===TOTAL===\"; du -sk \"\$TARGET\" 2>&1; " +
-        "if [ -d \"\$TARGET\" ]; then echo \"===CHILDREN===\"; (du -k -d 1 \"\$TARGET\" 2>/dev/null || du -sk \"\$TARGET\"/* 2>/dev/null) | sort -rn | head -n 40; fi; fi"
-}
-
-internal fun parsePathUsage(raw: String, requestedPath: String): QuickPathUsageResult {
-    val sections = parseSections(raw)
-
-    val errLines = sections["ERR"].orEmpty()
-    if (errLines.isNotEmpty()) {
-        return QuickPathUsageResult.Error(errLines.joinToString("\n"))
-    }
-
-    val resolvedPath = sections["PATH"].orEmpty().firstOrNull()?.ifBlank { null }
-        ?: requestedPath.trim().ifBlank { "~" }
-    val isDir = sections["TYPE"].orEmpty().firstOrNull()?.equals("dir", ignoreCase = true) ?: false
-
-    fun parseDuLine(line: String): Pair<Long, String>? {
-        val match = Regex("""^(\d+)\s+(.+)$""").find(line.trim()) ?: return null
-        val kb = match.groupValues[1].toLongOrNull() ?: return null
-        val p = match.groupValues[2].trim()
-        return kb to p
-    }
-
-    val totalLines = sections["TOTAL"].orEmpty()
-    val totalParsed = totalLines.firstNotNullOfOrNull { parseDuLine(it) }
-    if (totalParsed == null) {
-        val fallbackErr = totalLines.joinToString("\n").ifBlank { raw.trim().ifBlank { "Unable to read disk usage." } }
-        return QuickPathUsageResult.Error(fallbackErr)
-    }
-
-    val totalKb = totalParsed.first
-    val targetCanonical = resolvedPath.trimEnd('/').ifEmpty { "/" }
-    val children = sections["CHILDREN"].orEmpty()
-        .mapNotNull { parseDuLine(it) }
-        .filter { (_, p) ->
-            val clean = p.trimEnd('/').ifEmpty { "/" }
-            clean != targetCanonical && clean != "." && clean != totalParsed.second.trimEnd('/').ifEmpty { "/" }
-        }
-        .map { (kb, p) ->
-            val clean = p.trimEnd('/')
-            val name = clean.substringAfterLast('/').ifBlank { clean }
-            QuickPathUsageEntry(
-                path = p,
-                name = name,
-                sizeKb = kb,
-            )
-        }
-        .sortedByDescending { it.sizeKb }
-
-    return QuickPathUsageResult.Success(
-        targetPath = resolvedPath,
-        isDirectory = isDir,
-        totalKb = totalKb,
-        children = children,
-    )
-}
-
-internal fun buildBrowseDirCommand(path: String): String {
-    val target = resolveSshPath(path)
-    return "TARGET=$target; " +
-        "if [ -d \"\$TARGET\" ]; then cd \"\$TARGET\" 2>/dev/null && echo \"===PWD===\" && pwd && echo \"===LS===\" && ls -1Ap 2>/dev/null | head -n 120; " +
-        "else echo \"===ERR===\"; echo \"Not a directory: \$TARGET\"; fi"
-}
-
-internal fun parseBrowseDir(raw: String): QuickBrowseResult {
-    val sections = parseSections(raw, trimLines = false)
-
-    val err = sections["ERR"].orEmpty()
-    if (err.isNotEmpty()) {
-        return QuickBrowseResult(currentPath = "", entries = emptyList(), error = err.joinToString("\n"))
-    }
-
-    val pwd = sections["PWD"].orEmpty().firstOrNull()?.trim().orEmpty()
-    val entries = sections["LS"].orEmpty()
-        .mapNotNull { rawName ->
-            val trimmed = rawName.trim()
-            if (trimmed.isEmpty() || trimmed == "./" || trimmed == "../") return@mapNotNull null
-            val isDir = trimmed.endsWith("/")
-            val name = if (isDir) trimmed.dropLast(1) else trimmed
-            if (name.isEmpty()) return@mapNotNull null
-            QuickBrowseEntry(name = name, isDirectory = isDir)
-        }
-        .sortedWith(compareByDescending<QuickBrowseEntry> { it.isDirectory }.thenBy { it.name.lowercase(Locale.US) })
-
-    return QuickBrowseResult(currentPath = pwd, entries = entries)
-}
-
-private data class DockerStatsRow(
-    val cpuPercent: String,
-    val memUsage: String,
-    val memPercent: String,
-    val netIo: String,
-    val blockIo: String,
-    val pids: String,
-)
-
-internal fun parseDocker(raw: String): QuickDockerResult {
-    val rawLines = raw.lines().map { it.trim() }.filter { it.isNotEmpty() }
-    if (rawLines.isEmpty() || (rawLines.size == 1 && rawLines[0] == "(no output)")) {
-        return QuickDockerResult.Containers(emptyList())
-    }
-
-    val hasSections = rawLines.any { it == "===PS===" || it == "===STATS===" }
-    val psLines: List<String>
-    val statsMap = mutableMapOf<String, DockerStatsRow>()
-
-    if (hasSections) {
-        val sections = mutableMapOf<String, MutableList<String>>()
-        var current = ""
-        for (line in rawLines) {
-            if (line == "===PS===" || line == "===STATS===") {
-                current = line.removeSurrounding("===")
-                sections.getOrPut(current) { mutableListOf() }
-            } else {
-                sections.getOrPut(current) { mutableListOf() }.add(line)
-            }
-        }
-        psLines = sections["PS"].orEmpty()
-        for (statLine in sections["STATS"].orEmpty()) {
-            val cols = statLine.split('\t')
-            if (cols.size >= 7) {
-                val stats = DockerStatsRow(
-                    cpuPercent = cols[1].trim(),
-                    memUsage = cols[2].trim(),
-                    memPercent = cols[3].trim(),
-                    netIo = cols[4].trim(),
-                    blockIo = cols[5].trim(),
-                    pids = cols[6].trim(),
-                )
-                statsMap[cols[0].trim()] = stats
-            }
-        }
-    } else {
-        psLines = rawLines
-    }
-
-    if (psLines.isEmpty() || (psLines.size == 1 && psLines[0] == "(no output)")) {
-        return QuickDockerResult.Containers(emptyList())
-    }
-
-    val containers = mutableListOf<QuickDockerContainer>()
-    for (line in psLines) {
-        val cols = line.split('\t')
-        if (cols.size >= 4) {
-            val name = cols[0].trim()
-            val ports = cols.getOrNull(4).orEmpty()
-                .split(',')
-                .map { it.trim() }
-                .filter { it.isNotEmpty() }
-            val diskSize = cols.getOrNull(5).orEmpty().trim()
-            val id = cols.getOrNull(6).orEmpty().trim()
-            val stats = statsMap[name] ?: statsMap[name.removePrefix("/")]
-            containers += QuickDockerContainer(
-                name = name,
-                image = cols[1].trim(),
-                status = cols[2].trim(),
-                state = cols[3].trim(),
-                ports = ports,
-                id = id,
-                diskSize = diskSize,
-                cpuPercent = stats?.cpuPercent.orEmpty(),
-                memUsage = stats?.memUsage.orEmpty(),
-                memPercent = stats?.memPercent.orEmpty(),
-                netIo = stats?.netIo.orEmpty(),
-                blockIo = stats?.blockIo.orEmpty(),
-                pids = stats?.pids.orEmpty(),
-            )
-        } else {
-            return QuickDockerResult.Error(psLines.joinToString("\n"))
-        }
-    }
-    return QuickDockerResult.Containers(
-        containers.sortedWith(
-            compareByDescending<QuickDockerContainer> { it.state.equals("running", ignoreCase = true) }
-                .thenBy { it.name.lowercase(Locale.US) }
-        )
-    )
-}
-
-internal fun parseServices(raw: String): QuickServicesResult {
-    val lines = raw.lines().map { it.trim() }.filter { it.isNotEmpty() }
-    if (lines.isEmpty()) return QuickServicesResult.Services(emptyList())
-
-    val isSystemctl = lines.firstOrNull() == "===SYSTEMCTL==="
-    val isService = lines.firstOrNull() == "===SERVICE==="
-    val body = if (isSystemctl || isService) lines.drop(1) else lines
-
-    if (body.isEmpty() || (body.size == 1 && body[0] == "(no output)")) {
-        return QuickServicesResult.Services(emptyList())
-    }
-
-    if (isSystemctl) {
-        if (body.any { it.contains("not been booted with systemd", ignoreCase = true) || it.contains("Failed to", ignoreCase = true) }) {
-            return QuickServicesResult.Error(body.joinToString("\n"))
-        }
-        val items = body.mapNotNull { line ->
-            val cols = line.split(Regex("\\s+"), limit = 5)
-            if (cols.size < 4) return@mapNotNull null
-            val unit = cols[0].removeSuffix(".service")
-            val active = cols[2]
-            val sub = cols[3]
-            val desc = cols.getOrNull(4).orEmpty()
-            val failed = active.equals("failed", ignoreCase = true) || sub.equals("failed", ignoreCase = true)
-            val running = sub.equals("running", ignoreCase = true) || active.equals("active", ignoreCase = true)
-            QuickServiceEntry(
-                name = unit,
-                status = if (failed) "failed" else sub,
-                isFailed = failed,
-                isRunning = running && !failed,
-                description = desc,
-            )
-        }
-        return QuickServicesResult.Services(
-            items.sortedWith(compareByDescending<QuickServiceEntry> { it.isFailed }.thenBy { it.name })
-        )
-    }
-
-    val items = body.mapNotNull { line ->
-        val match = Regex("""^\[\s*([+\-?])\s*]\s+(.+)$""").find(line) ?: return@mapNotNull null
-        val symbol = match.groupValues[1]
-        val name = match.groupValues[2].trim()
-        QuickServiceEntry(
-            name = name,
-            status = when (symbol) {
-                "+" -> "running"
-                "-" -> "stopped"
-                else -> "unknown"
-            },
-            isFailed = symbol == "-",
-            isRunning = symbol == "+",
-        )
-    }
-    return if (items.isNotEmpty()) {
-        QuickServicesResult.Services(items)
-    } else {
-        QuickServicesResult.Error(body.joinToString("\n"))
-    }
-}
-
-internal fun parseTopCpu(raw: String): List<QuickProcessEntry> {
-    val lines = raw.lines().map { it.trim() }.filter { it.isNotEmpty() }
-    if (lines.size <= 1) return emptyList()
-    return lines.drop(1).mapNotNull { line ->
-        val cols = line.split(Regex("\\s+"), limit = 11)
-        if (cols.size < 11) return@mapNotNull null
-        val cmd = cols[10].trim()
-        val firstToken = cmd.substringBefore(' ')
-        val shortName = firstToken.substringAfterLast('/').ifBlank { firstToken }
-        QuickProcessEntry(
-            user = cols[0],
-            pid = cols[1],
-            cpuPercent = cols[2].toFloatOrNull() ?: 0f,
-            memPercent = cols[3].toFloatOrNull() ?: 0f,
-            rssKb = cols[5].toLongOrNull() ?: 0L,
-            stat = cols[7],
-            shortName = shortName,
-            command = cmd,
-        )
-    }
-}
-
-internal fun parsePorts(raw: String): List<QuickPortEntry> {
-    val lines = raw.lines().map { it.trim() }.filter { it.isNotEmpty() }
-    if (lines.isEmpty()) return emptyList()
-    val result = mutableListOf<QuickPortEntry>()
-    for (line in lines) {
-        if (line.startsWith("Netid", ignoreCase = true) ||
-            line.startsWith("Proto", ignoreCase = true) ||
-            line.startsWith("Active ", ignoreCase = true)
-        ) {
-            continue
-        }
-        val cols = line.split(Regex("\\s+"))
-        if (cols.size < 5) continue
-        val proto = cols[0].uppercase(Locale.US)
-        if (!proto.startsWith("TCP") && !proto.startsWith("UDP")) continue
-
-        val isNetstat = proto == "TCP" || proto == "TCP6" || proto == "UDP" || proto == "UDP6"
-        val localCol: String
-        val stateCol: String
-        val procCol: String
-        if (isNetstat && cols.size >= 6 && cols[3].contains(':')) {
-            // netstat -tulpn: Proto Recv-Q Send-Q Local Foreign State PID/Program
-            localCol = cols[3]
-            stateCol = if (proto.startsWith("UDP")) "UNCONN" else cols.getOrNull(5).orEmpty()
-            procCol = cols.drop(6).joinToString(" ")
-        } else {
-            // ss -tulpn: Netid State Recv-Q Send-Q Local Peer Process
-            stateCol = cols[1]
-            localCol = cols[4]
-            procCol = cols.drop(6).joinToString(" ")
-        }
-
-        val lastColon = localCol.lastIndexOf(':')
-        val addr = if (lastColon > 0) localCol.substring(0, lastColon) else localCol
-        val port = if (lastColon >= 0) localCol.substring(lastColon + 1) else ""
-
-        val ssProcMatch = Regex("""users:\(\("([^"]+)",pid=(\d+)""").find(procCol)
-        val processLabel = when {
-            ssProcMatch != null -> "${ssProcMatch.groupValues[1]} (PID ${ssProcMatch.groupValues[2]})"
-            procCol.isNotBlank() && procCol != "-" -> procCol
-            else -> ""
-        }
-
-        result += QuickPortEntry(
-            protocol = proto,
-            state = stateCol,
-            address = addr,
-            port = port,
-            process = processLabel,
-        )
-    }
-    return result.sortedBy { it.port.toIntOrNull() ?: Int.MAX_VALUE }
-}
-
-// ---------------------------------------------------------------------------
-// Formatting helpers
-// ---------------------------------------------------------------------------
-
-internal enum class DiskCleanupAction(
-    val label: String,
-    val confirmTitle: String,
-    val confirmMessage: String,
-) {
-    TEMP_FILES(
-        label = "Temp Files (/tmp)",
-        confirmTitle = "Clean temporary files?",
-        confirmMessage = "Removes regular files in /tmp older than 24 hours and runs `sudo apt autoremove`.",
-    ),
-    USER_CACHE(
-        label = "Cache Cleanup",
-        confirmTitle = "Clean cache?",
-        confirmMessage = "Removes cached files in ~/.cache older than 7 days and runs `sudo apt autoclean`.",
-    ),
-    PACKAGE_CACHE(
-        label = "Package Cache",
-        confirmTitle = "Clean package cache?",
-        confirmMessage = "Clears apt/dnf/yum/apk/pacman downloaded package caches (uses root or passwordless sudo).",
-    ),
-    OLD_LOGS(
-        label = "Old Logs",
-        confirmTitle = "Clean old logs?",
-        confirmMessage = "Vacuums systemd journal logs older than 7 days and removes rotated *.gz/*.old logs (uses root or passwordless sudo).",
-    ),
-}
-
-internal fun buildDiskCleanupCommand(action: DiskCleanupAction): String {
-    val sudoPrefix = "RUN=''; [ \"\$(id -u)\" -eq 0 ] || { command -v sudo >/dev/null 2>&1 && RUN='sudo -n'; }; "
-    val body = when (action) {
-        DiskCleanupAction.TEMP_FILES ->
-            sudoPrefix +
-                "(find /tmp -type f -mtime +1 -delete 2>&1 || true); " +
-                "if command -v apt >/dev/null 2>&1; then \$RUN apt autoremove -y 2>&1; fi"
-        DiskCleanupAction.USER_CACHE ->
-            sudoPrefix +
-                "(if [ -d \"\$HOME/.cache\" ]; then find \"\$HOME/.cache\" -mindepth 1 -mtime +7 -delete 2>&1; fi || true); " +
-                "if command -v apt >/dev/null 2>&1; then \$RUN apt autoclean 2>&1; fi"
-        DiskCleanupAction.PACKAGE_CACHE ->
-            sudoPrefix +
-                "if command -v apt-get >/dev/null 2>&1; then \$RUN apt-get clean 2>&1; " +
-                "elif command -v dnf >/dev/null 2>&1; then \$RUN dnf clean all 2>&1; " +
-                "elif command -v yum >/dev/null 2>&1; then \$RUN yum clean all 2>&1; " +
-                "elif command -v apk >/dev/null 2>&1; then \$RUN apk cache clean 2>&1; " +
-                "elif command -v pacman >/dev/null 2>&1; then \$RUN pacman -Sc --noconfirm 2>&1; " +
-                "else echo \"No supported package manager found\"; fi"
-        DiskCleanupAction.OLD_LOGS ->
-            sudoPrefix +
-                "(command -v journalctl >/dev/null 2>&1 && \$RUN journalctl --vacuum-time=7d 2>&1 || true); " +
-                "\$RUN find /var/log -type f \\( -name '*.gz' -o -name '*.old' -o -name '*.[0-9]' \\) -delete 2>&1"
-    }
-    return "$body; echo \"__EXIT:\$?__\""
-}
-
-internal fun buildCleanMemoryCacheCommand(): String =
-    "if [ -w /proc/sys/vm/drop_caches ]; then sync && echo 3 > /proc/sys/vm/drop_caches 2>&1; " +
-        "elif [ -e /proc/sys/vm/drop_caches ] && command -v sudo >/dev/null 2>&1; then sync && sudo -n sh -c 'echo 3 > /proc/sys/vm/drop_caches' 2>&1; " +
-        "elif command -v purge >/dev/null 2>&1; then (purge 2>&1 || sudo -n purge 2>&1); " +
-        "else echo \"Root or passwordless sudo required to drop caches\" >&2; false; fi; " +
-        "echo \"__EXIT:\$?__\""
-
-internal fun parseCommandExitResult(raw: String): Pair<Boolean, String> = parseDockerActionResult(raw)
-
-private fun formatKb(kb: Long): String {
-    val mb = kb / 1024.0
-    val gb = mb / 1024.0
-    val tb = gb / 1024.0
-    return when {
-        tb >= 1.0 -> String.format(Locale.US, "%.1f TB", tb)
-        gb >= 1.0 -> String.format(Locale.US, "%.1f GB", gb)
-        mb >= 1.0 -> String.format(Locale.US, "%.0f MB", mb)
-        else -> "$kb KB"
-    }
-}
-
-private fun formatMb(mb: Long): String {
-    val gb = mb / 1024.0
-    return if (gb >= 1.0) String.format(Locale.US, "%.1f GB", gb) else "$mb MB"
-}
 
 private fun usageColor(percent: Int): Color = when {
     percent >= 90 -> Color(0xFFEF4444)
@@ -849,6 +107,24 @@ private val QuickAccent = Color(0xFF38BDF8)
 private val QuickMuted = Color(0xFF94A3B8)
 private val QuickText = Color(0xFFE2E8F0)
 
+private fun presetAccent(preset: QuickPreset): Color = when (preset) {
+    QuickPreset.SYSTEM_INFO -> Color(0xFF38BDF8)
+    QuickPreset.DISK_SPACE -> Color(0xFFA78BFA)
+    QuickPreset.DOCKER -> Color(0xFF22C55E)
+    QuickPreset.DEPLOY -> Color(0xFFF59E0B)
+    QuickPreset.TOP_CPU -> Color(0xFFF472B6)
+    QuickPreset.PORTS -> Color(0xFF2DD4BF)
+}
+
+private fun presetBadge(preset: QuickPreset): String = when (preset) {
+    QuickPreset.SYSTEM_INFO -> "SYS"
+    QuickPreset.DISK_SPACE -> "DISK"
+    QuickPreset.DOCKER -> "DOCKER"
+    QuickPreset.DEPLOY -> "DEPLOY"
+    QuickPreset.TOP_CPU -> "CPU"
+    QuickPreset.PORTS -> "NET"
+}
+
 @Composable
 fun ServerDashboardPane(modifier: Modifier = Modifier) {
     val scope = rememberCoroutineScope()
@@ -856,14 +132,24 @@ fun ServerDashboardPane(modifier: Modifier = Modifier) {
     var rawOutput by remember { mutableStateOf("") }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var running by remember { mutableStateOf(false) }
+    var deployRunning by remember { mutableStateOf(false) }
     var showRaw by remember { mutableStateOf(false) }
+
+    BackHandler(enabled = selectedPreset != null && !running && !deployRunning) {
+        selectedPreset = null
+        rawOutput = ""
+        errorMessage = null
+    }
 
     fun runPreset(preset: QuickPreset) {
         scope.launch {
             selectedPreset = preset
             running = true
             errorMessage = null
-            val res = SshSession.execCommand(preset.command)
+            val res = SshSession.execCommand(
+                preset.command,
+                timeoutMs = if (preset == QuickPreset.DOCKER) 25_000 else 10_000,
+            )
             res.onSuccess {
                 rawOutput = it
             }.onFailure {
@@ -890,29 +176,51 @@ fun ServerDashboardPane(modifier: Modifier = Modifier) {
         ) {
             QuickPreset.entries.forEach { preset ->
                 val isSelected = selectedPreset == preset
+                val accent = presetAccent(preset)
                 Surface(
-                    onClick = { if (!running) runPreset(preset) },
+                    onClick = {
+                        if (!running && !deployRunning) {
+                            if (preset == QuickPreset.DEPLOY) {
+                                selectedPreset = QuickPreset.DEPLOY
+                                errorMessage = null
+                            } else {
+                                runPreset(preset)
+                            }
+                        }
+                    },
                     shape = RoundedCornerShape(12.dp),
-                    color = if (isSelected) QuickAccent.copy(alpha = 0.2f) else QuickChipBg,
+                    color = if (isSelected) accent.copy(alpha = 0.18f) else QuickChipBg,
                     border = BorderStroke(
                         width = 1.dp,
-                        color = if (isSelected) QuickAccent else QuickCardBorder,
+                        color = if (isSelected) accent else QuickCardBorder,
                     ),
                 ) {
-                    Text(
-                        text = preset.label,
-                        color = if (isSelected) QuickAccent else Color.White,
-                        fontSize = 12.sp,
-                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                    )
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(if (isSelected) accent else accent.copy(alpha = 0.55f)),
+                        )
+                        Text(
+                            text = preset.label,
+                            color = if (isSelected) accent else Color.White,
+                            fontSize = 12.sp,
+                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                        )
+                    }
                 }
             }
         }
 
         // Toolbar for active preset (title, Raw toggle, Refresh)
         val active = selectedPreset
-        if (active != null) {
+        val dockerUnifiedHeader = active == QuickPreset.DOCKER && !running && errorMessage == null
+        if (active != null && active != QuickPreset.DEPLOY && !dockerUnifiedHeader) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -933,34 +241,36 @@ fun ServerDashboardPane(modifier: Modifier = Modifier) {
                         fontSize = 11.sp,
                     )
                 }
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Surface(
-                        onClick = { showRaw = !showRaw },
-                        shape = RoundedCornerShape(8.dp),
-                        color = if (showRaw) QuickAccent.copy(alpha = 0.18f) else QuickChipBg,
-                        border = BorderStroke(1.dp, if (showRaw) QuickAccent else QuickCardBorder),
+                if (active != QuickPreset.DEPLOY) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        Text(
-                            text = if (showRaw) "Structured" else "Raw",
-                            color = if (showRaw) QuickAccent else QuickMuted,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Medium,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                        )
-                    }
-                    IconButton(
-                        onClick = { if (!running) runPreset(active) },
-                        modifier = Modifier.size(32.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Refresh,
-                            contentDescription = "Refresh",
-                            tint = QuickMuted,
-                            modifier = Modifier.size(18.dp),
-                        )
+                        Surface(
+                            onClick = { showRaw = !showRaw },
+                            shape = RoundedCornerShape(8.dp),
+                            color = if (showRaw) QuickAccent.copy(alpha = 0.18f) else QuickChipBg,
+                            border = BorderStroke(1.dp, if (showRaw) QuickAccent else QuickCardBorder),
+                        ) {
+                            Text(
+                                text = if (showRaw) "Structured" else "Raw",
+                                color = if (showRaw) QuickAccent else QuickMuted,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            )
+                        }
+                        IconButton(
+                            onClick = { if (!running) runPreset(active) },
+                            modifier = Modifier.size(32.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Refresh,
+                                contentDescription = "Refresh",
+                                tint = QuickMuted,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
                     }
                 }
             }
@@ -997,32 +307,80 @@ fun ServerDashboardPane(modifier: Modifier = Modifier) {
                 }
 
                 active == null -> {
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = QuickCardBg,
-                        border = BorderStroke(1.dp, QuickCardBorder),
-                        modifier = Modifier.fillMaxSize(),
+                    val presetPairs = QuickPreset.entries.chunked(2)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(20.dp),
-                            verticalArrangement = Arrangement.Center,
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                        ) {
-                            Text(
-                                text = "Quick Server Inspector",
-                                color = Color.White,
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                            Spacer(Modifier.height(6.dp))
-                            Text(
-                                text = "Tap any preset above to inspect system info, disks, Docker containers, services, CPU processes, or open ports in a structured view without disturbing your shell.",
-                                color = QuickMuted,
-                                fontSize = 12.sp,
-                                lineHeight = 18.sp,
-                            )
+                        QuickCard {
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(
+                                    text = "Quick Server Controls",
+                                    color = Color.White,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    text = "Inspect server health, manage Docker, or deploy projects without interrupting your terminal.",
+                                    color = QuickMuted,
+                                    fontSize = 12.sp,
+                                    lineHeight = 17.sp,
+                                )
+                            }
+                        }
+                        presetPairs.forEach { rowItems ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                rowItems.forEach { preset ->
+                                    val accent = presetAccent(preset)
+                                    Surface(
+                                        onClick = {
+                                            if (!running && !deployRunning) {
+                                                if (preset == QuickPreset.DEPLOY) {
+                                                    selectedPreset = QuickPreset.DEPLOY
+                                                    errorMessage = null
+                                                } else {
+                                                    runPreset(preset)
+                                                }
+                                            }
+                                        },
+                                        shape = RoundedCornerShape(16.dp),
+                                        color = QuickCardBg,
+                                        border = BorderStroke(1.dp, QuickCardBorder),
+                                        modifier = Modifier.weight(1f),
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(14.dp),
+                                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            StatusBadge(presetBadge(preset), accent)
+                                            Text(
+                                                text = preset.label,
+                                                color = Color.White,
+                                                fontSize = 14.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Text(
+                                                text = preset.description,
+                                                color = QuickMuted,
+                                                fontSize = 11.sp,
+                                                lineHeight = 15.sp,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
+                                }
+                                if (rowItems.size == 1) {
+                                    Spacer(Modifier.weight(1f))
+                                }
+                            }
                         }
                     }
                 }
@@ -1067,7 +425,9 @@ fun ServerDashboardPane(modifier: Modifier = Modifier) {
                             raw = rawOutput,
                             onRefresh = { if (!running) runPreset(QuickPreset.DOCKER) },
                         )
-                        QuickPreset.SERVICES -> ServicesContent(rawOutput)
+                        QuickPreset.DEPLOY -> DeployContent(
+                            onRunningChange = { deployRunning = it },
+                        )
                         QuickPreset.TOP_CPU -> TopCpuContent(rawOutput)
                         QuickPreset.PORTS -> PortsContent(rawOutput)
                     }
@@ -1386,6 +746,10 @@ private fun DiskSpaceContent(
     var browsing by remember { mutableStateOf(false) }
     var browseResult by remember { mutableStateOf<QuickBrowseResult?>(null) }
 
+    BackHandler(enabled = showBrowser) {
+        showBrowser = false
+    }
+
     var runningCleanup by remember { mutableStateOf<DiskCleanupAction?>(null) }
     var confirmCleanup by remember { mutableStateOf<DiskCleanupAction?>(null) }
     var cleanupStatus by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
@@ -1557,7 +921,7 @@ private fun DiskSpaceContent(
                                     modifier = Modifier.fillMaxSize().padding(6.dp),
                                     verticalArrangement = Arrangement.spacedBy(4.dp),
                                 ) {
-                                    items(browseResult?.entries.orEmpty()) { item ->
+                                    items(browseResult?.entries.orEmpty(), key = { "${it.isDirectory}:${it.name}" }) { item ->
                                         val base = currentBrowseDir.trimEnd('/')
                                         val fullPath = if (base.isEmpty()) "/${item.name}" else "$base/${item.name}"
                                         val isItemSelected = selectedPath == fullPath
@@ -1811,7 +1175,7 @@ private fun DiskSpaceContent(
                     modifier = Modifier.padding(top = 4.dp, start = 2.dp),
                 )
             }
-            items(physical) { disk ->
+            items(physical, key = { "${it.filesystem}:${it.mountPoint}" }) { disk ->
                 DiskItemCard(disk)
             }
             if (virtual.isNotEmpty()) {
@@ -1824,7 +1188,7 @@ private fun DiskSpaceContent(
                         modifier = Modifier.padding(top = 6.dp, start = 2.dp),
                     )
                 }
-                items(virtual) { disk ->
+                items(virtual, key = { "${it.filesystem}:${it.mountPoint}" }) { disk ->
                     DiskItemCard(disk)
                 }
             }
@@ -1897,11 +1261,13 @@ internal fun buildDockerActionCommand(action: DockerAction, containerName: Strin
 
 internal fun buildSingleDockerRefreshCommand(containerName: String): String {
     val quoted = shellQuote(containerName)
-    return "T=\$(mktemp 2>/dev/null || echo /tmp/.caster_ps_\$\$); " +
-        "docker ps -a --size --filter name=$quoted --format '{{.Names}}\\t{{.Image}}\\t{{.Status}}\\t{{.State}}\\t{{.Ports}}\\t{{.Size}}\\t{{.ID}}' >\"\$T\" 2>&1 & P=\$!; " +
-        "S=\$(docker stats --no-stream --format '{{.Name}}\\t{{.CPUPerc}}\\t{{.MemUsage}}\\t{{.MemPerc}}\\t{{.NetIO}}\\t{{.BlockIO}}\\t{{.PIDs}}' $quoted 2>/dev/null); " +
-        "wait \$P; echo \"===PS===\"; cat \"\$T\" 2>/dev/null; rm -f \"\$T\"; " +
-        "echo \"===STATS===\"; [ -n \"\$S\" ] && printf '%s\\n' \"\$S\""
+    return "D=\$(mktemp -d 2>/dev/null || { mkdir -p /tmp/.caster_dk_\$\$ && echo /tmp/.caster_dk_\$\$; }); " +
+        "docker ps -a --filter name=$quoted --format '{{.Names}}\\t{{.Image}}\\t{{.Status}}\\t{{.State}}\\t{{.Ports}}\\t\\t{{.ID}}' >\"\$D/ps\" 2>&1 & " +
+        "docker stats --no-stream --format '{{.Name}}\\t{{.CPUPerc}}\\t{{.MemUsage}}\\t{{.MemPerc}}\\t{{.NetIO}}\\t{{.BlockIO}}\\t{{.PIDs}}' $quoted >\"\$D/stats\" 2>/dev/null & " +
+        "(printf -- '---CONTAINER:%s---\\n' $quoted; (docker exec -e COLUMNS=512 $quoted sh -c 'top -H -b -n 1 2>/dev/null || top -b -n 1 2>/dev/null' 2>/dev/null || docker exec $quoted top -H -b -n 1 2>/dev/null) | head -n 30) >\"\$D/top\" & " +
+        "wait; echo \"===PS===\"; cat \"\$D/ps\" 2>/dev/null; " +
+        "echo \"===STATS===\"; cat \"\$D/stats\" 2>/dev/null; " +
+        "echo \"===TOP===\"; cat \"\$D/top\" 2>/dev/null; rm -rf \"\$D\""
 }
 
 internal fun parseDockerActionResult(raw: String): Pair<Boolean, String> {
@@ -2016,218 +1382,726 @@ private fun DockerContent(
         )
     }
 
-    when (result) {
-        is QuickDockerResult.Error -> QuickErrorCard(result.message)
-        is QuickDockerResult.Containers -> {
-            if (containers.isEmpty()) {
-                QuickCard {
-                    Text("No Docker containers found.", color = QuickMuted, fontSize = 12.sp)
-                }
-                return
+    var searchQuery by remember { mutableStateOf("") }
+    var stateFilter by remember { mutableStateOf("ALL") }
+
+    val runningCount = containers.count { it.state.equals("running", ignoreCase = true) }
+    val stoppedCount = containers.size - runningCount
+    val filteredContainers = remember(containers, searchQuery, stateFilter) {
+        val q = searchQuery.trim()
+        containers.filter { c ->
+            val matchesState = when (stateFilter) {
+                "RUNNING" -> c.state.equals("running", ignoreCase = true)
+                "STOPPED" -> !c.state.equals("running", ignoreCase = true)
+                else -> true
             }
-            val runningCount = containers.count { it.state.equals("running", ignoreCase = true) }
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
+            val matchesQuery = q.isEmpty() ||
+                c.name.contains(q, ignoreCase = true) ||
+                c.image.contains(q, ignoreCase = true) ||
+                c.id.contains(q, ignoreCase = true)
+            matchesState && matchesQuery
+        }
+    }
+
+    Column(
+        modifier = Modifier.fillMaxSize(),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        // Unified 2-row header: Row 1 = Docker title + counts + Raw + Refresh; Row 2 = Search + Filters
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = QuickCardBg,
+            border = BorderStroke(1.dp, QuickCardBorder),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                item {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        StatusBadge("${containers.size} total", QuickAccent)
-                        StatusBadge("$runningCount running", Color(0xFF22C55E))
-                    }
-                }
-                if (actionError != null) {
-                    item {
-                        QuickErrorCard(actionError!!)
-                    }
-                }
-                items(containers, key = { it.name }) { container ->
-                    val isUp = container.state.equals("running", ignoreCase = true)
-                    val stateColor = if (isUp) Color(0xFF22C55E) else Color(0xFF94A3B8)
-                    val isBusy = busyContainer == container.name
-                    val isRefreshing = refreshingContainer == container.name
-                    QuickCard {
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                // Row 1: Docker header + status summary + segmented All/Up/Down group + Refresh
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(
+                            text = "Docker",
+                            color = Color.White,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        if (result is QuickDockerResult.Containers && containers.isNotEmpty()) {
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    modifier = Modifier.weight(1f),
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(8.dp)
-                                            .clip(CircleShape)
-                                            .background(stateColor),
+                                Box(
+                                    modifier = Modifier
+                                        .size(6.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(0xFF22C55E)),
+                                )
+                                Text(
+                                    text = "$runningCount up · $stoppedCount down",
+                                    color = QuickMuted,
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        if (result is QuickDockerResult.Containers && containers.isNotEmpty()) {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = QuickChipBg,
+                                border = BorderStroke(1.dp, QuickCardBorder),
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    val filterItems = listOf(
+                                        "ALL" to "All",
+                                        "RUNNING" to "Up",
+                                        "STOPPED" to "Down",
                                     )
-                                    Text(
-                                        text = container.name,
-                                        color = Color.White,
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                                Spacer(Modifier.width(8.dp))
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    if (container.id.isNotBlank()) {
-                                        StatusBadge(container.id.take(12), QuickMuted)
-                                    }
-                                    StatusBadge(container.state.ifBlank { "unknown" }, stateColor)
-                                    if (isRefreshing) {
-                                        CircularProgressIndicator(
-                                            color = QuickAccent,
-                                            strokeWidth = 2.dp,
-                                            modifier = Modifier.size(16.dp),
-                                        )
-                                    } else {
-                                        IconButton(
-                                            onClick = { refreshSingleContainer(container.name) },
-                                            enabled = refreshingContainer == null && busyContainer == null,
-                                            modifier = Modifier.size(26.dp),
+                                    filterItems.forEachIndexed { idx, (key, label) ->
+                                        val selected = stateFilter == key
+                                        val chipColor = when (key) {
+                                            "RUNNING" -> Color(0xFF22C55E)
+                                            "STOPPED" -> Color(0xFF94A3B8)
+                                            else -> QuickAccent
+                                        }
+                                        Box(
+                                            contentAlignment = Alignment.Center,
+                                            modifier = Modifier
+                                                .clickable { stateFilter = key }
+                                                .background(
+                                                    if (selected) chipColor.copy(alpha = 0.22f) else Color.Transparent,
+                                                )
+                                                .padding(horizontal = 10.dp, vertical = 6.dp),
                                         ) {
-                                            Icon(
-                                                imageVector = Icons.Default.Refresh,
-                                                contentDescription = "Refresh ${container.name}",
-                                                tint = QuickMuted,
-                                                modifier = Modifier.size(16.dp),
+                                            Text(
+                                                text = label,
+                                                color = if (selected) chipColor else QuickMuted,
+                                                fontSize = 11.sp,
+                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                            )
+                                        }
+                                        if (idx < filterItems.lastIndex) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .width(1.dp)
+                                                    .height(16.dp)
+                                                    .background(QuickCardBorder),
                                             )
                                         }
                                     }
                                 }
                             }
+                        }
+                        IconButton(
+                            onClick = onRefresh,
+                            modifier = Modifier.size(28.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Refresh,
+                                contentDescription = "Refresh",
+                                tint = QuickMuted,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                    }
+                }
+
+                // Row 2: Search bar
+                if (result is QuickDockerResult.Containers && containers.isNotEmpty()) {
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        placeholder = {
                             Text(
-                                text = container.image,
-                                color = QuickAccent,
+                                "Filter containers…",
                                 fontSize = 11.sp,
-                                fontFamily = FontFamily.Monospace,
+                                color = QuickMuted,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
-                            Text(
-                                text = container.status,
-                                color = QuickMuted,
-                                fontSize = 11.sp,
+                        },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Default.Search,
+                                contentDescription = null,
+                                tint = QuickMuted,
+                                modifier = Modifier.size(15.dp),
                             )
-                            val cpuFloat = container.cpuPercent.removeSuffix("%").trim().toFloatOrNull()
-                            val memFloat = container.memPercent.removeSuffix("%").trim().toFloatOrNull()
-                            val hasResourceMetrics = cpuFloat != null || memFloat != null ||
-                                container.diskSize.isNotBlank() || container.netIo.isNotBlank() ||
-                                container.blockIo.isNotBlank() || container.pids.isNotBlank()
-                            if (hasResourceMetrics) {
-                                Surface(
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = QuickBg,
-                                    border = BorderStroke(1.dp, QuickCardBorder),
-                                    modifier = Modifier.fillMaxWidth(),
+                        },
+                        trailingIcon = if (searchQuery.isNotEmpty()) {
+                            {
+                                IconButton(
+                                    onClick = { searchQuery = "" },
+                                    modifier = Modifier.size(24.dp),
                                 ) {
-                                    Column(
-                                        modifier = Modifier.padding(8.dp),
-                                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                                    ) {
-                                        if (cpuFloat != null) {
-                                            UsageMeterRow(
-                                                label = "CPU",
-                                                percent = cpuFloat,
-                                                badgeText = container.cpuPercent,
-                                                barHeight = 5.dp,
-                                            )
-                                        }
-                                        if (memFloat != null) {
-                                            UsageMeterRow(
-                                                label = "Memory",
-                                                detail = container.memUsage.ifBlank { null },
-                                                percent = memFloat,
-                                                badgeText = container.memPercent,
-                                                barHeight = 5.dp,
-                                            )
-                                        } else if (container.memUsage.isNotBlank()) {
-                                            KeyValueRow("Memory", container.memUsage)
-                                        }
-                                        if (container.diskSize.isNotBlank()) {
-                                            KeyValueRow("Disk", container.diskSize)
-                                        }
-                                        if (container.netIo.isNotBlank()) {
-                                            KeyValueRow("Net I/O", container.netIo)
-                                        }
-                                        if (container.blockIo.isNotBlank()) {
-                                            KeyValueRow("Block I/O", container.blockIo)
-                                        }
-                                        if (container.pids.isNotBlank()) {
-                                            KeyValueRow("PIDs", container.pids)
-                                        }
-                                    }
-                                }
-                            }
-                            if (container.ports.isNotEmpty()) {
-                                FlowRow(
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                                ) {
-                                    container.ports.forEach { port ->
-                                        Surface(
-                                            shape = RoundedCornerShape(6.dp),
-                                            color = QuickChipBg,
-                                        ) {
-                                            Text(
-                                                text = port,
-                                                color = QuickText,
-                                                fontSize = 10.sp,
-                                                fontFamily = FontFamily.Monospace,
-                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(top = 4.dp),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                DockerActionChip(
-                                    label = if (isBusy && busyAction == DockerAction.RESTART) "Restarting…" else "Restart",
-                                    accent = QuickAccent,
-                                    enabled = busyContainer == null,
-                                    onClick = { performAction(container.name, DockerAction.RESTART) },
-                                )
-                                if (isUp) {
-                                    DockerActionChip(
-                                        label = if (isBusy && busyAction == DockerAction.STOP) "Stopping…" else "Stop",
-                                        accent = Color(0xFFF59E0B),
-                                        enabled = busyContainer == null,
-                                        onClick = { performAction(container.name, DockerAction.STOP) },
-                                    )
-                                } else {
-                                    DockerActionChip(
-                                        label = if (isBusy && busyAction == DockerAction.START) "Starting…" else "Start",
-                                        accent = Color(0xFF22C55E),
-                                        enabled = busyContainer == null,
-                                        onClick = { performAction(container.name, DockerAction.START) },
-                                    )
-                                }
-                                DockerActionChip(
-                                    label = if (isBusy && busyAction == DockerAction.REMOVE) "Removing…" else "Remove",
-                                    accent = Color(0xFFEF4444),
-                                    enabled = busyContainer == null,
-                                    onClick = { confirmRemoveContainer = container.name },
-                                )
-                                if (isBusy) {
-                                    CircularProgressIndicator(
-                                        color = QuickAccent,
-                                        strokeWidth = 2.dp,
+                                    Icon(
+                                        imageVector = Icons.Default.Close,
+                                        contentDescription = "Clear filter",
+                                        tint = QuickMuted,
                                         modifier = Modifier.size(14.dp),
                                     )
                                 }
                             }
+                        } else null,
+                        singleLine = true,
+                        textStyle = TextStyle(fontSize = 12.sp, color = Color.White),
+                        shape = RoundedCornerShape(10.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = Color.White,
+                            unfocusedTextColor = QuickText,
+                            focusedContainerColor = QuickBg.copy(alpha = 0.7f),
+                            unfocusedContainerColor = QuickBg.copy(alpha = 0.7f),
+                            focusedBorderColor = QuickAccent,
+                            unfocusedBorderColor = QuickCardBorder,
+                            cursorColor = QuickAccent,
+                        ),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+        }
+
+        when (result) {
+            is QuickDockerResult.Error -> QuickErrorCard(result.message)
+            is QuickDockerResult.Containers -> {
+                if (containers.isEmpty()) {
+                    QuickCard {
+                        Text("No Docker containers found.", color = QuickMuted, fontSize = 12.sp)
+                    }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        if (actionError != null) {
+                            item {
+                                QuickErrorCard(actionError!!)
+                            }
                         }
+                        if (filteredContainers.isEmpty()) {
+                            item {
+                                QuickCard {
+                                    Text("No matching containers.", color = QuickMuted, fontSize = 12.sp)
+                                }
+                            }
+                        }
+                        items(filteredContainers, key = { it.name }) { container ->
+                            DockerContainerCard(
+                                container = container,
+                                isBusy = busyContainer == container.name,
+                                busyAction = busyAction,
+                                anyBusy = busyContainer != null,
+                                isRefreshing = refreshingContainer == container.name,
+                                canRefresh = refreshingContainer == null && busyContainer == null,
+                                onRefresh = { refreshSingleContainer(container.name) },
+                                onAction = { action ->
+                                    if (action == DockerAction.REMOVE) {
+                                        confirmRemoveContainer = container.name
+                                    } else {
+                                        performAction(container.name, action)
+                                    }
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun DockerContainerCard(
+    container: QuickDockerContainer,
+    isBusy: Boolean,
+    busyAction: DockerAction?,
+    anyBusy: Boolean,
+    isRefreshing: Boolean,
+    canRefresh: Boolean,
+    onRefresh: () -> Unit,
+    onAction: (DockerAction) -> Unit,
+) {
+    val isUp = container.state.equals("running", ignoreCase = true)
+    val stateColor = if (isUp) Color(0xFF22C55E) else Color(0xFF94A3B8)
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = QuickCardBg,
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (isUp) stateColor.copy(alpha = 0.30f) else QuickCardBorder,
+        ),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            // Header: Status Halo + Name + Image Pill + State + Refresh
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Top,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(22.dp)
+                            .clip(CircleShape)
+                            .background(stateColor.copy(alpha = 0.16f)),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(9.dp)
+                                .clip(CircleShape)
+                                .background(stateColor),
+                        )
+                    }
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        Text(
+                            text = container.name,
+                            color = Color.White,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = QuickAccent.copy(alpha = 0.10f),
+                        ) {
+                            Text(
+                                text = container.image,
+                                color = QuickAccent,
+                                fontSize = 10.sp,
+                                fontFamily = FontFamily.Monospace,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.width(8.dp))
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    StatusBadge(container.state.ifBlank { "unknown" }, stateColor)
+                    if (isRefreshing) {
+                        CircularProgressIndicator(
+                            color = QuickAccent,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    } else {
+                        Surface(
+                            onClick = { if (canRefresh) onRefresh() },
+                            shape = RoundedCornerShape(8.dp),
+                            color = QuickChipBg,
+                            border = BorderStroke(1.dp, QuickCardBorder),
+                            modifier = Modifier.size(28.dp),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Default.Refresh,
+                                    contentDescription = "Refresh ${container.name}",
+                                    tint = QuickMuted,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Status & ID Strip
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                val statusColor = when {
+                    container.status.contains("unhealthy", ignoreCase = true) -> Color(0xFFEF4444)
+                    container.status.contains("healthy", ignoreCase = true) -> Color(0xFF86EFAC)
+                    else -> QuickMuted
+                }
+                Text(
+                    text = container.status,
+                    color = statusColor,
+                    fontSize = 11.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                if (container.id.isNotBlank()) {
+                    Spacer(Modifier.width(8.dp))
+                    Surface(
+                        shape = RoundedCornerShape(5.dp),
+                        color = QuickChipBg,
+                    ) {
+                        Text(
+                            text = container.id.take(12),
+                            color = QuickMuted,
+                            fontSize = 10.sp,
+                            fontFamily = FontFamily.Monospace,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                        )
+                    }
+                }
+            }
+
+            // Container Resource Telemetry Panel
+            val cpuFloat = container.cpuPercent.removeSuffix("%").trim().toFloatOrNull()
+            val memFloat = container.memPercent.removeSuffix("%").trim().toFloatOrNull()
+            val extraMetrics = buildList {
+                if (container.diskSize.isNotBlank()) add("Disk" to container.diskSize)
+                if (container.netIo.isNotBlank()) add("Net I/O" to container.netIo)
+                if (container.blockIo.isNotBlank()) add("Block I/O" to container.blockIo)
+                if (container.pids.isNotBlank()) add("PIDs" to container.pids)
+            }
+            val hasResourceMetrics = cpuFloat != null || memFloat != null ||
+                container.memUsage.isNotBlank() || extraMetrics.isNotEmpty()
+            if (hasResourceMetrics) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = QuickBg.copy(alpha = 0.85f),
+                    border = BorderStroke(1.dp, QuickCardBorder),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(11.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (cpuFloat != null) {
+                            UsageMeterRow(
+                                label = "CPU",
+                                percent = cpuFloat,
+                                badgeText = container.cpuPercent,
+                                barHeight = 5.dp,
+                            )
+                        }
+                        if (memFloat != null) {
+                            UsageMeterRow(
+                                label = "Memory",
+                                detail = container.memUsage.ifBlank { null },
+                                percent = memFloat,
+                                badgeText = container.memPercent,
+                                barHeight = 5.dp,
+                            )
+                        } else if (container.memUsage.isNotBlank()) {
+                            KeyValueRow("Memory", container.memUsage)
+                        }
+                        if (extraMetrics.isNotEmpty()) {
+                            extraMetrics.chunked(2).forEach { pair ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    pair.forEach { (k, v) ->
+                                        Surface(
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = QuickChipBg.copy(alpha = 0.7f),
+                                            modifier = Modifier.weight(1f),
+                                        ) {
+                                            Column(
+                                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                                                verticalArrangement = Arrangement.spacedBy(1.dp),
+                                            ) {
+                                                Text(
+                                                    text = k,
+                                                    color = QuickMuted,
+                                                    fontSize = 10.sp,
+                                                )
+                                                Text(
+                                                    text = v,
+                                                    color = QuickText,
+                                                    fontSize = 11.sp,
+                                                    fontFamily = FontFamily.Monospace,
+                                                    fontWeight = FontWeight.Medium,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                        }
+                                    }
+                                    if (pair.size == 1) {
+                                        Spacer(Modifier.weight(1f))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Top 5 High-Usage Processes from `top -H`
+            if (isUp && container.topProcesses.isNotEmpty()) {
+                DockerTopProcessesPanel(container.topProcesses)
+            }
+
+            // Ports
+            if (container.ports.isNotEmpty()) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    container.ports.forEach { port ->
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = QuickAccent.copy(alpha = 0.10f),
+                            border = BorderStroke(1.dp, QuickAccent.copy(alpha = 0.25f)),
+                        ) {
+                            Text(
+                                text = port,
+                                color = QuickText,
+                                fontSize = 10.sp,
+                                fontFamily = FontFamily.Monospace,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Action Bar
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(1.dp)
+                    .background(QuickCardBorder),
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(modifier = Modifier.weight(1f)) {
+                    DockerActionChip(
+                        label = if (isBusy && busyAction == DockerAction.RESTART) "Restarting…" else "Restart",
+                        accent = QuickAccent,
+                        enabled = !anyBusy,
+                        fullWidth = true,
+                        onClick = { onAction(DockerAction.RESTART) },
+                    )
+                }
+                Box(modifier = Modifier.weight(1f)) {
+                    if (isUp) {
+                        DockerActionChip(
+                            label = if (isBusy && busyAction == DockerAction.STOP) "Stopping…" else "Stop",
+                            accent = Color(0xFFF59E0B),
+                            enabled = !anyBusy,
+                            fullWidth = true,
+                            onClick = { onAction(DockerAction.STOP) },
+                        )
+                    } else {
+                        DockerActionChip(
+                            label = if (isBusy && busyAction == DockerAction.START) "Starting…" else "Start",
+                            accent = Color(0xFF22C55E),
+                            enabled = !anyBusy,
+                            fullWidth = true,
+                            onClick = { onAction(DockerAction.START) },
+                        )
+                    }
+                }
+                Box(modifier = Modifier.weight(1f)) {
+                    DockerActionChip(
+                        label = if (isBusy && busyAction == DockerAction.REMOVE) "Removing…" else "Remove",
+                        accent = Color(0xFFEF4444),
+                        enabled = !anyBusy,
+                        fullWidth = true,
+                        onClick = { onAction(DockerAction.REMOVE) },
+                    )
+                }
+                if (isBusy) {
+                    CircularProgressIndicator(
+                        color = QuickAccent,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(14.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DockerTopProcessesPanel(processes: List<QuickDockerProcess>) {
+    val maxCpu = (processes.maxOfOrNull { it.cpuPercent } ?: 0f).coerceAtLeast(1f)
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = QuickBg.copy(alpha = 0.9f),
+        border = BorderStroke(1.dp, QuickAccent.copy(alpha = 0.24f)),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(11.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(5.dp),
+                        color = QuickAccent.copy(alpha = 0.16f),
+                        border = BorderStroke(1.dp, QuickAccent.copy(alpha = 0.4f)),
+                    ) {
+                        Text(
+                            text = "TOP ${processes.size}",
+                            color = QuickAccent,
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                        )
+                    }
+                    Text(
+                        text = "Processes (top -H)",
+                        color = QuickText,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+                Text(
+                    text = "CPU ↓",
+                    color = QuickMuted,
+                    fontSize = 10.sp,
+                    fontFamily = FontFamily.Monospace,
+                )
+            }
+
+            processes.forEachIndexed { index, proc ->
+                val cpuColor = usageColor(proc.cpuPercent.roundToInt())
+                val rankColor = if (index == 0 && proc.cpuPercent >= 25f) cpuColor else QuickMuted
+                val relFraction = (proc.cpuPercent / maxCpu).coerceIn(0.03f, 1f)
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = QuickChipBg.copy(alpha = 0.65f),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 7.dp),
+                        verticalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "#${index + 1}",
+                                    color = rankColor,
+                                    fontSize = 10.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                                Text(
+                                    text = proc.command,
+                                    color = Color.White,
+                                    fontSize = 11.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                            Spacer(Modifier.width(6.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                StatusBadge(
+                                    text = "${String.format(Locale.US, "%.1f", proc.cpuPercent)}%",
+                                    color = cpuColor,
+                                )
+                                proc.memPercent?.let { mem ->
+                                    StatusBadge(
+                                        text = "${String.format(Locale.US, "%.1f", mem)}%M",
+                                        color = QuickAccent,
+                                    )
+                                }
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "PID ${proc.pid}",
+                                color = QuickMuted,
+                                fontSize = 10.sp,
+                                fontFamily = FontFamily.Monospace,
+                            )
+                            if (proc.user.isNotBlank()) {
+                                Text(
+                                    text = proc.user,
+                                    color = QuickMuted,
+                                    fontSize = 10.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            if (proc.state.isNotBlank()) {
+                                Text(
+                                    text = proc.state,
+                                    color = if (proc.state.startsWith("R", ignoreCase = true)) {
+                                        Color(0xFF86EFAC)
+                                    } else {
+                                        QuickMuted
+                                    },
+                                    fontSize = 10.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                )
+                            }
+                            if (proc.resMem.isNotBlank()) {
+                                Text(
+                                    text = "RES ${proc.resMem}",
+                                    color = QuickMuted,
+                                    fontSize = 10.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                )
+                            }
+                        }
+                        LinearProgressIndicator(
+                            progress = { relFraction },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(3.dp)
+                                .clip(RoundedCornerShape(2.dp)),
+                            color = cpuColor,
+                            trackColor = QuickBg,
+                        )
                     }
                 }
             }
@@ -2240,6 +2114,7 @@ private fun DockerActionChip(
     label: String,
     accent: Color,
     enabled: Boolean,
+    fullWidth: Boolean = false,
     onClick: () -> Unit,
 ) {
     Surface(
@@ -2250,14 +2125,21 @@ private fun DockerActionChip(
             width = 1.dp,
             color = if (enabled) accent.copy(alpha = 0.45f) else QuickCardBorder,
         ),
+        modifier = if (fullWidth) Modifier.fillMaxWidth() else Modifier,
     ) {
-        Text(
-            text = label,
-            color = if (enabled) accent else QuickMuted,
-            fontSize = 11.sp,
-            fontWeight = FontWeight.Medium,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-        )
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+        ) {
+            Text(
+                text = label,
+                color = if (enabled) accent else QuickMuted,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }
 
@@ -2400,73 +2282,747 @@ private fun CleanupIconChip(
     }
 }
 
+private const val DEPLOY_PREFS_NAME = "caster_ssh_quick"
+private const val KEY_GIT_STASH = "git_stash_before_deploy"
+
 @Composable
-private fun ServicesContent(raw: String) {
-    val result = remember(raw) { parseServices(raw) }
-    when (result) {
-        is QuickServicesResult.Error -> QuickErrorCard(result.message)
-        is QuickServicesResult.Services -> {
-            if (result.items.isEmpty()) {
-                QuickCard {
-                    Text("No services reported.", color = QuickMuted, fontSize = 12.sp)
-                }
-                return
+private fun DeployContent(
+    onRunningChange: (Boolean) -> Unit,
+) {
+    val context = LocalContext.current
+    val prefs = remember(context) {
+        context.getSharedPreferences(DEPLOY_PREFS_NAME, Context.MODE_PRIVATE)
+    }
+    val scope = rememberCoroutineScope()
+
+    var targets by remember { mutableStateOf<List<DeployTarget>>(emptyList()) }
+    var homeDir by remember { mutableStateOf("") }
+    var loadingTargets by remember { mutableStateOf(true) }
+    var scanError by remember { mutableStateOf<String?>(null) }
+    var searchQuery by remember { mutableStateOf("") }
+    var gitStash by remember { mutableStateOf(prefs.getBoolean(KEY_GIT_STASH, false)) }
+
+    var activeLabel by remember { mutableStateOf<String?>(null) }
+    var activePath by remember { mutableStateOf<String?>(null) }
+    var lastCommand by remember { mutableStateOf<String?>(null) }
+
+    var deployState by remember { mutableStateOf(DeployState.IDLE) }
+    var outputLog by remember { mutableStateOf("") }
+    var exitCode by remember { mutableIntStateOf(0) }
+    var errorDetail by remember { mutableStateOf<String?>(null) }
+    var elapsedSec by remember { mutableLongStateOf(0L) }
+    var deployJob by remember { mutableStateOf<Job?>(null) }
+    var confirmScriptPath by remember { mutableStateOf<String?>(null) }
+    val logScrollState = rememberScrollState()
+
+    BackHandler(enabled = deployState != DeployState.IDLE && deployState != DeployState.RUNNING) {
+        outputLog = ""
+        deployState = DeployState.IDLE
+        errorDetail = null
+        activeLabel = null
+        activePath = null
+        lastCommand = null
+    }
+
+    fun scanTargets() {
+        scope.launch {
+            loadingTargets = true
+            scanError = null
+            val res = SshSession.execCommand(buildFindDeployTargetsCommand(), timeoutMs = 15_000)
+            res.onSuccess { raw ->
+                val parsed = parseDeployScanResult(raw)
+                homeDir = parsed.homeDir
+                targets = parsed.targets
+            }.onFailure { err ->
+                scanError = err.message ?: "Failed to scan projects"
+                targets = emptyList()
             }
-            val failedCount = result.items.count { it.isFailed }
-            val runningCount = result.items.count { it.isRunning }
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                item {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (failedCount > 0) {
-                            StatusBadge("$failedCount failed", Color(0xFFEF4444))
-                        } else {
-                            StatusBadge("0 failed", Color(0xFF22C55E))
-                        }
-                        StatusBadge("$runningCount running", QuickAccent)
+            loadingTargets = false
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        scanTargets()
+    }
+
+    LaunchedEffect(deployState) {
+        onRunningChange(deployState == DeployState.RUNNING)
+        if (deployState == DeployState.RUNNING) {
+            val startedAt = System.currentTimeMillis()
+            while (deployState == DeployState.RUNNING) {
+                elapsedSec = (System.currentTimeMillis() - startedAt) / 1000L
+                delay(500)
+            }
+        }
+    }
+
+    LaunchedEffect(outputLog.length) {
+        if (outputLog.isNotEmpty()) {
+            logScrollState.animateScrollTo(logScrollState.maxValue)
+        }
+    }
+
+    fun formatDuration(sec: Long): String {
+        val m = sec / 60
+        val s = sec % 60
+        return String.format(Locale.US, "%02d:%02d", m, s)
+    }
+
+    fun executeCommand(label: String, path: String, command: String) {
+        if (deployState == DeployState.RUNNING) return
+        activeLabel = label
+        activePath = path
+        lastCommand = command
+        deployState = DeployState.RUNNING
+        outputLog = ""
+        errorDetail = null
+        exitCode = 0
+        elapsedSec = 0L
+
+        deployJob = scope.launch {
+            try {
+                val res = SshSession.execCommandStreaming(command) { chunk ->
+                    outputLog += stripAnsiAndCarriageReturn(chunk)
+                }
+                res.onSuccess { streamRes ->
+                    exitCode = streamRes.exitCode
+                    deployState = if (streamRes.exitCode == 0) {
+                        DeployState.SUCCEEDED
+                    } else {
+                        errorDetail = "$label exited with code ${streamRes.exitCode}"
+                        DeployState.FAILED
+                    }
+                }.onFailure { err ->
+                    if (err is CancellationException) {
+                        deployState = DeployState.CANCELLED
+                    } else {
+                        errorDetail = err.message ?: "Deployment failed"
+                        deployState = DeployState.FAILED
                     }
                 }
-                items(result.items) { svc ->
-                    val badgeColor = when {
-                        svc.isFailed -> Color(0xFFEF4444)
-                        svc.isRunning -> Color(0xFF22C55E)
-                        else -> QuickMuted
+            } catch (_: CancellationException) {
+                deployState = DeployState.CANCELLED
+            }
+        }
+    }
+
+    fun runScript(path: String) {
+        val label = path.substringAfterLast('/')
+        executeCommand(label, path, buildRunShScriptCommand(path, gitStash = gitStash))
+    }
+
+    val filteredTargets = remember(targets, searchQuery) {
+        val q = searchQuery.trim()
+        if (q.isEmpty()) targets else targets.filter { it.path.contains(q, ignoreCase = true) }
+    }
+    val displayGroups = remember(filteredTargets, homeDir) {
+        groupShTargetsByMainFolder(filteredTargets, homeDir)
+    }
+    var collapsedGroups by remember { mutableStateOf<Set<String>>(emptySet()) }
+
+    Column(
+        modifier = Modifier.fillMaxSize(),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        // Header / Active Action Card
+        QuickCard {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            text = activeLabel ?: "Deploy (.sh)",
+                            color = Color.White,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = activePath ?: if (deployState == DeployState.IDLE && !loadingTargets && targets.isNotEmpty()) {
+                                "${filteredTargets.size} scripts • ${displayGroups.size} folders"
+                            } else {
+                                "Tap a .sh script below to run"
+                            },
+                            color = QuickMuted,
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
-                    QuickCard {
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
+                    if (deployState == DeployState.IDLE) {
+                        Spacer(Modifier.width(8.dp))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Surface(
+                                onClick = {
+                                    gitStash = !gitStash
+                                    prefs.edit().putBoolean(KEY_GIT_STASH, gitStash).apply()
+                                },
+                                shape = RoundedCornerShape(8.dp),
+                                color = if (gitStash) Color(0xFFF59E0B).copy(alpha = 0.18f) else QuickChipBg,
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (gitStash) Color(0xFFF59E0B) else QuickCardBorder,
+                                ),
                             ) {
                                 Text(
-                                    text = svc.name,
-                                    color = Color.White,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                Spacer(Modifier.width(8.dp))
-                                StatusBadge(svc.status, badgeColor)
-                            }
-                            if (svc.description.isNotBlank()) {
-                                Text(
-                                    text = svc.description,
-                                    color = QuickMuted,
+                                    text = if (gitStash) "Git Stash: ON" else "Git Stash: OFF",
+                                    color = if (gitStash) Color(0xFFF59E0B) else QuickMuted,
                                     fontSize = 11.sp,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
+                                    fontWeight = if (gitStash) FontWeight.SemiBold else FontWeight.Medium,
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
                                 )
                             }
+                            IconButton(
+                                onClick = { if (!loadingTargets) scanTargets() },
+                                modifier = Modifier.size(30.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Refresh,
+                                    contentDescription = "Rescan .sh scripts",
+                                    tint = QuickAccent,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (deployState == DeployState.IDLE) {
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        placeholder = { Text("Filter .sh scripts…", fontSize = 12.sp, color = QuickMuted) },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Default.Search,
+                                contentDescription = null,
+                                tint = QuickMuted,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        },
+                        trailingIcon = if (searchQuery.isNotEmpty()) {
+                            {
+                                IconButton(
+                                    onClick = { searchQuery = "" },
+                                    modifier = Modifier.size(28.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Close,
+                                        contentDescription = "Clear filter",
+                                        tint = QuickMuted,
+                                        modifier = Modifier.size(15.dp),
+                                    )
+                                }
+                            }
+                        } else null,
+                        singleLine = true,
+                        textStyle = TextStyle(fontSize = 12.sp, color = Color.White),
+                        shape = RoundedCornerShape(10.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = Color.White,
+                            unfocusedTextColor = QuickText,
+                            focusedContainerColor = QuickChipBg,
+                            unfocusedContainerColor = QuickChipBg,
+                            focusedBorderColor = QuickAccent,
+                            unfocusedBorderColor = QuickCardBorder,
+                            cursorColor = QuickAccent,
+                        ),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                } else if (deployState == DeployState.RUNNING) {
+                    Surface(
+                        onClick = { deployJob?.cancel() },
+                        shape = RoundedCornerShape(10.dp),
+                        color = Color(0xFFEF4444).copy(alpha = 0.18f),
+                        border = BorderStroke(1.dp, Color(0xFFEF4444).copy(alpha = 0.6f)),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = "Cancel Execution",
+                            color = Color(0xFFEF4444),
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(vertical = 10.dp, horizontal = 14.dp),
+                        )
+                    }
+                } else if (lastCommand != null && activeLabel != null && activePath != null) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Surface(
+                            onClick = { executeCommand(activeLabel!!, activePath!!, lastCommand!!) },
+                            shape = RoundedCornerShape(10.dp),
+                            color = QuickAccent.copy(alpha = 0.22f),
+                            border = BorderStroke(1.dp, QuickAccent),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text(
+                                text = "Run Again",
+                                color = QuickAccent,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(vertical = 10.dp, horizontal = 14.dp),
+                            )
+                        }
+                        Surface(
+                            onClick = {
+                                outputLog = ""
+                                deployState = DeployState.IDLE
+                                errorDetail = null
+                                activeLabel = null
+                                activePath = null
+                                lastCommand = null
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            color = QuickChipBg,
+                            border = BorderStroke(1.dp, QuickCardBorder),
+                        ) {
+                            Text(
+                                text = "All Targets",
+                                color = QuickMuted,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.padding(vertical = 10.dp, horizontal = 14.dp),
+                            )
                         }
                     }
                 }
             }
         }
+
+        if (deployState == DeployState.IDLE) {
+            when {
+                loadingTargets -> {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = QuickCardBg,
+                        border = BorderStroke(1.dp, QuickCardBorder),
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier.fillMaxSize(),
+                            verticalArrangement = Arrangement.Center,
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            CircularProgressIndicator(
+                                color = QuickAccent,
+                                strokeWidth = 2.5.dp,
+                                modifier = Modifier.size(26.dp),
+                            )
+                            Spacer(Modifier.height(10.dp))
+                            Text("Scanning .sh scripts…", color = QuickMuted, fontSize = 13.sp)
+                        }
+                    }
+                }
+
+                scanError != null -> QuickErrorCard(scanError!!)
+
+                displayGroups.isEmpty() -> {
+                    QuickCard {
+                        Text(
+                            text = if (targets.isEmpty()) {
+                                "No .sh scripts found under your home directory."
+                            } else {
+                                "No matching .sh scripts."
+                            },
+                            color = QuickMuted,
+                            fontSize = 12.sp,
+                        )
+                    }
+                }
+
+                else -> {
+                    LazyColumn(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        displayGroups.forEach { group ->
+                            val isCollapsed = group.groupKey in collapsedGroups
+                            item(key = "hdr:${group.groupKey}") {
+                                Surface(
+                                    onClick = {
+                                        collapsedGroups = if (isCollapsed) {
+                                            collapsedGroups - group.groupKey
+                                        } else {
+                                            collapsedGroups + group.groupKey
+                                        }
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = QuickChipBg,
+                                    border = BorderStroke(1.dp, QuickCardBorder),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                            modifier = Modifier.weight(1f),
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(7.dp)
+                                                    .clip(CircleShape)
+                                                    .background(QuickAccent),
+                                            )
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = group.groupName,
+                                                    color = Color.White,
+                                                    fontSize = 13.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                                if (group.groupPath.isNotEmpty() && group.groupPath != group.groupName) {
+                                                    Text(
+                                                        text = group.groupPath,
+                                                        color = QuickMuted,
+                                                        fontSize = 10.sp,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        Spacer(Modifier.width(8.dp))
+                                        StatusBadge(
+                                            text = "${group.targets.size}",
+                                            color = QuickAccent,
+                                        )
+                                    }
+                                }
+                            }
+                            if (!isCollapsed) {
+                                items(group.targets, key = { it.path }) { target ->
+                                    val fileName = target.path.substringAfterLast('/')
+                                    val normalizedHomePrefix = homeDir.trimEnd('/').let { if (it.isNotEmpty()) "$it/" else "" }
+                                    val subPath = when {
+                                        target.path.startsWith("${group.groupKey}/") ->
+                                            target.path.removePrefix("${group.groupKey}/")
+                                        normalizedHomePrefix.isNotEmpty() && target.path.startsWith(normalizedHomePrefix) ->
+                                            target.path.removePrefix(normalizedHomePrefix)
+                                        else -> target.path
+                                    }
+                                    Surface(
+                                        onClick = { confirmScriptPath = target.path },
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = QuickCardBg,
+                                        border = BorderStroke(1.dp, QuickCardBorder),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(start = 10.dp),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Column(
+                                                modifier = Modifier.weight(1f),
+                                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                                            ) {
+                                                Text(
+                                                    text = fileName,
+                                                    color = Color.White,
+                                                    fontSize = 13.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                                if (subPath != fileName) {
+                                                    Text(
+                                                        text = subPath,
+                                                        color = QuickMuted,
+                                                        fontSize = 11.sp,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            // Live Progress & Completion Status Card
+            val (statusLabel, statusColor) = when (deployState) {
+                DeployState.RUNNING -> "LIVE" to QuickAccent
+                DeployState.SUCCEEDED -> "Completed (Exit 0)" to Color(0xFF22C55E)
+                DeployState.FAILED -> "Failed (Exit $exitCode)" to Color(0xFFEF4444)
+                DeployState.CANCELLED -> "Cancelled" to Color(0xFFF59E0B)
+                DeployState.IDLE -> "" to QuickMuted
+            }
+
+            val pulseAlpha = if (deployState == DeployState.RUNNING) {
+                val pulseTransition = rememberInfiniteTransition(label = "deployLivePulse")
+                val animated by pulseTransition.animateFloat(
+                    initialValue = 0.35f,
+                    targetValue = 1f,
+                    animationSpec = infiniteRepeatable(
+                        animation = tween(durationMillis = 700),
+                        repeatMode = RepeatMode.Reverse,
+                    ),
+                    label = "pulseAlpha",
+                )
+                animated
+            } else 1f
+
+            QuickCard {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            if (deployState == DeployState.RUNNING) {
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = QuickAccent.copy(alpha = 0.16f),
+                                    border = BorderStroke(1.dp, QuickAccent.copy(alpha = 0.55f)),
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(7.dp)
+                                                .clip(CircleShape)
+                                                .background(Color(0xFF22C55E).copy(alpha = pulseAlpha)),
+                                        )
+                                        Text(
+                                            text = "LIVE DEPLOY",
+                                            color = QuickAccent,
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                    }
+                                }
+                                CircularProgressIndicator(
+                                    color = QuickAccent,
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                            } else {
+                                StatusBadge(statusLabel, statusColor)
+                            }
+                        }
+                        val lineCount = remember(outputLog) {
+                            if (outputLog.isEmpty()) 0 else outputLog.lines().count { it.isNotBlank() }
+                        }
+                        Text(
+                            text = "${formatDuration(elapsedSec)}  •  $lineCount lines",
+                            color = QuickMuted,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.sp,
+                        )
+                    }
+                    if (deployState == DeployState.RUNNING) {
+                        val activeStep = detectDeployStepIndex(outputLog, gitStash)
+                        val steps = listOf("Stash", "Pull", "Build", "Start", "Ready")
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            steps.forEachIndexed { idx, stepName ->
+                                if (idx == 0 && !gitStash) return@forEachIndexed
+                                val isDone = idx < activeStep
+                                val isCurrent = idx == activeStep
+                                val pillColor = when {
+                                    isDone -> Color(0xFF22C55E)
+                                    isCurrent -> QuickAccent
+                                    else -> QuickMuted
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = pillColor.copy(alpha = if (isCurrent) 0.2f else 0.1f),
+                                    border = BorderStroke(
+                                        1.dp,
+                                        pillColor.copy(alpha = if (isCurrent || isDone) 0.55f else 0.25f),
+                                    ),
+                                ) {
+                                    Text(
+                                        text = if (isDone) "✓ $stepName" else stepName,
+                                        color = pillColor,
+                                        fontSize = 10.sp,
+                                        fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                    )
+                                }
+                            }
+                        }
+                        LinearProgressIndicator(
+                            color = QuickAccent,
+                            trackColor = QuickChipBg,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(4.dp)
+                                .clip(RoundedCornerShape(2.dp)),
+                        )
+                        Text(
+                            text = detectDeployStage(outputLog),
+                            color = QuickText,
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    } else if (deployState == DeployState.SUCCEEDED) {
+                        Text(
+                            text = "${activeLabel ?: "Deploy"} completed in ${formatDuration(elapsedSec)}.",
+                            color = Color(0xFF86EFAC),
+                            fontSize = 12.sp,
+                        )
+                    } else if (errorDetail != null) {
+                        Text(
+                            text = errorDetail!!,
+                            color = Color(0xFFFCA5A5),
+                            fontSize = 12.sp,
+                        )
+                    }
+                }
+            }
+
+            // Live Output Log with syntax highlighting
+            val styledLog = remember(outputLog) {
+                if (outputLog.isBlank()) {
+                    null
+                } else {
+                    buildAnnotatedString {
+                        val lines = outputLog.lines()
+                        lines.forEachIndexed { idx, line ->
+                            val lower = line.lowercase(Locale.US)
+                            val lineColor = when {
+                                "error" in lower || "failed" in lower || "fatal" in lower -> Color(0xFFFCA5A5)
+                                "started" in lower || "healthy" in lower || "done" in lower || "running" in lower -> Color(0xFF86EFAC)
+                                line.startsWith("===") || "pulling" in lower || "building" in lower || "step " in lower -> QuickAccent
+                                else -> QuickText
+                            }
+                            withStyle(SpanStyle(color = lineColor)) {
+                                append(line)
+                            }
+                            if (idx < lines.lastIndex) append('\n')
+                        }
+                    }
+                }
+            }
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = QuickCardBg,
+                border = BorderStroke(1.dp, QuickCardBorder),
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+            ) {
+                if (styledLog != null) {
+                    Text(
+                        text = styledLog,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 11.sp,
+                        lineHeight = 16.sp,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(logScrollState)
+                            .horizontalScroll(rememberScrollState())
+                            .padding(12.dp),
+                    )
+                } else {
+                    Text(
+                        text = "Waiting for output…",
+                        color = QuickMuted,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 11.sp,
+                        lineHeight = 16.sp,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(12.dp),
+                    )
+                }
+            }
+        }
+    }
+
+    confirmScriptPath?.let { scriptPath ->
+        val scriptName = scriptPath.substringAfterLast('/')
+        AlertDialog(
+            onDismissRequest = { confirmScriptPath = null },
+            containerColor = QuickCardBg,
+            titleContentColor = Color.White,
+            textContentColor = QuickText,
+            title = { Text("Run $scriptName?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = if (gitStash) {
+                            "Execute this script on the remote host (with git stash before running)?"
+                        } else {
+                            "Execute this script on the remote host?"
+                        },
+                        fontSize = 13.sp,
+                    )
+                    Text(
+                        text = scriptPath,
+                        color = QuickAccent,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 11.sp,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmScriptPath = null
+                        runScript(scriptPath)
+                    },
+                    colors = ButtonDefaults.textButtonColors(contentColor = QuickAccent),
+                ) {
+                    Text("Run")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { confirmScriptPath = null },
+                    colors = ButtonDefaults.textButtonColors(contentColor = QuickMuted),
+                ) {
+                    Text("Cancel")
+                }
+            },
+        )
     }
 }
 
@@ -2481,7 +3037,7 @@ private fun TopCpuContent(raw: String) {
         modifier = Modifier.fillMaxSize(),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        items(processes) { proc ->
+        items(processes, key = { it.pid }) { proc ->
             val cpuColor = usageColor(proc.cpuPercent.roundToInt())
             QuickCard {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -2540,7 +3096,7 @@ private fun PortsContent(raw: String) {
         modifier = Modifier.fillMaxSize(),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        items(ports) { entry ->
+        items(ports, key = { "${it.protocol}:${it.address}:${it.port}:${it.process}" }) { entry ->
             val protoColor = if (entry.protocol.startsWith("TCP")) QuickAccent else Color(0xFFA78BFA)
             QuickCard {
                 Row(

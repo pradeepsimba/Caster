@@ -16,7 +16,6 @@ val Amber40 = Color(0xFFD97706)
 val Amber80 = Color(0xFFFBBF24)
 
 val InkDark = Color(0xFF07090E)
-val SurfaceDark = Color(0xFF0E121B)
 val InkLight = Color(0xFFF4F6FB)
 
 // Layered surfaces: deep obsidian steps in dark mode, crisp alabaster steps in light mode.

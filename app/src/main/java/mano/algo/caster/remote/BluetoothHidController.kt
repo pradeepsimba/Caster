@@ -2,7 +2,6 @@ package mano.algo.caster.remote
 
 import android.Manifest
 import android.annotation.SuppressLint
-import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothHidDevice
 import android.bluetooth.BluetoothHidDeviceAppSdpSettings
@@ -229,16 +228,6 @@ object BluetoothHidController {
     private var hidDevice: BluetoothHidDevice? = null
     private var connectedBtDevice: BluetoothDevice? = null
     private var appRegistered = false
-
-    fun isSupported(context: Context): Boolean {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return false
-        if (!context.packageManager.hasSystemFeature(PackageManager.FEATURE_BLUETOOTH)) return false
-        val adapter = context.getSystemService(BluetoothManager::class.java)?.adapter ?: return false
-        val st = _state.value
-        if (st is State.Unsupported) return false
-        if (st is State.Error && adapter.isEnabled) return false
-        return true
-    }
 
     @Suppress("DEPRECATION")
     @SuppressLint("MissingPermission")

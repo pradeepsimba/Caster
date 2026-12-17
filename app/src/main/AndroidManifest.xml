@@ -76,6 +76,14 @@
 
                 <data android:mimeType="video/*" />
             </intent-filter>
+            <!-- "Share" a link from a browser or app: cast, open on TV, or sync clipboard. -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+
+                <category android:name="android.intent.category.DEFAULT" />
+
+                <data android:mimeType="text/plain" />
+            </intent-filter>
         </activity>
 
         <!-- Start or stop sharing without the app screen: shortcuts, the tile, the widget and the Wi-Fi offer use it. -->
@@ -92,6 +100,17 @@
             android:exported="true"
             android:icon="@drawable/ic_tile"
             android:label="@string/tile_label"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+
+        <service
+            android:name=".quick.AutomationTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_tile"
+            android:label="Run Scene"
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
             <intent-filter>
                 <action android:name="android.service.quicksettings.action.QS_TILE" />

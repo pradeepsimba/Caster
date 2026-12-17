@@ -144,6 +144,7 @@ object VncSession {
                 var bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
                 bitmap = bmp
                 var rowInts = IntArray(width * height)
+                var rawBuf = ByteArray(0)
 
                 ConnectionStore.markConnected(profile.id)
                 _state.value = State.Connected(profile, desktopName.ifBlank { profile.displayTitle() }, width, height)
@@ -165,9 +166,10 @@ object VncSession {
                                 when (enc) {
                                     VncProtocol.ENC_RAW -> {
                                         val byteCount = rw * rh * 4
-                                        val raw = VncProtocol.readExact(input, byteCount)
+                                        if (rawBuf.size < byteCount) rawBuf = ByteArray(byteCount)
+                                        input.readFully(rawBuf, 0, byteCount)
                                         if (rx + rw <= width && ry + rh <= height && rw > 0 && rh > 0) {
-                                            val intBuf = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN).asIntBuffer()
+                                            val intBuf = ByteBuffer.wrap(rawBuf, 0, byteCount).order(ByteOrder.LITTLE_ENDIAN).asIntBuffer()
                                             val needed = rw * rh
                                             if (rowInts.size < needed) rowInts = IntArray(needed)
                                             intBuf.get(rowInts, 0, needed)
@@ -191,8 +193,10 @@ object VncSession {
                                         if (rw in 1..4096 && rh in 1..4096) {
                                             width = rw
                                             height = rh
+                                            val oldBmp = bmp
                                             bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
                                             bitmap = bmp
+                                            oldBmp.recycle()
                                             rowInts = IntArray(width * height)
                                             _state.value = State.Connected(profile, desktopName.ifBlank { profile.displayTitle() }, width, height)
                                         }
@@ -241,11 +245,14 @@ object VncSession {
     }
 
     fun sendText(text: String) {
+        if (text.isEmpty()) return
+        val out = java.io.ByteArrayOutputStream(text.length * 16)
         for (c in text) {
             val ks = VncProtocol.charToKeysym(c)
-            sendPacket(VncProtocol.buildKeyEvent(true, ks))
-            sendPacket(VncProtocol.buildKeyEvent(false, ks))
+            out.write(VncProtocol.buildKeyEvent(true, ks))
+            out.write(VncProtocol.buildKeyEvent(false, ks))
         }
+        sendPacket(out.toByteArray())
     }
 
     fun sendClipboard(text: String) {
@@ -257,9 +264,11 @@ object VncSession {
         sendPacket(VncProtocol.buildFramebufferUpdateRequest(false, 0, 0, st.width, st.height))
     }
 
+    private val writeDispatcher = Dispatchers.IO.limitedParallelism(1)
+
     private fun sendPacket(bytes: ByteArray) {
         val output = out ?: return
-        scope.launch {
+        scope.launch(writeDispatcher) {
             runCatching {
                 synchronized(writeLock) {
                     output.write(bytes)
@@ -282,6 +291,7 @@ object VncSession {
         runCatching { socket?.close() }
         out = null
         socket = null
+        bitmap?.recycle()
         bitmap = null
     }
 }

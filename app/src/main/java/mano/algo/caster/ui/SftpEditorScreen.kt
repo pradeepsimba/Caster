@@ -632,7 +632,9 @@ private class CodeSyntaxTransformation(fileName: String) : VisualTransformation 
                             j++
                         }
                         val end = j.coerceAtMost(n)
-                        val isKey = isJson && quote == '"' && raw.drop(end).trimStart().startsWith(':')
+                        var k = end
+                        while (k < n && raw[k].isWhitespace()) k++
+                        val isKey = isJson && quote == '"' && k < n && raw[k] == ':'
                         addStyle(SpanStyle(color = if (isKey) VsKey else VsString), i, end)
                         i = end
                     }

@@ -47,6 +47,7 @@ cp "$ROOT_DIR/caster_pc_remote/__init__.py" "$DEB_STAGE/usr/lib/$PKG_NAME/caster
 cp "$ROOT_DIR/caster_pc_remote/app.py" "$DEB_STAGE/usr/lib/$PKG_NAME/caster_pc_remote/"
 cp "$ROOT_DIR/caster_pc_remote/input_backend.py" "$DEB_STAGE/usr/lib/$PKG_NAME/caster_pc_remote/"
 cp "$ROOT_DIR/caster_pc_remote/qr.py" "$DEB_STAGE/usr/lib/$PKG_NAME/caster_pc_remote/"
+cp "$ROOT_DIR/caster_pc_remote/screen_capture.py" "$DEB_STAGE/usr/lib/$PKG_NAME/caster_pc_remote/"
 cp "$ROOT_DIR/caster_pc_remote/caster.png" "$DEB_STAGE/usr/lib/$PKG_NAME/caster_pc_remote/"
 cp "$ROOT_DIR/caster_pc_remote/caster.ico" "$DEB_STAGE/usr/lib/$PKG_NAME/caster_pc_remote/"
 cp "$ROOT_DIR/caster_pc_remote/caster.png" "$DEB_STAGE/usr/share/icons/hicolor/128x128/apps/$PKG_NAME.png"

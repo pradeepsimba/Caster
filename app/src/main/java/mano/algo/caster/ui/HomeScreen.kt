@@ -2,8 +2,14 @@ package mano.algo.caster.ui
 
 import android.Manifest
 import android.app.Activity
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.BitmapFactory
+import android.media.MediaMetadataRetriever
 import android.media.projection.MediaProjectionManager
+import android.net.Uri
+import android.os.Build
+import android.util.Size
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -12,6 +18,7 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -23,19 +30,19 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -46,15 +53,17 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -62,9 +71,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -72,28 +84,25 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import mano.algo.caster.cast.CastController
 import mano.algo.caster.server.CameraMirrorController
 import mano.algo.caster.server.FileDropManager
 import mano.algo.caster.server.KnownDevice
 import mano.algo.caster.server.LiveMirrorServer
-import mano.algo.caster.server.PairRequest
 import mano.algo.caster.server.PairedDevice
 import mano.algo.caster.server.PairingManager
-import mano.algo.caster.server.PlaylistStore
-import mano.algo.caster.server.RemoteControl
 import mano.algo.caster.server.ScreenMirrorService
 import mano.algo.caster.server.ServerState
 import mano.algo.caster.server.ShareSelection
-import mano.algo.caster.server.SleepTimer
+import mano.algo.caster.server.UploadRecord
 import mano.algo.caster.server.WatchPartyManager
 import mano.algo.caster.tv.TvRemote
-import mano.algo.caster.ui.theme.FtpAmber
 import mano.algo.caster.ui.theme.Indigo40
 import mano.algo.caster.ui.theme.LiveGreen
-import mano.algo.caster.ui.theme.TelnetEmerald
 import mano.algo.caster.ui.theme.VncViolet
-import mano.algo.caster.ui.theme.WarnAmber
 import mano.algo.caster.ui.theme.WebDavCyan
 
 /**
@@ -103,19 +112,12 @@ import mano.algo.caster.ui.theme.WebDavCyan
 @Composable
 fun HomeScreen(
     state: ServerState,
-    request: PairRequest?,
-    batteryUnrestricted: Boolean,
-    warnings: List<SetupWarning>,
     devices: List<PairedDevice>,
     known: List<KnownDevice>,
     selection: ShareSelection,
     hasStorage: Boolean,
     onStart: () -> Unit,
     onStop: () -> Unit,
-    onApprove: (durationMs: Long, videoMode: mano.algo.caster.server.ShareMode, photoMode: mano.algo.caster.server.ShareMode?, musicMode: mano.algo.caster.server.ShareMode?) -> Unit,
-    onDeny: () -> Unit,
-    onAllowBackground: () -> Unit,
-    onAppSettings: () -> Unit,
     onCastChoose: () -> Unit,
     onDisconnect: (String) -> Unit,
     onDisconnectAll: () -> Unit,
@@ -129,8 +131,6 @@ fun HomeScreen(
     onSaveFolders: (Set<Long>) -> Unit,
     onAllowAccess: () -> Unit,
     onLimitScreen: (KnownDevice) -> Unit,
-    onOpenSettings: () -> Unit,
-    onOpenDrawer: () -> Unit = {},
     onPhotoFoldersMode: () -> Unit = {},
     onPhotoSelectedMode: () -> Unit = {},
     onChoosePhotos: () -> Unit = {},
@@ -152,12 +152,15 @@ fun HomeScreen(
     var mirrorCardOpen by rememberSaveable { mutableStateOf(false) }
     val mirrorOn by LiveMirrorServer.active.collectAsStateWithLifecycle()
 
+    val screenActive by LiveMirrorServer.screenActive.collectAsStateWithLifecycle()
+    val cameraRunning by CameraMirrorController.running.collectAsStateWithLifecycle()
+
     LaunchedEffect(running) {
         if (!running) {
             showConnect = false
             mirrorCardOpen = false
-            CameraMirrorController.stop()
-            ScreenMirrorService.stop(context)
+            if (cameraRunning) CameraMirrorController.stop()
+            if (screenActive) ScreenMirrorService.stop(context)
         }
     }
     if (showConnect && state is ServerState.Running) {
@@ -190,23 +193,21 @@ fun HomeScreen(
             }
         }
 
-        // Pending pairing request only when a device asks to connect
-        if (running && request != null) {
-            AnimatedVisibility(
-                visible = true,
-                enter = expandVertically() + fadeIn(),
-            ) { PairingCard(request, selection, onApprove, onDeny) }
-        }
-
         // Hero Broadcast Studio Card
-        val connectedCount = devices.count { it.label != PairingManager.CHROMECAST_LABEL }
+        val connectedCount = remember(devices) { devices.count { it.label != PairingManager.CHROMECAST_LABEL } }
+        val idleBorderBrush = remember {
+            Brush.linearGradient(listOf(Indigo40.copy(alpha = 0.35f), WebDavCyan.copy(alpha = 0.35f)))
+        }
+        val idleBgBrush = remember {
+            Brush.linearGradient(listOf(Indigo40.copy(alpha = 0.10f), WebDavCyan.copy(alpha = 0.06f)))
+        }
         Surface(
             shape = RoundedCornerShape(26.dp),
             color = if (running) Color.Transparent else scheme.surfaceContainerHigh,
             border = BorderStroke(
                 1.dp,
                 if (running) SolidColor(WebDavCyan.copy(alpha = 0.55f))
-                else Brush.linearGradient(listOf(Indigo40.copy(alpha = 0.35f), WebDavCyan.copy(alpha = 0.35f))),
+                else idleBorderBrush,
             ),
             modifier = Modifier.fillMaxWidth(),
         ) {
@@ -215,14 +216,7 @@ fun HomeScreen(
                     .fillMaxWidth()
                     .then(
                         if (running) Modifier.background(HeroBrush)
-                        else Modifier.background(
-                            Brush.linearGradient(
-                                listOf(
-                                    Indigo40.copy(alpha = 0.10f),
-                                    WebDavCyan.copy(alpha = 0.06f),
-                                ),
-                            ),
-                        ),
+                        else Modifier.background(idleBgBrush),
                     )
                     .padding(18.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -361,7 +355,6 @@ fun HomeScreen(
                     mirrorCardOpen = true
                 }
             },
-            onStop = onStop,
         )
 
         AnimatedVisibility(
@@ -429,8 +422,6 @@ fun HomeScreen(
 
         if (running) CastCard(onChooseVideo = onCastChoose)
 
-        warnings.forEach { SetupWarningCard(it) }
-        if (!batteryUnrestricted) BatteryCard(onAllowBackground, onAppSettings)
         Spacer(Modifier.height(8.dp))
     }
 }
@@ -537,7 +528,7 @@ private fun LiveMirrorCard(
                                 CastController.requestChooser()
                             } else {
                                 val token = PairingManager.issueLocal(PairingManager.CHROMECAST_LABEL)
-                                val url = "$baseUrl/api/live.mjpeg?t=$token"
+                                val url = "${baseUrl.trimEnd('/')}/api/live.mjpeg?t=$token"
                                 if (CastController.castExternalUrl(url, "Caster Live Mirror", "multipart/x-mixed-replace")) {
                                     Toast.makeText(context, "Streaming live feed to ${castState.device}", Toast.LENGTH_SHORT).show()
                                 }
@@ -552,7 +543,7 @@ private fun LiveMirrorCard(
                         OutlinedButton(
                             onClick = {
                                 val token = PairingManager.issueLocal(PairingManager.CHROMECAST_LABEL)
-                                TvRemote.openUrl("$baseUrl/mirror?t=$token")
+                                TvRemote.openUrl("${baseUrl.trimEnd('/')}/mirror?t=$token")
                                 Toast.makeText(context, "Opened Live Mirror on TV", Toast.LENGTH_SHORT).show()
                             },
                             modifier = Modifier.weight(1f),
@@ -570,7 +561,6 @@ private fun QuickHubGrid(
     running: Boolean,
     mirrorCardOpen: Boolean,
     onToggleMirrorCard: () -> Unit,
-    onStop: () -> Unit,
 ) {
     val mirrorOn by LiveMirrorServer.active.collectAsStateWithLifecycle()
     val partyState by WatchPartyManager.state.collectAsStateWithLifecycle()
@@ -663,30 +653,186 @@ private fun QuickHubGrid(
     }
 
     if (showUploadsDialog) {
+        val dialogContext = LocalContext.current
+        val scope = rememberCoroutineScope()
         AlertDialog(
             onDismissRequest = { showUploadsDialog = false },
             title = { Text("Received uploads") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
                     if (uploads.isEmpty()) {
                         Text("No files uploaded from paired screens yet. Use 'Upload to phone' in the web player.")
                     } else {
-                        uploads.take(10).forEach { rec ->
-                            Text(
-                                "${rec.fileName} (${formatBytes(rec.sizeBytes)}) · ${rec.fromDevice}\n${rec.savedLocation}",
-                                style = MaterialTheme.typography.bodySmall,
-                            )
+                        uploads.take(20).forEach { rec ->
+                            key(rec.id) {
+                                UploadListRow(
+                                    record = rec,
+                                    onDelete = {
+                                        scope.launch {
+                                            val deleted = FileDropManager.deleteUpload(dialogContext, rec)
+                                            Toast.makeText(
+                                                dialogContext,
+                                                if (deleted) "Deleted from storage" else "Removed from list",
+                                                Toast.LENGTH_SHORT,
+                                            ).show()
+                                        }
+                                    },
+                                )
+                            }
                         }
                     }
                 }
             },
             confirmButton = { TextButton(onClick = { showUploadsDialog = false }) { Text("Done") } },
-            dismissButton = {
-                if (uploads.isNotEmpty()) {
-                    TextButton(onClick = { FileDropManager.clearRecent() }) { Text("Clear") }
-                }
-            },
         )
+    }
+}
+
+@Composable
+private fun UploadListRow(
+    record: UploadRecord,
+    onDelete: () -> Unit,
+) {
+    val context = LocalContext.current
+    val thumb by produceState<ImageBitmap?>(initialValue = null, record.id, record.contentUri) {
+        val uriStr = record.contentUri ?: return@produceState
+        value = withContext(Dispatchers.IO) {
+            runCatching {
+                val uri = Uri.parse(uriStr)
+                val bmp = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    runCatching { context.contentResolver.loadThumbnail(uri, Size(160, 160), null) }.getOrNull()
+                } else {
+                    null
+                } ?: when {
+                    record.mimeType.startsWith("image/") -> {
+                        context.contentResolver.openInputStream(uri)?.use { stream ->
+                            BitmapFactory.decodeStream(stream)
+                        }
+                    }
+                    record.mimeType.startsWith("video/") -> {
+                        MediaMetadataRetriever().run {
+                            try {
+                                setDataSource(context, uri)
+                                getFrameAtTime(0)
+                            } finally {
+                                release()
+                            }
+                        }
+                    }
+                    else -> null
+                }
+                bmp?.asImageBitmap()
+            }.getOrNull()
+        }
+    }
+    val ext = record.fileName.substringAfterLast('.', "").uppercase().take(4).ifEmpty { "FILE" }
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                modifier = Modifier.size(40.dp),
+            ) {
+                Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                    val img = thumb
+                    if (img != null) {
+                        Image(
+                            bitmap = img,
+                            contentDescription = record.fileName,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(8.dp)),
+                        )
+                    } else if (record.mimeType.startsWith("video/")) {
+                        Icon(
+                            Icons.Filled.PlayArrow,
+                            contentDescription = record.fileName,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    } else {
+                        Text(
+                            text = ext,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                }
+            }
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(1.dp),
+            ) {
+                Text(
+                    text = formatBytes(record.sizeBytes),
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = record.fromDevice,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            IconButton(
+                onClick = { shareUpload(context, record) },
+                enabled = !record.contentUri.isNullOrBlank(),
+                modifier = Modifier.size(34.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Share,
+                    contentDescription = "Share",
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+            IconButton(
+                onClick = onDelete,
+                modifier = Modifier.size(34.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Delete,
+                    contentDescription = "Delete",
+                    tint = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        }
+    }
+}
+
+private fun shareUpload(context: android.content.Context, record: UploadRecord) {
+    val uriStr = record.contentUri
+    if (uriStr.isNullOrBlank()) {
+        Toast.makeText(context, "File URI unavailable", Toast.LENGTH_SHORT).show()
+        return
+    }
+    runCatching {
+        val uri = Uri.parse(uriStr)
+        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+            type = record.mimeType.ifBlank { "*/*" }
+            putExtra(Intent.EXTRA_STREAM, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        context.startActivity(Intent.createChooser(sendIntent, "Share ${record.fileName}"))
+    }.onFailure {
+        Toast.makeText(context, "Unable to share file", Toast.LENGTH_SHORT).show()
     }
 }
 
@@ -808,41 +954,6 @@ private val HubMirrorIcon: ImageVector by lazy {
     }.build()
 }
 
-private val HubTimerIcon: ImageVector by lazy {
-    ImageVector.Builder("HubTimer", 24.dp, 24.dp, 24f, 24f).apply {
-        path(fill = SolidColor(Color.Black)) {
-            moveTo(15f, 1f)
-            horizontalLineTo(9f)
-            verticalLineTo(3f)
-            horizontalLineTo(15f)
-            verticalLineTo(1f)
-            close()
-            moveTo(11f, 14f)
-            horizontalLineTo(13f)
-            verticalLineTo(8f)
-            horizontalLineTo(11f)
-            verticalLineTo(14f)
-            close()
-            moveTo(19.03f, 7.39f)
-            lineTo(20.45f, 5.97f)
-            curveTo(20.02f, 5.46f, 19.55f, 4.98f, 19.04f, 4.56f)
-            lineTo(17.62f, 5.98f)
-            curveTo(16.07f, 4.74f, 14.12f, 4f, 12f, 4f)
-            curveTo(7.03f, 4f, 3f, 8.03f, 3f, 13f)
-            reflectiveCurveTo(7.03f, 22f, 12f, 22f)
-            reflectiveCurveTo(21f, 17.97f, 21f, 13f)
-            curveTo(21f, 10.88f, 20.26f, 8.93f, 19.03f, 7.39f)
-            close()
-            moveTo(12f, 20f)
-            curveTo(8.13f, 20f, 5f, 16.87f, 5f, 13f)
-            reflectiveCurveTo(8.13f, 6f, 12f, 6f)
-            reflectiveCurveTo(19f, 9.13f, 19f, 13f)
-            reflectiveCurveTo(15.87f, 20f, 12f, 20f)
-            close()
-        }
-    }.build()
-}
-
 private val HubPartyIcon: ImageVector by lazy {
     ImageVector.Builder("HubParty", 24.dp, 24.dp, 24f, 24f).apply {
         path(fill = SolidColor(Color.Black)) {
@@ -872,36 +983,6 @@ private val HubPartyIcon: ImageVector by lazy {
             horizontalLineTo(23f)
             verticalLineTo(16.5f)
             curveTo(23f, 14.17f, 18.33f, 13f, 16f, 13f)
-            close()
-        }
-    }.build()
-}
-
-private val HubPlaylistIcon: ImageVector by lazy {
-    ImageVector.Builder("HubPlaylist", 24.dp, 24.dp, 24f, 24f).apply {
-        path(fill = SolidColor(Color.Black)) {
-            moveTo(4f, 10f)
-            horizontalLineTo(16f)
-            verticalLineTo(12f)
-            horizontalLineTo(4f)
-            verticalLineTo(10f)
-            close()
-            moveTo(4f, 6f)
-            horizontalLineTo(16f)
-            verticalLineTo(8f)
-            horizontalLineTo(4f)
-            verticalLineTo(6f)
-            close()
-            moveTo(4f, 14f)
-            horizontalLineTo(12f)
-            verticalLineTo(16f)
-            horizontalLineTo(4f)
-            verticalLineTo(14f)
-            close()
-            moveTo(14f, 14f)
-            verticalLineTo(20f)
-            lineTo(19f, 17f)
-            lineTo(14f, 14f)
             close()
         }
     }.build()

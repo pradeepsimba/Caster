@@ -19,6 +19,8 @@ import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
 
+private val WHITESPACE_REGEX = Regex("\\s+")
+
 /** Discovered LAN host and open service ports. */
 data class LanHost(
     val ip: String,
@@ -136,18 +138,18 @@ object LanScanner {
     }
 
     suspend fun scanSubnet(context: Context): List<LanHost> = withContext(Dispatchers.IO) {
-        if (_scanning.value) return@withContext _hosts.value
-        _scanning.value = true
+        if (!_scanning.compareAndSet(false, true)) return@withContext _hosts.value
         _progress.value = 0f
         _hosts.value = emptyList()
         try {
+            LanNetwork.refresh(context)
             val localIp = NetworkUtils.resolveLocalIpv4(context)?.hostAddress ?: return@withContext emptyList()
             val prefix = localIp.substringBeforeLast('.', "")
             if (prefix.isEmpty()) return@withContext emptyList()
             val selfLastOctet = localIp.substringAfterLast('.').toIntOrNull() ?: -1
             val arpTable = readArpTable(prefix)
 
-            val gate = Semaphore(64)
+            val gate = Semaphore(32)
             var done = 0
             val discovered = coroutineScope {
                 (1..254).filter { it != selfLastOctet }.map { octet ->
@@ -198,7 +200,7 @@ object LanScanner {
     private fun readArpTable(prefix: String): Map<String, String> = runCatching {
         val map = mutableMapOf<String, String>()
         File("/proc/net/arp").readLines().drop(1).forEach { line ->
-            val cols = line.trim().split(Regex("\\s+"))
+            val cols = line.trim().split(WHITESPACE_REGEX)
             val ip = cols.firstOrNull() ?: return@forEach
             val flags = cols.getOrNull(2)
             val mac = cols.getOrNull(3)?.let { WakeOnLan.normalize(it) }.orEmpty()
@@ -210,6 +212,13 @@ object LanScanner {
     }.getOrDefault(emptyMap())
 
     private suspend fun probeHost(context: Context, ip: String, mac: String?, inArp: Boolean): LanHost? = coroutineScope {
+        val reachJob = if (!inArp) {
+            async {
+                val t0 = System.currentTimeMillis()
+                val ok = runCatching { InetAddress.getByName(ip).isReachable(120) }.getOrDefault(false)
+                ok to (System.currentTimeMillis() - t0).coerceAtLeast(1)
+            }
+        } else null
         val portJobs = SCAN_PORTS.map { port ->
             async {
                 val t0 = System.currentTimeMillis()
@@ -223,21 +232,17 @@ object LanScanner {
         var minRtt = openPairs.minOfOrNull { it.second } ?: Long.MAX_VALUE
 
         if (open.isEmpty()) {
-            val t0 = System.currentTimeMillis()
-            val alive = inArp || runCatching { InetAddress.getByName(ip).isReachable(120) }.getOrDefault(false)
+            val reachResult = reachJob?.await()
+            val alive = inArp || (reachResult?.first == true)
             if (!alive) return@coroutineScope null
-            minRtt = (System.currentTimeMillis() - t0).coerceAtLeast(1)
+            minRtt = reachResult?.second ?: 1L
+        } else {
+            reachJob?.cancel()
         }
-
-        val hostName = runCatching {
-            val addr = InetAddress.getByName(ip)
-            val resolved = addr.canonicalHostName
-            if (resolved != ip) resolved else ip
-        }.getOrDefault(ip)
 
         LanHost(
             ip = ip,
-            hostname = hostName,
+            hostname = ip,
             openPorts = open,
             latencyMs = minRtt,
             mac = mac?.takeIf { it.isNotBlank() },
@@ -266,18 +271,20 @@ object LanScanner {
             val t0 = System.currentTimeMillis()
             val sock = Socket()
             var ok = false
+            var rtt = 0L
             var banner = ""
             try {
                 if (context != null) LanNetwork.bind(sock)
                 sock.connect(InetSocketAddress(cleanHost, port), timeoutMs)
+                rtt = (System.currentTimeMillis() - t0).coerceAtLeast(1)
                 ok = true
                 banner = readServiceBanner(sock, cleanHost, port)
             } catch (_: Exception) {
                 ok = false
+                rtt = (System.currentTimeMillis() - t0).coerceAtLeast(1)
             } finally {
                 runCatching { sock.close() }
             }
-            val rtt = (System.currentTimeMillis() - t0).coerceAtLeast(1)
             val detail = if (ok) {
                 buildString {
                     append("Port $port (${portLabel(port)}) is open · ${rtt}ms")

@@ -19,12 +19,33 @@ object ShareIntake {
     /** The video waiting to be cast. */
     data class Incoming(val id: Long, val name: String, val fromOutside: Boolean = false)
 
+    /** A web/stream URL shared to Caster via Android's Share sheet. */
+    data class IncomingUrl(val url: String, val title: String)
+
     private val _pending = MutableStateFlow<Incoming?>(null)
     val pending: StateFlow<Incoming?> = _pending.asStateFlow()
 
-    /** Takes the video out of a SEND intent. Returns false when the intent holds nothing that can be played. */
+    private val _pendingUrl = MutableStateFlow<IncomingUrl?>(null)
+    val pendingUrl: StateFlow<IncomingUrl?> = _pendingUrl.asStateFlow()
+
+    private val URL_REGEX = Regex("""https?://\S+""", RegexOption.IGNORE_CASE)
+
+    internal fun extractHttpUrl(raw: String?): String? {
+        if (raw.isNullOrBlank()) return null
+        val match = URL_REGEX.find(raw.trim())?.value ?: return null
+        return match.trimEnd('.', ',', ';', ')', ']', '"', '\'')
+    }
+
+    /** Takes a video or shared URL out of a SEND intent. Returns false when nothing usable is present. */
     fun handle(context: Context, intent: Intent?): Boolean {
         if (intent?.action != Intent.ACTION_SEND) return false
+        if (intent.type?.startsWith("text/") == true) {
+            val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)
+            val url = extractHttpUrl(sharedText) ?: return false
+            val subject = intent.getStringExtra(Intent.EXTRA_SUBJECT)?.trim().orEmpty()
+            _pendingUrl.value = IncomingUrl(url = url, title = subject.ifBlank { "Shared Link" })
+            return true
+        }
         val uri = IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java) ?: return false
         val found = resolve(context.applicationContext, uri)?.copy(fromOutside = true) ?: return false // another app sent it: the owner confirms
         _pending.value = found
@@ -38,6 +59,10 @@ object ShareIntake {
 
     fun clear() {
         _pending.value = null
+    }
+
+    fun clearUrl() {
+        _pendingUrl.value = null
     }
 
     /** The library entry for [uri]: its own id when it is a library address, otherwise found again by file name and size. */

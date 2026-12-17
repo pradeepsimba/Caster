@@ -41,6 +41,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateSetOf
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.snapshots.SnapshotStateSet
@@ -255,29 +256,31 @@ fun CastPickerScreen(
     val context = LocalContext.current
     val selection by mano.algo.caster.server.ShareSettings.state.collectAsStateWithLifecycle()
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
-    val tabs = buildList {
-        add("Videos")
-        if (selection.shareExtras) {
-            add("Photos")
-            add("Music")
+    val tabs = remember(selection.shareExtras) {
+        buildList {
+            add("Videos")
+            if (selection.shareExtras) {
+                add("Photos")
+                add("Music")
+            }
         }
     }
 
-    val videos by produceState<List<PickerItem>?>(initialValue = null) {
+    val videos by produceState<List<PickerItem>?>(initialValue = null, selection.mode, selection.ids, selection.folders) {
         value = withContext(Dispatchers.IO) {
             queryVideos(context).filter { mano.algo.caster.server.ShareSettings.isAllowed(it.id, it.bucketId) }
                 .map { PickerItem(it.id, it.name, "${formatDuration(it.durationMs)} · ${formatBytes(it.size)}", "v") }
         }
     }
 
-    val photos by produceState<List<PickerItem>?>(initialValue = null, selection.shareExtras) {
+    val photos by produceState<List<PickerItem>?>(initialValue = null, selection.shareExtras, selection.photoMode, selection.photoIds, selection.photoFolders) {
         value = if (!selection.shareExtras) emptyList() else withContext(Dispatchers.IO) {
             queryPhotos(context).filter { mano.algo.caster.server.ShareSettings.isPhotoAllowed(it.id, it.bucketId) }
                 .map { PickerItem(it.id, it.name, formatBytes(it.size), "i") }
         }
     }
 
-    val music by produceState<List<PickerItem>?>(initialValue = null, selection.shareExtras) {
+    val music by produceState<List<PickerItem>?>(initialValue = null, selection.shareExtras, selection.musicMode, selection.musicIds, selection.musicFolders) {
         value = if (!selection.shareExtras) emptyList() else withContext(Dispatchers.IO) {
             queryMusic(context).filter { mano.algo.caster.server.ShareSettings.isMusicAllowed(it.id, it.albumId) }
                 .map { PickerItem(it.id, it.name, "${formatDuration(it.durationMs)} · ${formatBytes(it.size)}", "a") }
@@ -340,7 +343,9 @@ fun CastPickerScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 if (selectMode) {
-                    val chosen = list.filter { it.id in selectedIds }.map { CastController.CastItem(it.id, it.name, currentKind) }
+                    val chosen = remember(list, selectedIds, currentKind) {
+                        list.filter { it.id in selectedIds }.map { CastController.CastItem(it.id, it.name, currentKind) }
+                    }
                     Button(
                         onClick = { onPlayAll(chosen, false) },
                         enabled = chosen.isNotEmpty(),
@@ -349,7 +354,9 @@ fun CastPickerScreen(
                         Text(if (chosen.isEmpty()) "Select items to cast" else "Cast ${chosen.size} selected")
                     }
                 } else {
-                    val castItems = list.map { CastController.CastItem(it.id, it.name, currentKind) }
+                    val castItems = remember(list, currentKind) {
+                        list.map { CastController.CastItem(it.id, it.name, currentKind) }
+                    }
                     androidx.compose.material3.FilledTonalButton(
                         onClick = { onPlayAll(castItems, false) },
                         modifier = Modifier.weight(1f),

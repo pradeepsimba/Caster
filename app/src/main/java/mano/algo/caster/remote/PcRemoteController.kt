@@ -40,6 +40,18 @@ object PcRemoteController {
         }
     }
 
+    fun sendMouseDown(buttonMask: Int) {
+        if (_mode.value == Mode.WIFI_FILE) PcWifiFileBridge.sendMouseDown(buttonMask)
+    }
+
+    fun sendMouseUp(buttonMask: Int) {
+        if (_mode.value == Mode.WIFI_FILE) PcWifiFileBridge.sendMouseUp(buttonMask)
+    }
+
+    fun sendSystemAction(action: String) {
+        if (_mode.value == Mode.WIFI_FILE) PcWifiFileBridge.sendSystemAction(action)
+    }
+
     fun sendMouseScroll(wheel: Int) {
         when (_mode.value) {
             Mode.BLUETOOTH -> BluetoothHidController.sendMouseScroll(wheel)

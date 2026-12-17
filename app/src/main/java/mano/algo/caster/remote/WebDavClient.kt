@@ -55,17 +55,25 @@ object WebDavClient {
                 authHeader(profile)?.let { setRequestProperty("Authorization", it) }
                 doOutput = true
             }
-            conn.outputStream.use { it.write(PROPFIND_BODY.toByteArray(Charsets.UTF_8)) }
-            val code = conn.responseCode
-            if (code !in 200..299) {
-                error("WebDAV PROPFIND failed: HTTP $code")
+            try {
+                conn.outputStream.use { it.write(PROPFIND_BODY.toByteArray(Charsets.UTF_8)) }
+                val code = conn.responseCode
+                if (code !in 200..299) {
+                    runCatching { conn.errorStream?.close() }
+                    error("WebDAV PROPFIND failed: HTTP $code")
+                }
+                val xml = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                parsePropfind(xml, normPath)
+            } finally {
+                conn.disconnect()
             }
-            val xml = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-            parsePropfind(xml, normPath)
         }
     }
 
-    suspend fun downloadText(profile: ConnectionProfile, path: String): Result<String> = withContext(Dispatchers.IO) {
+    suspend fun downloadText(profile: ConnectionProfile, path: String): Result<String> =
+        downloadBytes(profile, path).map { String(it, Charsets.UTF_8) }
+
+    suspend fun downloadBytes(profile: ConnectionProfile, path: String): Result<ByteArray> = withContext(Dispatchers.IO) {
         runCatching {
             val normPath = if (path.startsWith("/")) path else "/$path"
             val conn = (URL(baseUrl(profile) + normPath).openConnection() as HttpURLConnection).apply {
@@ -74,12 +82,22 @@ object WebDavClient {
                 readTimeout = 12_000
                 authHeader(profile)?.let { setRequestProperty("Authorization", it) }
             }
-            if (conn.responseCode !in 200..299) error("HTTP ${conn.responseCode}")
-            conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            try {
+                if (conn.responseCode !in 200..299) {
+                    runCatching { conn.errorStream?.close() }
+                    error("HTTP ${conn.responseCode}")
+                }
+                conn.inputStream.use { it.readBytes() }
+            } finally {
+                conn.disconnect()
+            }
         }
     }
 
-    suspend fun uploadText(profile: ConnectionProfile, path: String, content: String): Result<Unit> = withContext(Dispatchers.IO) {
+    suspend fun uploadText(profile: ConnectionProfile, path: String, content: String): Result<Unit> =
+        uploadBytes(profile, path, content.toByteArray(Charsets.UTF_8))
+
+    suspend fun uploadBytes(profile: ConnectionProfile, path: String, bytes: ByteArray): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
             val normPath = if (path.startsWith("/")) path else "/$path"
             val conn = (URL(baseUrl(profile) + normPath).openConnection() as HttpURLConnection).apply {
@@ -89,8 +107,15 @@ object WebDavClient {
                 doOutput = true
                 authHeader(profile)?.let { setRequestProperty("Authorization", it) }
             }
-            conn.outputStream.use { it.write(content.toByteArray(Charsets.UTF_8)) }
-            if (conn.responseCode !in 200..299) error("HTTP ${conn.responseCode}")
+            try {
+                conn.outputStream.use { it.write(bytes) }
+                if (conn.responseCode !in 200..299) {
+                    runCatching { conn.errorStream?.close() }
+                    error("HTTP ${conn.responseCode}")
+                }
+            } finally {
+                conn.disconnect()
+            }
         }
     }
 

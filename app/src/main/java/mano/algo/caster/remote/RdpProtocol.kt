@@ -21,7 +21,6 @@ object RdpProtocol {
     const val NEG_TYPE_FAILURE = 0x03
 
     const val FAILURE_SSL_REQUIRED = 0x00000001
-    const val FAILURE_SSL_NOT_ALLOWED = 0x00000002
     const val FAILURE_HYBRID_REQUIRED = 0x00000005
 
     const val MCS_GLOBAL_CHANNEL = 1003
@@ -40,16 +39,13 @@ object RdpProtocol {
 
     // Update types
     const val UPDATE_BITMAP = 0x0001
-    const val UPDATE_SYNCHRONIZE = 0x0003
 
     // Mouse pointer flags
     const val PTRFLAGS_WHEEL = 0x0200
-    const val PTRFLAGS_WHEEL_NEGATIVE = 0x0100
     const val PTRFLAGS_MOVE = 0x0800
     const val PTRFLAGS_DOWN = 0x8000
     const val PTRFLAGS_BUTTON1 = 0x1000
     const val PTRFLAGS_BUTTON2 = 0x2000
-    const val PTRFLAGS_BUTTON3 = 0x4000
 
     // Keyboard flags
     const val KBDFLAGS_EXTENDED = 0x0100
@@ -208,7 +204,8 @@ object RdpProtocol {
             putInt(0) // extEncryptionMethods
         }.array()
 
-        val gccUserData = csCore + csSecurity
+        val csNet = RdpChannels.buildCsNet(listOf(RdpChannels.CHANNEL_RDPSND, RdpChannels.CHANNEL_DRDYNVC, RdpChannels.CHANNEL_CLIPRDR))
+        val gccUserData = csCore + csSecurity + csNet
         val gccHeader = byteArrayOf(
             0x00, 0x05, 0x00, 0x14, 0x7C, 0x00, 0x01,
             ((gccUserData.size + 14) ushr 8 or 0x80).toByte(),
@@ -257,7 +254,7 @@ object RdpProtocol {
         if (x224Payload.size < off + 4 || (x224Payload[off].toInt() and 0xFF) != 0x2E) {
             error("Expected MCS Attach User Confirm")
         }
-        return ((x224Payload[off + 2].toInt() and 0xFF) shl 8) or (x224Payload[off + 3].toInt() and 0xFF) + 1001
+        return (((x224Payload[off + 2].toInt() and 0xFF) shl 8) or (x224Payload[off + 3].toInt() and 0xFF)) + 1001
     }
 
     fun buildMcsChannelJoin(userId: Int, channelId: Int): ByteArray {

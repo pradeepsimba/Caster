@@ -3,7 +3,22 @@ package mano.algo.caster.server
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import org.json.JSONArray
 import org.json.JSONObject
+
+data class WatchPartyChatMessage(
+    val id: Long,
+    val sender: String,
+    val text: String,
+    val atMs: Long,
+) {
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("id", id)
+        put("sender", sender)
+        put("text", text)
+        put("atMs", atMs)
+    }
+}
 
 data class WatchPartyState(
     val active: Boolean = false,
@@ -13,6 +28,11 @@ data class WatchPartyState(
     val positionSec: Double = 0.0,
     val playing: Boolean = false,
     val hostLabel: String = "",
+    val hostLocked: Boolean = false,
+    val lastReaction: String = "",
+    val reactionBy: String = "",
+    val reactionAtMs: Long = 0L,
+    val chat: List<WatchPartyChatMessage> = emptyList(),
     val updatedAtMs: Long = 0L,
 ) {
     /** Estimated playback position at [nowMs] accounting for elapsed wall-clock time while playing. */
@@ -30,6 +50,11 @@ data class WatchPartyState(
         put("positionSec", estimatedPositionSec(nowMs))
         put("playing", playing)
         put("hostLabel", hostLabel)
+        put("hostLocked", hostLocked)
+        put("lastReaction", lastReaction)
+        put("reactionBy", reactionBy)
+        put("reactionAtMs", reactionAtMs)
+        put("chat", JSONArray().apply { chat.forEach { put(it.toJson()) } })
         put("updatedAtMs", updatedAtMs)
         put("serverTimeMs", nowMs)
     }
@@ -42,7 +67,7 @@ object WatchPartyManager {
     private val _state = MutableStateFlow(WatchPartyState())
     val state: StateFlow<WatchPartyState> = _state.asStateFlow()
 
-    fun start(mediaId: Long, kind: String, mediaName: String, hostLabel: String, positionSec: Double = 0.0) {
+    fun start(mediaId: Long, kind: String, mediaName: String, hostLabel: String, positionSec: Double = 0.0, hostLocked: Boolean = false) {
         _state.value = WatchPartyState(
             active = true,
             mediaId = mediaId,
@@ -51,12 +76,39 @@ object WatchPartyManager {
             positionSec = positionSec.coerceAtLeast(0.0),
             playing = true,
             hostLabel = hostLabel,
+            hostLocked = hostLocked,
             updatedAtMs = System.currentTimeMillis(),
         )
     }
 
-    fun sync(positionSec: Double, playing: Boolean, mediaId: Long? = null, kind: String? = null, mediaName: String? = null, hostLabel: String? = null) {
+    private fun canControl(current: WatchPartyState, callerLabel: String?): Boolean {
+        if (!current.hostLocked) return true
+        if (callerLabel.isNullOrBlank()) return false
+        return callerLabel == current.hostLabel || callerLabel == "Phone"
+    }
+
+    fun setHostLocked(locked: Boolean, callerLabel: String): Boolean {
         val current = _state.value
+        if (!current.active) return false
+        if (current.hostLocked && !canControl(current, callerLabel)) return false
+        _state.value = current.copy(
+            hostLocked = locked,
+            hostLabel = if (locked) callerLabel else current.hostLabel,
+            updatedAtMs = System.currentTimeMillis(),
+        )
+        return true
+    }
+
+    fun sync(
+        positionSec: Double,
+        playing: Boolean,
+        mediaId: Long? = null,
+        kind: String? = null,
+        mediaName: String? = null,
+        hostLabel: String? = null,
+    ): Boolean {
+        val current = _state.value
+        if (current.active && !canControl(current, hostLabel)) return false
         _state.value = current.copy(
             active = true,
             mediaId = mediaId ?: current.mediaId,
@@ -64,12 +116,45 @@ object WatchPartyManager {
             mediaName = mediaName ?: current.mediaName,
             positionSec = positionSec.coerceAtLeast(0.0),
             playing = playing,
-            hostLabel = hostLabel ?: current.hostLabel,
+            hostLabel = if (current.hostLocked) current.hostLabel else (hostLabel ?: current.hostLabel),
             updatedAtMs = System.currentTimeMillis(),
         )
+        return true
     }
 
-    fun stop() {
+    private var nextChatId = 1L
+
+    fun react(emoji: String, byLabel: String): Boolean {
+        val current = _state.value
+        val clean = emoji.trim().take(8)
+        if (!current.active || clean.isEmpty()) return false
+        _state.value = current.copy(
+            lastReaction = clean,
+            reactionBy = byLabel,
+            reactionAtMs = System.currentTimeMillis(),
+        )
+        return true
+    }
+
+    fun sendChat(text: String, byLabel: String): Boolean {
+        val current = _state.value
+        val clean = text.trim().take(240)
+        if (!current.active || clean.isEmpty()) return false
+        val msg = WatchPartyChatMessage(
+            id = nextChatId++,
+            sender = byLabel.ifBlank { "Guest" },
+            text = clean,
+            atMs = System.currentTimeMillis(),
+        )
+        val updated = (current.chat + msg).takeLast(50)
+        _state.value = current.copy(chat = updated)
+        return true
+    }
+
+    fun stop(callerLabel: String = "Phone"): Boolean {
+        val current = _state.value
+        if (current.active && !canControl(current, callerLabel)) return false
         _state.value = WatchPartyState()
+        return true
     }
 }

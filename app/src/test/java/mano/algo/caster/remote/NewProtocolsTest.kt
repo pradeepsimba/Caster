@@ -83,7 +83,6 @@ class NewProtocolsTest {
                 host = "10.0.0.5",
                 port = 22,
                 username = "ubuntu",
-                sshTunnels = "L:8080:127.0.0.1:80",
             ),
             ConnectionProfile(
                 name = "NAS WebDAV",
@@ -99,7 +98,6 @@ class NewProtocolsTest {
         assertEquals(3, decoded.size)
         assertEquals(RemoteProtocol.VNC, decoded[0].protocol)
         assertEquals("AA:BB:CC:DD:EE:FF", decoded[0].macAddress)
-        assertEquals("L:8080:127.0.0.1:80", decoded[1].sshTunnels)
         assertEquals(RemoteProtocol.WEBDAV, decoded[2].protocol)
         assertTrue(decoded[2].useHttps)
     }
