@@ -44,3 +44,17 @@ val VncViolet = Color(0xFF8B5CF6)
 val TelnetEmerald = Color(0xFF10B981)
 val WebDavCyan = Color(0xFF06B6D4)
 val FtpAmber = Color(0xFFF59E0B)
+
+// "Aurora" surfaces: the app's current look (the TV/PC remote keeps the older palette above).
+val AuroraDarkBackground = Color(0xFF090B14)
+val AuroraDarkLowest = Color(0xFF06070E)
+val AuroraDarkLow = Color(0xFF10121F)
+val AuroraDark = Color(0xFF171A2B)
+val AuroraDarkHigh = Color(0xFF1F2338)
+val AuroraDarkHighest = Color(0xFF292E4A)
+
+val AuroraLightBackground = Color(0xFFF5F6FD)
+val AuroraLightLow = Color(0xFFFFFFFF)
+val AuroraLight = Color(0xFFEFF0FA)
+val AuroraLightHigh = Color(0xFFE6E8F6)
+val AuroraLightHighest = Color(0xFFDCDFF1)

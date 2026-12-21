@@ -95,6 +95,7 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
@@ -752,6 +753,29 @@ fun RemoteScreen(
                     tvKeyboard = tvKeyboard,
                     modifier = Modifier.fillMaxSize(),
                 )
+                val sleepMins by mano.algo.caster.tv.TvRemote.sleepTimerMinutes.collectAsStateWithLifecycle()
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = if (sleepMins > 0) MaterialTheme.colorScheme.primaryContainer else Color.Black.copy(alpha = 0.55f),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f)),
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(top = 12.dp, end = 64.dp)
+                        .clickable {
+                            val opts = listOf(0, 15, 30, 60)
+                            val idx = opts.indexOfFirst { it > sleepMins }
+                            val next = if (sleepMins == 0) 15 else if (idx == -1) 0 else opts[idx]
+                            mano.algo.caster.tv.TvRemote.scheduleSleepTimer(next)
+                        },
+                ) {
+                    Text(
+                        text = if (sleepMins > 0) "Sleep ${sleepMins}m" else "Sleep",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (sleepMins > 0) MaterialTheme.colorScheme.onPrimaryContainer else Color.White,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                    )
+                }
             }
         }
 
@@ -1651,6 +1675,46 @@ private fun AppsUpperPage(
     }
 }
 
+private val tvAppIconCache = android.util.LruCache<String, androidx.compose.ui.graphics.ImageBitmap>(64)
+
+private val tvIconTrustAllSsl: javax.net.ssl.SSLSocketFactory by lazy {
+    val tm = arrayOf<javax.net.ssl.TrustManager>(
+        @Suppress("CustomX509TrustManager")
+        object : javax.net.ssl.X509TrustManager {
+            override fun checkClientTrusted(c: Array<java.security.cert.X509Certificate>?, a: String?) {}
+            override fun checkServerTrusted(c: Array<java.security.cert.X509Certificate>?, a: String?) {}
+            override fun getAcceptedIssuers(): Array<java.security.cert.X509Certificate> = emptyArray()
+        },
+    )
+    javax.net.ssl.SSLContext.getInstance("TLS").apply { init(null, tm, java.security.SecureRandom()) }.socketFactory
+}
+
+private suspend fun loadTvAppIcon(urlStr: String): androidx.compose.ui.graphics.ImageBitmap? {
+    tvAppIconCache.get(urlStr)?.let { return it }
+    return kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        runCatching {
+            val url = java.net.URL(urlStr)
+            val conn = mano.algo.caster.tv.LanNetwork.open(url) as? java.net.HttpURLConnection ?: return@runCatching null
+            if (conn is javax.net.ssl.HttpsURLConnection) {
+                conn.sslSocketFactory = tvIconTrustAllSsl
+                conn.hostnameVerifier = javax.net.ssl.HostnameVerifier { _, _ -> true }
+            }
+            conn.connectTimeout = 2500
+            conn.readTimeout = 3000
+            try {
+                if (conn.responseCode !in 200..299) return@runCatching null
+                conn.inputStream.use { stream ->
+                    android.graphics.BitmapFactory.decodeStream(stream)?.asImageBitmap()
+                }
+            } finally {
+                conn.disconnect()
+            }
+        }.getOrNull()?.also { bmp ->
+            tvAppIconCache.put(urlStr, bmp)
+        }
+    }
+}
+
 @Composable
 private fun AppTileButton(
     app: InstalledTvApp,
@@ -1658,8 +1722,21 @@ private fun AppTileButton(
     modifier: Modifier = Modifier,
 ) {
     val scheme = MaterialTheme.colorScheme
-    val lower = "${app.title} ${app.id}".lowercase()
+    val titleLower = app.title.lowercase()
+    val idLower = app.id.lowercase()
+    val lower = "$titleLower $idLower"
+    val isBrowser = "browser" in titleLower || "internet" in titleLower || "web browser" in titleLower || "browser" in idLower
+    val iconUrl = app.iconUrl
+    val remoteIcon by androidx.compose.runtime.produceState<androidx.compose.ui.graphics.ImageBitmap?>(
+        initialValue = iconUrl?.let { tvAppIconCache.get(it) },
+        key1 = iconUrl,
+    ) {
+        if (value == null && iconUrl != null) {
+            value = loadTvAppIcon(iconUrl)
+        }
+    }
     val bg = when {
+        remoteIcon != null -> scheme.surfaceContainerHighest
         "youtube" in lower -> Color(0xFFFFFFFF)
         "netflix" in lower -> Color(0xFF141414)
         "prime" in lower -> Color(0xFF00A8E1)
@@ -1669,7 +1746,7 @@ private fun AppTileButton(
         "plex" in lower -> Color(0xFF1F2326)
         "twitch" in lower -> Color(0xFF9146FF)
         "apple" in lower -> Color(0xFF1C1C1E)
-        "browser" in lower || "web" in lower || "internet" in lower -> Color(0xFF5C6BC0)
+        isBrowser -> Color(0xFF5C6BC0)
         else -> scheme.surfaceContainerHighest
     }
 
@@ -1680,7 +1757,19 @@ private fun AppTileButton(
         color = bg,
     ) {
         Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(6.dp)) {
-            TvAppIcon(app = app, lower = lower, fallbackTint = scheme.onSurface)
+            val bmp = remoteIcon
+            if (bmp != null) {
+                androidx.compose.foundation.Image(
+                    bitmap = bmp,
+                    contentDescription = app.title,
+                    contentScale = androidx.compose.ui.layout.ContentScale.Fit,
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(RoundedCornerShape(8.dp)),
+                )
+            } else {
+                TvAppIcon(app = app, lower = lower, titleLower = titleLower, isBrowser = isBrowser, fallbackTint = scheme.onSurface)
+            }
         }
     }
 }
@@ -1689,6 +1778,8 @@ private fun AppTileButton(
 private fun TvAppIcon(
     app: InstalledTvApp,
     lower: String,
+    titleLower: String = app.title.lowercase(),
+    isBrowser: Boolean = false,
     fallbackTint: Color,
 ) {
     when {
@@ -1831,7 +1922,7 @@ private fun TvAppIcon(
                 drawRect(Color(0xFF9146FF), Offset(w * 0.58f, h * 0.30f), Size(w * 0.08f, h * 0.24f))
             }
         }
-        "browser" in lower || "web" in lower || "internet" in lower -> {
+        isBrowser -> {
             Icon(
                 imageVector = WebGlobeIcon,
                 contentDescription = null,
@@ -1839,7 +1930,7 @@ private fun TvAppIcon(
                 modifier = Modifier.size(26.dp),
             )
         }
-        "setting" in lower -> {
+        "setting" in titleLower -> {
             Icon(
                 imageVector = Icons.Default.Settings,
                 contentDescription = null,
@@ -1847,7 +1938,7 @@ private fun TvAppIcon(
                 modifier = Modifier.size(26.dp),
             )
         }
-        "live" in lower || "tv" in lower && "apple" !in lower -> {
+        "live tv" in titleLower || titleLower == "tv" || "livetv" in lower -> {
             Icon(
                 imageVector = LiveTvIcon,
                 contentDescription = null,

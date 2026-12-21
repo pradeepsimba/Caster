@@ -1188,6 +1188,13 @@ fun PcTouchpadScreen(
                                         var maxPointers = 1
                                         var accumX = 0f
                                         var accumY = 0f
+                                        val touchLevel = context.getSharedPreferences("caster_touch", android.content.Context.MODE_PRIVATE)
+                                            .getInt("speed_level", 1)
+                                        val touchScale = when (touchLevel) {
+                                            0 -> 0.7f
+                                            2 -> 1.5f
+                                            else -> 1.0f
+                                        }
                                         var scrollAccumX = 0f
                                         var scrollAccumY = 0f
                                         var threeX = 0f
@@ -1272,8 +1279,8 @@ fun PcTouchpadScreen(
                                                     scrollAccumX = 0f
                                                 }
                                             } else {
-                                                accumX += dx * 1.65f
-                                                accumY += dy * 1.65f
+                                                accumX += dx * 1.65f * touchScale
+                                                accumY += dy * 1.65f * touchScale
                                                 val sendX = accumX.roundToInt()
                                                 val sendY = accumY.roundToInt()
                                                 if (kotlin.math.abs(sendX) >= 2 || kotlin.math.abs(sendY) >= 2) {

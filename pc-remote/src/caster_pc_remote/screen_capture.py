@@ -1,5 +1,6 @@
 """Cross-platform JPEG screen capture for Caster PC Remote (Wayland Portal/PipeWire, X11, Windows, macOS)."""
 
+import hashlib
 import io
 import os
 import shutil
@@ -221,8 +222,56 @@ class WaylandPortalCapturer:
 
 
 class ScreenCapturer:
-    def __init__(self):
+    def __init__(self, max_width: int = 854, jpeg_quality: int = 60, monitor_index: int = 1, fmt: str = "WEBP"):
         self._wayland: WaylandPortalCapturer | None = None
+        self.max_width = max(320, min(1920, int(max_width)))
+        self.jpeg_quality = max(20, min(95, int(jpeg_quality)))
+        self.monitor_index = max(1, int(monitor_index))
+        self.fmt = "WEBP" if str(fmt).upper() == "WEBP" else "JPEG"
+        self._last_digest: str | None = None
+
+    def _encode_image(self, img) -> bytes:
+        img.thumbnail((self.max_width, self._max_height()))
+        rgb = img.convert("RGB")
+        buf = io.BytesIO()
+        if self.fmt == "WEBP":
+            try:
+                rgb.save(buf, format="WEBP", quality=self.jpeg_quality, method=1)
+                return buf.getvalue()
+            except Exception:
+                buf = io.BytesIO()
+        rgb.save(buf, format="JPEG", quality=self.jpeg_quality)
+        return buf.getvalue()
+
+    def grab_jpeg_delta(self, force: bool = False) -> bytes | None:
+        """Returns JPEG bytes only when the frame changed since the last call (or force=True)."""
+        frame = self.grab_jpeg()
+        if not frame:
+            return None
+        digest = hashlib.md5(frame, usedforsecurity=False).hexdigest()
+        if not force and digest == self._last_digest:
+            return None
+        self._last_digest = digest
+        return frame
+
+    def configure(
+        self,
+        max_width: int | None = None,
+        jpeg_quality: int | None = None,
+        monitor_index: int | None = None,
+        fmt: str | None = None,
+    ):
+        if max_width is not None:
+            self.max_width = max(320, min(1920, int(max_width)))
+        if jpeg_quality is not None:
+            self.jpeg_quality = max(20, min(95, int(jpeg_quality)))
+        if monitor_index is not None:
+            self.monitor_index = max(1, int(monitor_index))
+        if fmt is not None:
+            self.fmt = "WEBP" if str(fmt).upper() == "WEBP" else "JPEG"
+
+    def _max_height(self) -> int:
+        return int(self.max_width * 9 / 16)
 
     def grab_jpeg(self) -> bytes | None:
         # 1. Wayland PipeWire portal
@@ -238,10 +287,7 @@ class ScreenCapturer:
             from PIL import ImageGrab
 
             img = ImageGrab.grab()
-            img.thumbnail((854, 480))
-            buf = io.BytesIO()
-            img.convert("RGB").save(buf, format="JPEG", quality=55)
-            return buf.getvalue()
+            return self._encode_image(img)
         except Exception:
             pass
 
@@ -251,21 +297,20 @@ class ScreenCapturer:
             from PIL import Image
 
             with mss.mss() as sct:
-                shot = sct.grab(sct.monitors[1])
+                idx = self.monitor_index if self.monitor_index < len(sct.monitors) else 1
+                shot = sct.grab(sct.monitors[idx])
                 img = Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX")
-                img.thumbnail((854, 480))
-                buf = io.BytesIO()
-                img.save(buf, format="JPEG", quality=55)
-                return buf.getvalue()
+                return self._encode_image(img)
         except Exception:
             pass
 
         # 4. Linux CLI fallbacks
+        q = str(self.jpeg_quality)
         for tool, build_cmd in (
-            ("grim", lambda p: ["grim", "-t", "jpeg", "-q", "55", p]),
-            ("scrot", lambda p: ["scrot", "-o", "-q", "55", p]),
+            ("grim", lambda p: ["grim", "-t", "jpeg", "-q", q, p]),
+            ("scrot", lambda p: ["scrot", "-o", "-q", q, p]),
             ("gnome-screenshot", lambda p: ["gnome-screenshot", "-f", p]),
-            ("import", lambda p: ["import", "-window", "root", "-quality", "55", p]),
+            ("import", lambda p: ["import", "-window", "root", "-quality", q, p]),
         ):
             if not shutil.which(tool):
                 continue
@@ -285,10 +330,7 @@ class ScreenCapturer:
                         from PIL import Image
 
                         img = Image.open(io.BytesIO(raw))
-                        img.thumbnail((854, 480))
-                        buf = io.BytesIO()
-                        img.convert("RGB").save(buf, format="JPEG", quality=55)
-                        return buf.getvalue()
+                        return self._encode_image(img)
                     except Exception:
                         return raw
             except Exception:
@@ -303,3 +345,36 @@ class ScreenCapturer:
     def stop(self):
         if self._wayland is not None:
             self._wayland.stop()
+
+
+def grab_h264_chunk(width: int = 854, fps: int = 15, duration_sec: float = 1.0) -> bytes | None:
+    """Optional zero-latency H.264 Annex-B encoder helper using ffmpeg (when installed).
+
+    Returns raw H.264 bytes or None if ffmpeg/capture source is unavailable.
+    """
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        return None
+    w = max(320, min(1920, int(width)))
+    f = max(1, min(30, int(fps)))
+    d = max(0.2, min(5.0, float(duration_sec)))
+    if os.name == "nt":
+        src = ["-f", "gdigrab", "-i", "desktop"]
+    elif os.environ.get("DISPLAY"):
+        src = ["-f", "x11grab", "-i", os.environ["DISPLAY"]]
+    else:
+        return None
+    cmd = [
+        ffmpeg, "-loglevel", "error",
+        "-framerate", str(f),
+        *src,
+        "-t", f"{d:.2f}",
+        "-vf", f"scale={w}:-2",
+        "-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency",
+        "-f", "h264", "pipe:1",
+    ]
+    try:
+        out = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=d + 3.0)
+        return out.stdout if out.returncode == 0 and out.stdout else None
+    except Exception:
+        return None

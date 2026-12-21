@@ -32,6 +32,38 @@ object SubtitleFinder {
 
     fun vtt(context: Context, video: Uri): String? = find(context, video)?.let { runCatching { toVtt(it.readText()) }.getOrNull() }
 
+    /** Fast check for whether [video] has an embedded text/SRT/WebVTT subtitle track (reads headers only). */
+    fun hasEmbeddedSubtitle(context: Context, video: Uri): Boolean = runCatching {
+        val extractor = MediaExtractor()
+        try {
+            extractor.setDataSource(context, video, null)
+            for (i in 0 until extractor.trackCount) {
+                val mime = extractor.getTrackFormat(i).getString(MediaFormat.KEY_MIME) ?: continue
+                if (mime.startsWith("text/") || mime == "application/x-subrip") return@runCatching true
+            }
+            false
+        } finally {
+            runCatching { extractor.release() }
+        }
+    }.getOrDefault(false)
+
+    /** Finds and extracts the first embedded subtitle track in [video], if any. */
+    fun firstEmbeddedVtt(context: Context, video: Uri): String? = runCatching {
+        val extractor = MediaExtractor()
+        try {
+            extractor.setDataSource(context, video, null)
+            for (i in 0 until extractor.trackCount) {
+                val mime = extractor.getTrackFormat(i).getString(MediaFormat.KEY_MIME) ?: continue
+                if (mime.startsWith("text/") || mime == "application/x-subrip") {
+                    return@runCatching extractEmbeddedVtt(context, video, i)
+                }
+            }
+            null
+        } finally {
+            runCatching { extractor.release() }
+        }
+    }.getOrNull()
+
     /** Extracts an embedded text/SRT/WebVTT track at [trackIndex] into WebVTT format. */
     fun extractEmbeddedVtt(context: Context, video: Uri, trackIndex: Int): String? = runCatching {
         val extractor = MediaExtractor()
@@ -51,8 +83,7 @@ object SubtitleFinder {
                 val size = extractor.readSampleData(buf, 0)
                 if (size < 0) break
                 val startUs = extractor.sampleTime.coerceAtLeast(0L)
-                val durUs = runCatching { fmt.getLong(MediaFormat.KEY_DURATION) }.getOrDefault(0L)
-                val endUs = startUs + if (durUs in 100_000L..10_000_000L) durUs else 2_500_000L
+                val endUs = startUs + 2_500_000L
                 val bytes = ByteArray(size)
                 buf.get(bytes)
                 val text = String(bytes, Charsets.UTF_8).trim()

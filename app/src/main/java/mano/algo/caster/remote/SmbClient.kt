@@ -9,9 +9,13 @@ import com.hierynomus.smbj.auth.AuthenticationContext
 import com.hierynomus.smbj.share.DiskShare
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import mano.algo.caster.tv.LanNetwork
 import java.io.ByteArrayOutputStream
+import java.net.InetAddress
+import java.net.Socket
 import java.util.EnumSet
 import java.util.concurrent.TimeUnit
+import javax.net.SocketFactory
 
 /**
  * SMBv2/SMBv3 client powered by `smbj` for browsing Windows/NAS shares.
@@ -19,9 +23,22 @@ import java.util.concurrent.TimeUnit
  * or configured via `profile.rdpDomain` / `share` if needed).
  */
 object SmbClient {
+    private val lanSocketFactory = object : SocketFactory() {
+        override fun createSocket(): Socket = Socket().also { LanNetwork.bind(it) }
+        override fun createSocket(host: String?, port: Int): Socket =
+            Socket().also { LanNetwork.bind(it); it.connect(java.net.InetSocketAddress(host, port), 8_000) }
+        override fun createSocket(host: String?, port: Int, localHost: InetAddress?, localPort: Int): Socket =
+            Socket(host, port, localHost, localPort).also { LanNetwork.bind(it) }
+        override fun createSocket(host: InetAddress?, port: Int): Socket =
+            Socket().also { LanNetwork.bind(it); it.connect(java.net.InetSocketAddress(host, port), 8_000) }
+        override fun createSocket(address: InetAddress?, port: Int, localAddress: InetAddress?, localPort: Int): Socket =
+            Socket(address, port, localAddress, localPort).also { LanNetwork.bind(it) }
+    }
+
     private fun config() = SmbConfig.builder()
         .withTimeout(8, TimeUnit.SECONDS)
         .withSoTimeout(10, TimeUnit.SECONDS)
+        .withSocketFactory(lanSocketFactory)
         .build()
 
     private fun auth(profile: ConnectionProfile): AuthenticationContext {
@@ -49,7 +66,7 @@ object SmbClient {
                 )
             }
             SMBClient(config()).use { client ->
-                client.connect(profile.host, profile.port).use { conn ->
+                client.connect(profile.host.trim(), profile.port).use { conn ->
                     val session = conn.authenticate(auth(profile))
                     val share = session.connectShare(shareName) as DiskShare
                     share.use { disk ->
@@ -81,7 +98,7 @@ object SmbClient {
             val (shareName, relPath) = splitShareAndPath(path)
             require(shareName.isNotEmpty() && relPath.isNotEmpty()) { "Invalid SMB file path" }
             SMBClient(config()).use { client ->
-                client.connect(profile.host, profile.port).use { conn ->
+                client.connect(profile.host.trim(), profile.port).use { conn ->
                     val session = conn.authenticate(auth(profile))
                     (session.connectShare(shareName) as DiskShare).use { disk ->
                         disk.openFile(
@@ -110,7 +127,7 @@ object SmbClient {
             val (shareName, relPath) = splitShareAndPath(path)
             require(shareName.isNotEmpty() && relPath.isNotEmpty()) { "Invalid SMB file path" }
             SMBClient(config()).use { client ->
-                client.connect(profile.host, profile.port).use { conn ->
+                client.connect(profile.host.trim(), profile.port).use { conn ->
                     val session = conn.authenticate(auth(profile))
                     (session.connectShare(shareName) as DiskShare).use { disk ->
                         disk.openFile(
@@ -131,4 +148,19 @@ object SmbClient {
 
     suspend fun uploadText(profile: ConnectionProfile, path: String, text: String): Result<Unit> =
         uploadBytes(profile, path, text.toByteArray(Charsets.UTF_8))
+
+    suspend fun delete(profile: ConnectionProfile, path: String, isDir: Boolean): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val (shareName, relPath) = splitShareAndPath(path)
+            require(shareName.isNotEmpty() && relPath.isNotEmpty()) { "Invalid SMB path" }
+            SMBClient(config()).use { client ->
+                client.connect(profile.host.trim(), profile.port).use { conn ->
+                    val session = conn.authenticate(auth(profile))
+                    (session.connectShare(shareName) as DiskShare).use { disk ->
+                        if (isDir) disk.rmdir(relPath, true) else disk.rm(relPath)
+                    }
+                }
+            }
+        }
+    }
 }

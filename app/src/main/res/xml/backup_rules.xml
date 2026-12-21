@@ -21,6 +21,11 @@
     <exclude domain="sharedpref" path="caster_macros.xml" />
     <exclude domain="sharedpref" path="pc_remote_prefs.xml" />
     <exclude domain="sharedpref" path="pc_dongle_prefs.xml" />
+    <exclude domain="sharedpref" path="caster_theme.xml" />
+    <exclude domain="sharedpref" path="caster_share_schedule.xml" />
+    <exclude domain="sharedpref" path="caster_autobackup.xml" />
+    <exclude domain="sharedpref" path="caster_touch.xml" />
+    <exclude domain="sharedpref" path="caster_jump_hosts.xml" />
     <exclude domain="file" path="crash.log" />
     <exclude domain="file" path="activity.log" />
 </full-backup-content>

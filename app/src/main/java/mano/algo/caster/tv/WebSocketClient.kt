@@ -1,18 +1,23 @@
 package mano.algo.caster.tv
 
-import java.io.BufferedInputStream
-import java.io.ByteArrayOutputStream
 import java.io.Closeable
 import java.io.EOFException
-import java.io.IOException
-import java.io.InputStream
+import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
+import javax.net.SocketFactory
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import javax.net.ssl.X509TrustManager
+import java.io.IOException
 import java.net.Socket
 import java.net.SocketTimeoutException
-import java.security.MessageDigest
 import java.security.SecureRandom
 import javax.net.ssl.SSLContext
-import javax.net.ssl.SSLSocket
 import javax.net.ssl.TrustManager
 
 /** The TV was reached, but turned this phone down (it wasn't allowed, or the answer to "Allow?" was No or too late). */
@@ -44,149 +49,75 @@ internal object Base64Lite {
     fun encode(text: String): String = encode(text.toByteArray(Charsets.UTF_8))
 }
 
+/** Binds every socket OkHttp opens to the home network, so a TV is reached even while mobile data is the default route. */
+private object LanSocketFactory : SocketFactory() {
+    private val plain = getDefault()
+    private fun bound(s: Socket) = s.also { LanNetwork.bind(it) }
+    override fun createSocket(): Socket = bound(plain.createSocket())
+    override fun createSocket(host: String?, port: Int): Socket = bound(plain.createSocket()).also { it.connect(InetSocketAddress(host, port)) }
+    override fun createSocket(host: String?, port: Int, local: InetAddress?, localPort: Int): Socket =
+        bound(plain.createSocket()).also { it.bind(InetSocketAddress(local, localPort)); it.connect(InetSocketAddress(host, port)) }
+    override fun createSocket(host: InetAddress?, port: Int): Socket = bound(plain.createSocket()).also { it.connect(InetSocketAddress(host, port)) }
+    override fun createSocket(address: InetAddress?, port: Int, local: InetAddress?, localPort: Int): Socket =
+        bound(plain.createSocket()).also { it.bind(InetSocketAddress(local, localPort)); it.connect(InetSocketAddress(address, port)) }
+}
+
 /**
- * A small WebSocket client (RFC 6455), enough for the Samsung and LG TV remotes: text messages, and the pings that keep
- * a connection alive. Nothing else of the protocol is needed.
+ * A blocking WebSocket client for the Samsung and LG TV remotes, built on OkHttp (RFC 6455 framing, masking, ping/pong and
+ * close handling come from the library). Messages arrive through a queue, so the TV code reads them one at a time.
  */
 internal class WebSocketClient private constructor(
-    private val socket: Socket,
-    private val input: InputStream,
+    private val socket: WebSocket,
+    private val events: LinkedBlockingQueue<Any>,
+    private val client: OkHttpClient,
     /** The fingerprint of the TV's certificate on a secure connection (what to remember about a paired TV), else null. */
     val serverFingerprint: String?,
 ) : Closeable {
-    private val output = socket.getOutputStream()
-    private val writeLock = Any()
+    private object Closed
+    private class Failed(val error: Throwable)
 
-    /** Set once the TV has answered a ping. A TV that never does isn't given up on for being quiet. */
-    @Volatile private var answersPings = false
+    @Volatile private var ended: Throwable? = null
 
     /** Sends one text message. */
-    fun sendText(text: String) = sendFrame(OP_TEXT, text.toByteArray(Charsets.UTF_8))
-
-    private fun sendPing() = sendFrame(OP_PING, ByteArray(0))
-
-    private fun sendFrame(opcode: Int, payload: ByteArray) {
-        val size = payload.size
-        val headerLen = when {
-            size < 126 -> 2
-            size < 65_536 -> 4
-            else -> 10
-        }
-        val out = ByteArray(headerLen + 4 + size)
-        out[0] = (0x80 or opcode).toByte()
-        when {
-            size < 126 -> out[1] = (0x80 or size).toByte()
-            size < 65_536 -> {
-                out[1] = (0x80 or 126).toByte()
-                out[2] = (size shr 8).toByte()
-                out[3] = (size and 0xFF).toByte()
-            }
-            else -> {
-                out[1] = (0x80 or 127).toByte()
-                val s = size.toLong()
-                for (i in 0 until 8) out[2 + i] = ((s ushr ((7 - i) * 8)) and 0xFF).toByte()
-            }
-        }
-        val mask = ByteArray(4).also(random::nextBytes)
-        System.arraycopy(mask, 0, out, headerLen, 4)
-        val payloadOffset = headerLen + 4
-        for (i in 0 until size) {
-            out[payloadOffset + i] = (payload[i].toInt() xor mask[i and 3].toInt()).toByte()
-        }
-        synchronized(writeLock) {
-            output.write(out)
-            output.flush()
-        }
+    fun sendText(text: String) {
+        ended?.let { throw IOException(it.message ?: "The TV closed the connection", it) }
+        if (!socket.send(text)) throw IOException("The TV closed the connection")
     }
 
     /** The next text message. Waits at most [timeoutMs] for the TV to send anything; throws [SocketTimeoutException] after that. */
-    fun readText(timeoutMs: Int): String = nextText(timeoutMs, keepAlive = false)
+    fun readText(timeoutMs: Int): String = next(timeoutMs.toLong())
 
     /**
-     * The next text message, for a connection that sits idle between button presses: after [pingMs] of silence it pings the TV.
-     * A TV that has shown it answers pings, and then stays silent for two such periods, is treated as gone. (One that never
-     * answers a ping is kept: it can't be told apart from a quiet one, and a lost connection shows on the next button.)
+     * The next text message, for a connection that sits idle between button presses. OkHttp pings the TV on its own; a TV
+     * that stops answering ends the connection, which shows up here as an exception. Waits for as long as it takes.
      */
-    fun readTextKeepingAlive(pingMs: Int): String = nextText(pingMs, keepAlive = true)
+    @Suppress("UNUSED_PARAMETER")
+    fun readTextKeepingAlive(pingMs: Int): String = next(Long.MAX_VALUE)
 
-    private fun nextText(timeoutMs: Int, keepAlive: Boolean): String {
-        socket.soTimeout = timeoutMs
-        var quiet = 0
-        val message = ByteArrayOutputStream()
-        while (true) {
-            val first = try {
-                input.read()
-            } catch (e: SocketTimeoutException) {
-                if (!keepAlive) throw e
-                // Tolerate up to 2 missed pong intervals before treating an idle TV as gone,
-                // so a brief Wi-Fi blip or busy TV doesn't drop the remote.
-                if (++quiet >= 3) {
-                    if (answersPings) throw e
-                    quiet = 1
-                }
-                sendPing()
-                continue
-            }
-            if (first < 0) throw EOFException("The TV closed the connection")
-            quiet = 0
-            val fin = first and 0x80 != 0
-            val opcode = first and 0x0F
-            val second = readByte()
-            var length = (second and 0x7F).toLong()
-            if (length == 126L) length = (readByte().toLong() shl 8) or readByte().toLong()
-            else if (length == 127L) {
-                length = 0
-                repeat(8) { length = (length shl 8) or readByte().toLong() }
-            }
-            if (length < 0 || length > MAX_MESSAGE) throw IOException("Message too long")
-            val mask = if (second and 0x80 != 0) ByteArray(4) { readByte().toByte() } else null
-            val payload = ByteArray(length.toInt())
-            var done = 0
-            while (done < payload.size) {
-                val n = input.read(payload, done, payload.size - done)
-                if (n < 0) throw EOFException("The TV closed the connection")
-                done += n
-            }
-            if (mask != null) for (i in payload.indices) payload[i] = (payload[i].toInt() xor mask[i % 4].toInt()).toByte()
-
-            when (opcode) {
-                OP_CLOSE -> throw EOFException("The TV closed the connection")
-                OP_PING -> sendFrame(OP_PONG, payload)
-                OP_PONG -> answersPings = true
-                OP_TEXT, OP_CONTINUATION -> {
-                    message.write(payload)
-                    if (message.size() > MAX_MESSAGE) throw IOException("Message too long")
-                    if (fin) return message.toString(Charsets.UTF_8.name())
-                }
-                else -> Unit // binary messages (not used by these TVs)
-            }
+    private fun next(timeoutMs: Long): String {
+        ended?.let { throw it.asIo() }
+        val event = if (timeoutMs == Long.MAX_VALUE) events.take() else events.poll(timeoutMs, TimeUnit.MILLISECONDS)
+            ?: throw SocketTimeoutException("The TV didn't answer in time")
+        return when (event) {
+            is String -> event
+            is Failed -> throw event.error.asIo().also { ended = it; events.offer(event) }
+            else -> throw EOFException("The TV closed the connection").also { ended = it; events.offer(Closed) }
         }
     }
 
-    private fun readByte(): Int {
-        val b = input.read()
-        if (b < 0) throw EOFException("The TV closed the connection")
-        return b
-    }
+    private fun Throwable.asIo(): IOException = this as? IOException ?: IOException(message ?: "The TV closed the connection", this)
 
     override fun close() {
-        runCatching { socket.close() }
+        runCatching { socket.cancel() }
+        runCatching { client.dispatcher.executorService.shutdown() }
+        runCatching { client.connectionPool.evictAll() }
     }
 
     companion object {
-        private const val GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
-        private const val OP_CONTINUATION = 0x0
-        private const val OP_TEXT = 0x1
-        private const val OP_CLOSE = 0x8
-        private const val OP_PING = 0x9
-        private const val OP_PONG = 0xA
-        private const val MAX_MESSAGE = 1 shl 20
-        private val random = SecureRandom()
-
         /**
          * Opens a WebSocket to [host]:[port] at [path]. A [secure] connection accepts the TV's self-signed certificate, or
-         * only the one with the [pinned] fingerprint. [onSocket] gets the connection as soon as it exists, so a Cancel can
-         * close it while the TV is still being waited for. The caller makes sure [host] is a home-network address.
+         * only the one with the [pinned] fingerprint. [onSocket] gets a handle as soon as the attempt exists, so a Cancel
+         * can stop it while the TV is still being waited for. The caller makes sure [host] is a home-network address.
          */
         fun connect(
             host: String,
@@ -198,56 +129,72 @@ internal class WebSocketClient private constructor(
             connectMs: Int = 4_000,
             handshakeMs: Int = 10_000,
             sendOrigin: Boolean = true,
+            pingMs: Int = 20_000,
         ): WebSocketClient {
-            val socket: Socket = if (secure) {
-                val context = SSLContext.getInstance("TLS").apply { init(null, arrayOf<TrustManager>(PinnedTrust(pinned)), SecureRandom()) }
-                context.socketFactory.createSocket()
-            } else {
-                Socket()
-            }
-            try {
-                onSocket(socket)
-                LanNetwork.bind(socket)
-                socket.tcpNoDelay = true
-                socket.keepAlive = true
-                socket.connect(InetSocketAddress(host, port), connectMs)
-                socket.soTimeout = handshakeMs
-                if (socket is SSLSocket) socket.startHandshake()
-                val fingerprint = (socket as? SSLSocket)?.session?.peerCertificates?.firstOrNull()
-                    ?.let { AndroidTvCommands.fingerprint(it.encoded) }
-
-                val key = Base64Lite.encode(ByteArray(16).also(random::nextBytes))
-                val request = "GET $path HTTP/1.1\r\nHost: $host:$port\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" +
-                    "Sec-WebSocket-Key: $key\r\nSec-WebSocket-Version: 13\r\n" +
-                    (if (sendOrigin) "Origin: ${if (secure) "https" else "http"}://$host:$port\r\n" else "") + "\r\n"
-                socket.getOutputStream().apply {
-                    write(request.toByteArray(Charsets.ISO_8859_1))
-                    flush()
+            var fingerprint: String? = null
+            val builder = OkHttpClient.Builder()
+                .socketFactory(LanSocketFactory)
+                .connectTimeout(connectMs.toLong(), TimeUnit.MILLISECONDS)
+                .readTimeout(0, TimeUnit.MILLISECONDS)
+                .writeTimeout(handshakeMs.toLong(), TimeUnit.MILLISECONDS)
+                .pingInterval(pingMs.toLong(), TimeUnit.MILLISECONDS)
+                .retryOnConnectionFailure(false)
+            if (secure) {
+                val pin = PinnedTrust(pinned)
+                val trust = object : X509TrustManager {
+                    override fun checkClientTrusted(chain: Array<java.security.cert.X509Certificate>, authType: String) = Unit
+                    override fun checkServerTrusted(chain: Array<java.security.cert.X509Certificate>, authType: String) {
+                        pin.checkServerTrusted(chain, authType)
+                        fingerprint = AndroidTvCommands.fingerprint(chain[0].encoded)
+                    }
+                    override fun getAcceptedIssuers(): Array<java.security.cert.X509Certificate> = emptyArray()
                 }
-                val input = BufferedInputStream(socket.getInputStream())
-                val headers = readHeaders(input)
-                val lines = headers.split("\r\n")
-                if (!lines[0].contains(" 101")) throw IOException("The TV didn't accept the connection (${lines[0].trim()})")
-                val accept = lines.firstOrNull { it.startsWith("Sec-WebSocket-Accept:", ignoreCase = true) }?.substringAfter(':')?.trim()
-                val expected = Base64Lite.encode(MessageDigest.getInstance("SHA-1").digest((key + GUID).toByteArray(Charsets.ISO_8859_1)))
-                if (accept != expected) throw IOException("The TV's answer wasn't a WebSocket handshake")
-                return WebSocketClient(socket, input, fingerprint)
+                val context = SSLContext.getInstance("TLS").apply { init(null, arrayOf<TrustManager>(trust), SecureRandom()) }
+                builder.sslSocketFactory(context.socketFactory, trust).hostnameVerifier { _, _ -> true }
+            }
+            val client = builder.build()
+            val scheme = if (secure) "https" else "http"
+            val request = Request.Builder().url("$scheme://${hostForUrl(host)}:$port$path").apply {
+                if (sendOrigin) header("Origin", "$scheme://$host:$port") else removeHeader("Origin")
+            }.build()
+
+            val events = LinkedBlockingQueue<Any>()
+            val opened = java.util.concurrent.CountDownLatch(1)
+            var failure: Throwable? = null
+            var webSocket: WebSocket? = null
+            val listener = object : WebSocketListener() {
+                override fun onOpen(webSocket: WebSocket, response: Response) {
+                    opened.countDown()
+                }
+                override fun onMessage(webSocket: WebSocket, text: String) { events.offer(text) }
+                override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                    webSocket.close(code, null)
+                    events.offer(Closed)
+                }
+                override fun onClosed(webSocket: WebSocket, code: Int, reason: String) { events.offer(Closed) }
+                override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                    if (opened.count > 0) {
+                        failure = if (response != null) IOException("The TV didn't accept the connection (${response.code})", t) else t
+                        opened.countDown()
+                    } else {
+                        events.offer(Failed(t))
+                    }
+                }
+            }
+            val ws = client.newWebSocket(request, listener)
+            webSocket = ws
+            onSocket(Closeable { ws.cancel() })
+            try {
+                if (!opened.await((connectMs + handshakeMs).toLong(), TimeUnit.MILLISECONDS)) throw SocketTimeoutException("The TV didn't answer in time")
+                failure?.let { throw it as? IOException ?: IOException(it.message, it) }
+                return WebSocketClient(ws, events, client, fingerprint)
             } catch (e: Throwable) {
-                runCatching { socket.close() }
+                runCatching { ws.cancel() }
+                runCatching { client.dispatcher.executorService.shutdown() }
                 throw e
             }
         }
 
-        /** The answer's header lines, up to the empty line that ends them. */
-        private fun readHeaders(input: InputStream): String {
-            val text = StringBuilder()
-            while (!text.endsWith("\r\n\r\n")) {
-                val b = input.read()
-                if (b < 0) throw EOFException("The TV closed the connection")
-                text.append(b.toChar())
-                if (text.length > 16_384) throw IOException("The TV's answer was too long")
-            }
-            return text.toString()
-        }
+        private fun hostForUrl(host: String) = if (host.contains(':') && !host.startsWith("[")) "[$host]" else host
     }
 }

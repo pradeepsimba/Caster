@@ -86,6 +86,41 @@ object TransferQueue {
         }
     }
 
+    /**
+     * Copies a file directly from one remote server ([sourceProfile]) to another ([destProfile])
+     * across supported file protocols (WebDAV, FTP, SMB).
+     */
+    fun enqueueRemoteCopy(
+        sourceProfile: ConnectionProfile,
+        sourcePath: String,
+        destProfile: ConnectionProfile,
+        destDir: String,
+        fileName: String,
+    ) {
+        val task = Task(fileName = "$fileName → ${destProfile.host}", protocol = destProfile.protocol, direction = Direction.UPLOAD)
+        _tasks.value = listOf(task) + _tasks.value
+        scope.launch {
+            update(task.id, Status.RUNNING)
+            val targetPath = destDir.trimEnd('/') + "/" + fileName
+            val res = runCatching {
+                val bytes = when (sourceProfile.protocol) {
+                    RemoteProtocol.WEBDAV -> WebDavClient.downloadBytes(sourceProfile, sourcePath).getOrThrow()
+                    RemoteProtocol.FTP -> FtpClient.downloadBytes(sourceProfile, sourcePath).getOrThrow()
+                    RemoteProtocol.SMB -> SmbClient.downloadBytes(sourceProfile, sourcePath).getOrThrow()
+                    else -> error("Unsupported source protocol: ${sourceProfile.protocol}")
+                }
+                when (destProfile.protocol) {
+                    RemoteProtocol.WEBDAV -> WebDavClient.uploadBytes(destProfile, targetPath, bytes).getOrThrow()
+                    RemoteProtocol.FTP -> FtpClient.uploadBytes(destProfile, targetPath, bytes).getOrThrow()
+                    RemoteProtocol.SMB -> SmbClient.uploadBytes(destProfile, targetPath, bytes).getOrThrow()
+                    else -> error("Unsupported destination protocol: ${destProfile.protocol}")
+                }
+            }
+            if (res.isSuccess) update(task.id, Status.DONE)
+            else update(task.id, Status.FAILED, res.exceptionOrNull()?.message ?: "Remote copy failed")
+        }
+    }
+
     private fun update(id: String, status: Status, error: String = "") {
         _tasks.value = _tasks.value.map {
             if (it.id == id) it.copy(status = status, error = error) else it

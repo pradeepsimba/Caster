@@ -28,13 +28,6 @@
   function safePlay(v) {
     try { const p = v.play(); if (p && typeof p.catch === 'function') p.catch(() => {}); } catch (_e) { /* not allowed right now */ }
   }
-  // Blob.text() is newer than some TV browsers.
-  const readFileText = f => new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result));
-    reader.onerror = () => reject(reader.error);
-    reader.readAsText(f);
-  });
   // Flexbox "gap" is newer than many TV browsers: without it the buttons of a row would touch, so a margin takes over.
   try {
     const probe = document.createElement('div');
@@ -352,7 +345,13 @@
 
   // ---- pairing ----------------------------------------------------------------------------------------
   let pairPoll = null;
-  const stopPairPoll = () => { if (pairPoll) { clearTimeout(pairPoll); pairPoll = null; } };
+  let pairStream = null;
+  let pairTimerTick = null;
+  const stopPairPoll = () => {
+    if (pairPoll) { clearTimeout(pairPoll); pairPoll = null; }
+    if (pairTimerTick) { clearInterval(pairTimerTick); pairTimerTick = null; }
+    if (pairStream) { pairStream.close(); pairStream = null; }
+  };
 
   function setCode(code) {
     const box = $('pairCode');
@@ -442,19 +441,51 @@
       $('pairHint').hidden = false;
       $('pairWait').hidden = false;
       const deadline = Date.now() + expiresInMs;
-      const poll = async () => {
-        try {
-          const res = await fetch(base(current) + '/api/pair/status?id=' + encodeURIComponent(id), { cache: 'no-store' });
-          const s = await res.json();
-          $('pairTimer').textContent = s.status === 'pending'
-            ? 'This request expires in ' + Math.max(0, Math.round((deadline - Date.now()) / 1000)) + ' s' : '';
-          if (s.status === 'approved') { stopPairPoll(); store.set(tokenKey(current), s.token); loadVideos(); return; }
-          if (s.status === 'denied') { finishPairing('The phone declined the request.'); return; }
-          if (s.status === 'pending' && Date.now() < deadline + 3000) { pairPoll = setTimeout(poll, 1200); return; }
-          finishPairing('The request expired.');
-        } catch (_e) { finishPairing('Could not reach the phone.'); }
+      const handlePairState = (s) => {
+        if (s.status === 'approved') { stopPairPoll(); store.set(tokenKey(current), s.token); loadVideos(); return true; }
+        if (s.status === 'denied') { finishPairing('The phone declined the request.'); return true; }
+        if (s.status !== 'pending') { finishPairing('The request expired.'); return true; }
+        return false;
       };
-      pairPoll = setTimeout(poll, 1200);
+      const updateTimer = () => {
+        $('pairTimer').textContent = 'This request expires in ' + Math.max(0, Math.round((deadline - Date.now()) / 1000)) + ' s';
+      };
+      const startPolling = () => {
+        if (pairPoll) return;
+        const poll = async () => {
+          try {
+            const res = await fetch(base(current) + '/api/pair/status?id=' + encodeURIComponent(id), { cache: 'no-store' });
+            const s = await res.json();
+            updateTimer();
+            if (handlePairState(s)) return;
+            if (Date.now() < deadline + 3000) { pairPoll = setTimeout(poll, 1200); return; }
+            finishPairing('The request expired.');
+          } catch (_e) { finishPairing('Could not reach the phone.'); }
+        };
+        pairPoll = setTimeout(poll, 1200);
+      };
+      updateTimer();
+      pairTimerTick = setInterval(() => {
+        if (Date.now() >= deadline + 3000) { finishPairing('The request expired.'); return; }
+        updateTimer();
+      }, 1000);
+      if (typeof EventSource !== 'undefined') {
+        try {
+          const es = new EventSource(base(current) + '/api/pair/stream?id=' + encodeURIComponent(id));
+          pairStream = es;
+          es.onmessage = (ev) => {
+            try { handlePairState(JSON.parse(ev.data)); } catch (_e) {}
+          };
+          es.onerror = () => {
+            if (pairStream === es) { es.close(); pairStream = null; }
+            startPolling();
+          };
+        } catch (_e) {
+          startPolling();
+        }
+      } else {
+        startPolling();
+      }
     } catch (_e) { finishPairing('Could not reach the phone.'); }
   }
 
@@ -535,7 +566,6 @@
       serverAllowsDownload = data.allow_download !== false;
       pcAppLinks = { win: (data.pc_app_win || '').trim(), linux: (data.pc_app_linux || '').trim() };
       $('btnPcApp').hidden = !(pcAppLinks.win || pcAppLinks.linux);
-      if (kind === 'v') { await mergePhoneResume(); if (seq !== loadSeq) return; }
       $('kindTabs').hidden = !data.extras;
       for (const b of $('kindTabs').children) b.classList.toggle('on', b.dataset.k === kind);
       renderFolders();
@@ -545,6 +575,9 @@
         : 'No videos found on this phone.';
       renderVideos();
       if (TV) focusCard();
+      if (kind === 'v') {
+        mergePhoneResume().then(() => { if (seq === loadSeq) renderVideos(); });
+      }
     } catch (_e) {
       if (seq !== loadSeq) return;
       setChildren($('grid'));
@@ -780,6 +813,9 @@
     if (!v) return;
     clearTimeout(retryTimer);
     retryTimer = null;
+    clearTimeout(blackCheck);
+    blackCheck = null;
+    autoTranscodedId = null;
     retryCount = 0;
     silentResume = false;
     queueIndex = index;
@@ -832,7 +868,10 @@
     setSession(v);
     if (kind === 'v') { inspectVideo(v); fetchSubs(v); }
   }
-  const mediaUrl = v => base(current) + '/video/' + v.id + mediaQuery();
+  const mediaUrl = v => {
+    const q = $('qualitySelect') ? $('qualitySelect').value : '0';
+    return base(current) + '/video/' + v.id + mediaQuery() + (q && q !== '0' ? '&q=' + encodeURIComponent(q) : '');
+  };
 
   function play(v, queue) {
     playQueue = queue;
@@ -952,6 +991,9 @@
   });
   video.addEventListener('timeupdate', () => {
     if (!video.paused && video.readyState >= 3) $('buffering').hidden = true;
+    if (abLoopA !== null && abLoopB !== null && video.currentTime >= abLoopB) {
+      video.currentTime = abLoopA;
+    }
     updateTransport();
     savePosition(false);
   });
@@ -968,9 +1010,23 @@
     watchForBlackScreen();
   });
   video.addEventListener('canplay', () => { $('buffering').hidden = true; });
+  const REPEAT_MODES = ['off', 'all', 'one'];
+  let repeatIdx = 0;
+  if ($('repeatQueue')) {
+    $('repeatQueue').onclick = () => {
+      repeatIdx = (repeatIdx + 1) % REPEAT_MODES.length;
+      const mode = REPEAT_MODES[repeatIdx];
+      $('repeatQueue').textContent = 'Repeat: ' + (mode === 'off' ? 'Off' : mode === 'all' ? 'All' : 'One');
+      toast('Repeat: ' + mode);
+    };
+  }
   video.addEventListener('ended', () => {
     savePosition(true);
-    if (queueIndex < playQueue.length - 1) openVideo(queueIndex + 1); else closePlayer();
+    const mode = REPEAT_MODES[repeatIdx];
+    if (mode === 'one') { video.currentTime = 0; safePlay(video); return; }
+    if (queueIndex < playQueue.length - 1) openVideo(queueIndex + 1);
+    else if (mode === 'all' && playQueue.length > 0) openVideo(0);
+    else closePlayer();
   });
   video.addEventListener('error', () => {
     if (!video.getAttribute('src')) { $('buffering').hidden = true; return; } // cleared on purpose (a photo, or the player closing)
@@ -999,6 +1055,7 @@
       }, waitMs);
       return;
     }
+    if (!lost && kind === 'v' && v && switchToTranscode(v)) return;
     $('buffering').hidden = true;
     $('playerError').textContent = lost ? 'The connection to the phone was lost. Go back and open the video again.' : 'This device can\'t play this file.';
     $('playerError').hidden = false;
@@ -1033,6 +1090,9 @@
 
   // Returns a user-facing explanation when this browser can't show the video or hear its audio, else null.
   function describeProblem(info) {
+    if (info.container && !['video/mp4', 'video/webm', 'video/ogg'].includes(info.container)) {
+      return "This browser can't play " + info.container + ' directly.';
+    }
     const v = VIDEO_CODECS[info.video], a = AUDIO_CODECS[info.audio];
     const videoBad = info.video && (!v || !canDecode(v));
     const audioBad = info.audio && (!a || !canDecode(a));
@@ -1052,7 +1112,7 @@
     note.hidden = false;
   }
 
-  // ---- subtitles: a .srt/.vtt next to the video on the phone, or one picked from this device -------------
+  // ---- subtitles: a .srt/.vtt next to the video or embedded in the video --------------------------------
   let subTrack = null, subsUrl = null, subsToken = 0;
   let subOffsetSec = 0, rawCueTimes = [];
   function applySubOffset(offsetSec) {
@@ -1081,10 +1141,6 @@
     if ($('smSubOffset')) $('smSubOffset').hidden = true;
     if ($('smSubOffsetVal')) $('smSubOffsetVal').textContent = '0.0s';
   }
-  const srtToVtt = t => {
-    t = t.replace(/^﻿/, '').replace(/\r\n?/g, '\n');
-    return /^\s*WEBVTT/.test(t) ? t : 'WEBVTT\n\n' + t.replace(/(\d{2}:\d{2}:\d{2}),(\d{3})/g, '$1.$2');
-  };
   function attachSubs(vtt) {
     if (subTrack) subTrack.remove();
     if (subsUrl) URL.revokeObjectURL(subsUrl);
@@ -1117,7 +1173,7 @@
     } catch (_e) { /* no subtitles from the phone; the CC button still lets the viewer pick a file */ }
   }
   function onSubsButton() {
-    if (!subTrack) { $('subsFile').click(); return; }
+    if (!subTrack) { toast('No subtitles for this video'); return; }
     const on = subTrack.track.mode !== 'showing';
     subTrack.track.mode = on ? 'showing' : 'hidden';
     $('subs').classList.toggle('cc-on', on);
@@ -1305,11 +1361,15 @@
 
   let inspectToken = 0;
   let audioTracks = [], audioTrackPos = 0;
+  let subTracks = [], subTrackPos = 0;
   async function inspectVideo(v) {
     const mine = ++inspectToken;
     audioTracks = [];
     audioTrackPos = 0;
+    subTracks = [];
+    subTrackPos = 0;
     if ($('smAudioTrack')) $('smAudioTrack').hidden = true;
+    if ($('smSubTrack')) $('smSubTrack').hidden = true;
     $('playerNote').hidden = true;
     try {
       const r = await fetch(base(current) + '/api/info/' + v.id + '?t=' + encodeURIComponent(token(current)), { cache: 'no-store' });
@@ -1323,14 +1383,57 @@
           const first = audioTracks[0];
           $('smAudioTrackVal').textContent = (first.language || 'Track 1').toUpperCase();
         }
+        subTracks = info.tracks.filter(t => t && t.type === 'subtitle');
+        if (subTracks.length > 1 && $('smSubTrack')) {
+          $('smSubTrack').hidden = false;
+          const firstSub = subTracks[0];
+          $('smSubTrackVal').textContent = (firstSub.language || 'Track 1').toUpperCase();
+        }
+      }
+      if (describeProblem(info)) {
+        switchToTranscode(v);
       }
     } catch (_e) { /* duration is optional */ }
   }
 
-  // Kept as a no-op so playing videos are not covered by a persistent warning banner.
+  let autoTranscodedId = null;
+  function switchToTranscode(v) {
+    if (!isOpen() || kind !== 'v' || !v || playQueue[queueIndex] !== v) return false;
+    if (autoTranscodedId === v.id) return false;
+    const curSrc = video.getAttribute('src') || '';
+    if (!curSrc) return false;
+    const u = new URL(curSrc, location.href);
+    if (u.searchParams.get('transcode') === '1') return false;
+    autoTranscodedId = v.id;
+    u.searchParams.set('transcode', '1');
+    const at = getActualTime();
+    if (at > 1) u.searchParams.set('start', Math.floor(at));
+    resumeAt = 0;
+    silentResume = true;
+    $('buffering').hidden = false;
+    $('playerError').hidden = true;
+    $('playerNote').hidden = true;
+    video.pause();
+    video.src = u.toString();
+    video.load();
+    safePlay(video);
+    return true;
+  }
+
+  // Auto-fallback to server transcode when the browser plays audio/timeline with a blank video frame (e.g. HEVC).
   let blackCheck = null;
   function watchForBlackScreen() {
     clearTimeout(blackCheck);
+    blackCheck = setTimeout(() => {
+      blackCheck = null;
+      if (!isOpen() || kind !== 'v' || video.paused) return;
+      if (video.readyState >= 2 && (video.videoWidth === 0 || video.videoHeight === 0)) {
+        const v = playQueue[queueIndex];
+        if (v && !switchToTranscode(v)) {
+          showNote("This browser can't display this video's picture.", mediaUrl(v));
+        }
+      }
+    }, 400);
   }
 
   const TRANSPORT = ['pp', 'prev', 'next', 'subs', 'settingsBtn', 'showQueue', 'fs'];
@@ -1642,6 +1745,70 @@
     showUi();
   };
   $('smSpeed').onclick = cycleSpeed;
+
+  // Sleep timer (Off -> 15m -> 30m -> 60m)
+  const SLEEP_OPTS = [0, 15, 30, 60];
+  let sleepIdx = 0;
+  let sleepTimerHandle = null;
+  if ($('smSleep')) {
+    $('smSleep').onclick = () => {
+      if (sleepTimerHandle) { clearTimeout(sleepTimerHandle); sleepTimerHandle = null; }
+      sleepIdx = (sleepIdx + 1) % SLEEP_OPTS.length;
+      const mins = SLEEP_OPTS[sleepIdx];
+      if ($('smSleepVal')) $('smSleepVal').textContent = mins ? mins + ' min' : 'Off';
+      if (mins > 0) {
+        sleepTimerHandle = setTimeout(() => {
+          sleepTimerHandle = null;
+          sleepIdx = 0;
+          if ($('smSleepVal')) $('smSleepVal').textContent = 'Off';
+          try { video.pause(); } catch (_e) {}
+          toast('Sleep timer paused playback');
+        }, mins * 60 * 1000);
+        toast('Sleep timer: ' + mins + ' min');
+      } else {
+        toast('Sleep timer off');
+      }
+      showUi();
+    };
+  }
+
+  // A–B Loop (Off -> Set A -> Looping A→B -> Off)
+  let abLoopA = null;
+  let abLoopB = null;
+  function updateAbLoopLabel() {
+    if (!$('smAbLoopVal')) return;
+    if (abLoopA === null) $('smAbLoopVal').textContent = 'Off';
+    else if (abLoopB === null) $('smAbLoopVal').textContent = fmtTime(abLoopA) + ' → …';
+    else $('smAbLoopVal').textContent = fmtTime(abLoopA) + ' → ' + fmtTime(abLoopB);
+  }
+  function fmtTime(sec) {
+    const s = Math.max(0, Math.floor(sec));
+    const m = Math.floor(s / 60);
+    return m + ':' + String(s % 60).padStart(2, '0');
+  }
+  if ($('smAbLoop')) {
+    $('smAbLoop').onclick = () => {
+      const t = video.currentTime || 0;
+      if (abLoopA === null) {
+        abLoopA = t;
+        abLoopB = null;
+        toast('Loop point A set at ' + fmtTime(abLoopA));
+      } else if (abLoopB === null) {
+        if (t <= abLoopA + 0.5) {
+          toast('Move further ahead to set point B');
+        } else {
+          abLoopB = t;
+          toast('Looping ' + fmtTime(abLoopA) + ' → ' + fmtTime(abLoopB));
+        }
+      } else {
+        abLoopA = null;
+        abLoopB = null;
+        toast('A–B loop off');
+      }
+      updateAbLoopLabel();
+      showUi();
+    };
+  }
   $('filter').oninput = renderVideos;
   $('refresh').onclick = () => loadVideos();
   $('close').onclick = closePlayer;
@@ -1655,11 +1822,6 @@
   $('sort').onchange = () => { store.set('caster.sort', $('sort').value); renderVideos(); };
   $('photo').onclick = nextVideo;
   $('photo').onerror = () => toast("This browser can't show this picture (its format isn't supported).");
-  $('subsFile').onchange = async e => {
-    const f = e.target.files && e.target.files[0];
-    e.target.value = '';
-    if (f) attachSubs(srtToVtt(await readFileText(f)));
-  };
   $('shuffle').onclick = () => {
     if (!visible.length) return;
     const q = visible.slice();
@@ -1714,6 +1876,26 @@
       showUi();
     };
   }
+  if ($('smSubTrack')) {
+    $('smSubTrack').onclick = async () => {
+      const v = playQueue[queueIndex];
+      if (!v || subTracks.length < 2) return;
+      subTrackPos = (subTrackPos + 1) % subTracks.length;
+      const track = subTracks[subTrackPos];
+      const label = (track.language || ('Track ' + (subTrackPos + 1))).toUpperCase();
+      if ($('smSubTrackVal')) $('smSubTrackVal').textContent = label;
+      const mine = subsToken;
+      try {
+        const r = await fetch(base(current) + '/api/sub/' + v.id + mediaQuery() + '&track=' + encodeURIComponent(track.index), { cache: 'no-store' });
+        if (r.ok && mine === subsToken) {
+          const text = await r.text();
+          if (mine === subsToken) attachSubs(text);
+          toast('Subtitles: ' + label);
+        }
+      } catch (_e) {}
+      showUi();
+    };
+  }
   for (const b of $('kindTabs').children) b.onclick = () => { if (kind !== b.dataset.k) { kind = b.dataset.k; folder = ''; loadVideos(); } };
   playerEl.addEventListener('mousemove', showUi);
   $('back').onclick = () => { if (history.state && history.state.cv) history.back(); else goDevices(); };
@@ -1760,13 +1942,6 @@
     const plBtn = $('btnPlaylists');
     const plDrawer = $('playlistDrawer');
     const partyBtn = $('btnWatchParty');
-    const mirrorBtn = $('btnLiveMirror');
-    if (mirrorBtn) {
-      mirrorBtn.onclick = () => {
-        if (!current || !curToken()) return;
-        window.open(apiBase() + '/mirror?t=' + encodeURIComponent(curToken()), '_blank');
-      };
-    }
     const uploadBtn = $('btnUploadPhone');
     const uploadInput = $('uploadFileInput');
     const zipBtn = $('btnDownloadZip');
@@ -1791,6 +1966,70 @@
       };
     }
     if (uploadBtn && uploadInput) {
+      const uBar = $('uploadStatusBar');
+      const uTitle = $('uploadTitle');
+      const uCount = $('uploadCount');
+      const uPct = $('uploadPct');
+      const uFill = $('uploadProgressFill');
+      const uDetail = $('uploadDetail');
+      const uCancel = $('uploadCancelBtn');
+      const uDismiss = $('uploadDismissBtn');
+      let activeXhr = null;
+      let uploadAborted = false;
+      let hideUploadTimer = null;
+
+      const fmtBytes = (b) => {
+        if (b >= 1e9) return (b / 1e9).toFixed(2) + ' GB';
+        if (b >= 1e6) return (b / 1e6).toFixed(1) + ' MB';
+        return Math.max(1, Math.round(b / 1e3)) + ' KB';
+      };
+
+      const resetUploadBar = () => {
+        if (!uBar) return;
+        uBar.hidden = true;
+        uBar.classList.remove('is-done', 'is-error');
+        if (uFill) uFill.style.width = '0%';
+      };
+
+      if (uDismiss) uDismiss.onclick = resetUploadBar;
+      if (uCancel) {
+        uCancel.onclick = () => {
+          uploadAborted = true;
+          if (activeXhr) { try { activeXhr.abort(); } catch (_) {} }
+        };
+      }
+
+      const uploadOne = (file, index, total, totalBytesAll, completedBytesBefore) => new Promise((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        activeXhr = xhr;
+        const startedAt = performance.now();
+        const url = apiBase() + '/api/upload?t=' + encodeURIComponent(curToken()) + '&name=' + encodeURIComponent(file.name);
+        xhr.open('POST', url, true);
+        xhr.setRequestHeader('Content-Type', file.type || 'application/octet-stream');
+
+        xhr.upload.onprogress = (ev) => {
+          if (!ev.lengthComputable || !uBar) return;
+          const overallLoaded = completedBytesBefore + ev.loaded;
+          const overallPct = totalBytesAll > 0 ? Math.min(100, Math.round((overallLoaded / totalBytesAll) * 100)) : Math.round((ev.loaded / ev.total) * 100);
+          const elapsedSec = Math.max(0.1, (performance.now() - startedAt) / 1000);
+          const speedBps = ev.loaded / elapsedSec;
+          if (uFill) uFill.style.width = overallPct + '%';
+          if (uPct) uPct.textContent = overallPct + '%';
+          if (uDetail) uDetail.textContent = fmtBytes(ev.loaded) + ' / ' + fmtBytes(ev.total) + ' · ' + fmtBytes(speedBps) + '/s';
+        };
+
+        xhr.onload = () => {
+          activeXhr = null;
+          let res = {};
+          try { res = JSON.parse(xhr.responseText || '{}'); } catch (_) {}
+          if (xhr.status >= 200 && xhr.status < 300 && res.ok) resolve(res);
+          else reject(new Error(res.error || ('HTTP ' + xhr.status)));
+        };
+        xhr.onerror = () => { activeXhr = null; reject(new Error('Network error')); };
+        xhr.onabort = () => { activeXhr = null; reject(new Error('Cancelled')); };
+        xhr.send(file);
+      });
+
       uploadBtn.onclick = () => {
         if (!current || !curToken()) return;
         uploadInput.click();
@@ -1798,26 +2037,64 @@
       uploadInput.onchange = async () => {
         const files = Array.from(uploadInput.files || []);
         if (!files.length || !current || !curToken()) return;
+        if (hideUploadTimer) { clearTimeout(hideUploadTimer); hideUploadTimer = null; }
+        uploadAborted = false;
         const origLabel = uploadBtn.textContent;
+        const totalBytesAll = files.reduce((s, f) => s + (f.size || 0), 0);
+        let completedBytes = 0;
+        let failedCount = 0;
+        let lastErr = '';
+
+        if (uBar) {
+          uBar.hidden = false;
+          uBar.classList.remove('is-done', 'is-error');
+          if (uCancel) uCancel.hidden = false;
+          if (uDismiss) uDismiss.hidden = true;
+          if (uFill) uFill.style.width = '0%';
+          if (uPct) uPct.textContent = '0%';
+        }
+
         for (let i = 0; i < files.length; i++) {
+          if (uploadAborted) break;
           const f = files[i];
           uploadBtn.textContent = 'Uploading (' + (i + 1) + '/' + files.length + ')…';
+          if (uTitle) uTitle.textContent = 'Uploading ' + f.name;
+          if (uCount) uCount.textContent = (i + 1) + ' / ' + files.length;
+          if (uDetail) uDetail.textContent = 'Starting transfer (' + fmtBytes(f.size || 0) + ')…';
           try {
-            const url = apiBase() + '/api/upload?t=' + encodeURIComponent(curToken()) + '&name=' + encodeURIComponent(f.name);
-            const r = await fetch(url, {
-              method: 'POST',
-              headers: { 'Content-Type': f.type || 'application/octet-stream' },
-              body: f,
-            });
-            const res = await r.json().catch(() => ({}));
-            if (!r.ok || !res.ok) throw new Error(res.error || ('HTTP ' + r.status));
+            await uploadOne(f, i, files.length, totalBytesAll, completedBytes);
+            completedBytes += (f.size || 0);
           } catch (e) {
-            alert('Upload failed for ' + f.name + ': ' + (e.message || e));
+            if (uploadAborted || (e && e.message === 'Cancelled')) break;
+            failedCount++;
+            lastErr = e.message || String(e);
           }
         }
+
         uploadInput.value = '';
-        uploadBtn.textContent = 'Uploaded!';
-        setTimeout(() => { uploadBtn.textContent = origLabel; }, 2200);
+        if (uCancel) uCancel.hidden = true;
+        if (uDismiss) uDismiss.hidden = false;
+
+        if (uploadAborted) {
+          uploadBtn.textContent = origLabel;
+          if (uBar) uBar.classList.add('is-error');
+          if (uTitle) uTitle.textContent = 'Upload cancelled';
+          if (uDetail) uDetail.textContent = 'Transfer stopped by user.';
+        } else if (failedCount > 0) {
+          uploadBtn.textContent = origLabel;
+          if (uBar) uBar.classList.add('is-error');
+          if (uTitle) uTitle.textContent = failedCount + ' of ' + files.length + ' failed';
+          if (uDetail) uDetail.textContent = lastErr || 'Could not upload all files.';
+        } else {
+          uploadBtn.textContent = 'Uploaded!';
+          if (uBar) uBar.classList.add('is-done');
+          if (uFill) uFill.style.width = '100%';
+          if (uPct) uPct.textContent = '100%';
+          if (uTitle) uTitle.textContent = 'Uploaded to phone';
+          if (uDetail) uDetail.textContent = files.length + (files.length === 1 ? ' file' : ' files') + ' (' + fmtBytes(totalBytesAll) + ') saved to Caster folder.';
+          hideUploadTimer = setTimeout(resetUploadBar, 5000);
+          setTimeout(() => { uploadBtn.textContent = origLabel; }, 2200);
+        }
       };
     }
     const slideBtn = $('btnSlideshow');
@@ -1826,6 +2103,7 @@
     const photoEl = $('photo');
     let partyOn = false;
     let partyTimer = null;
+    let partyStream = null;
     let slideTimer = null;
 
     function apiBase() { return current ? base(current) : ''; }
@@ -1884,37 +2162,71 @@
       return tok ? { 'Authorization': 'Bearer ' + tok } : {};
     }
 
+    function applyWatchPartyState(st) {
+      if (!st) return;
+      partyLocked = !!st.hostLocked;
+      if (partyLockBtn) {
+        partyLockBtn.hidden = !st.active;
+        partyLockBtn.textContent = partyLocked ? 'Host Lock: On' : 'Host Lock: Off';
+        partyLockBtn.classList.toggle('on', partyLocked);
+      }
+      if (partyReactBar) partyReactBar.hidden = !st.active;
+      if (st.reactionAtMs && st.reactionAtMs > lastReactionAt && st.lastReaction) {
+        lastReactionAt = st.reactionAtMs;
+        toast((st.reactionBy || 'Guest') + ': ' + st.lastReaction);
+      }
+      if (Array.isArray(st.chat)) {
+        for (const m of st.chat) {
+          if (m && m.id > lastChatId) {
+            lastChatId = m.id;
+            toast((m.sender || 'Guest') + ': ' + (m.text || ''));
+          }
+        }
+      }
+      if (st.active && videoEl && !videoEl.hidden && isOpen()) {
+        const drift = Math.abs((videoEl.currentTime || 0) - (st.positionSec || 0));
+        if (drift > 1.8) videoEl.currentTime = st.positionSec;
+        if (st.playing && videoEl.paused) videoEl.play().catch(() => {});
+        if (!st.playing && !videoEl.paused) videoEl.pause();
+      }
+    }
+
     async function pollWatchParty() {
       if (!partyOn || !current || !curToken()) return;
       try {
         const r = await fetch(apiBase() + '/api/party', { headers: authHeaders() });
         const st = await r.json();
-        partyLocked = !!st.hostLocked;
-        if (partyLockBtn) {
-          partyLockBtn.hidden = !st.active;
-          partyLockBtn.textContent = partyLocked ? 'Host Lock: On' : 'Host Lock: Off';
-          partyLockBtn.classList.toggle('on', partyLocked);
-        }
-        if (partyReactBar) partyReactBar.hidden = !st.active;
-        if (st.reactionAtMs && st.reactionAtMs > lastReactionAt && st.lastReaction) {
-          lastReactionAt = st.reactionAtMs;
-          toast((st.reactionBy || 'Guest') + ': ' + st.lastReaction);
-        }
-        if (Array.isArray(st.chat)) {
-          for (const m of st.chat) {
-            if (m && m.id > lastChatId) {
-              lastChatId = m.id;
-              toast((m.sender || 'Guest') + ': ' + (m.text || ''));
-            }
-          }
-        }
-        if (st.active && videoEl && !videoEl.hidden && isOpen()) {
-          const drift = Math.abs((videoEl.currentTime || 0) - (st.positionSec || 0));
-          if (drift > 1.8) videoEl.currentTime = st.positionSec;
-          if (st.playing && videoEl.paused) videoEl.play().catch(() => {});
-          if (!st.playing && !videoEl.paused) videoEl.pause();
-        }
+        applyWatchPartyState(st);
       } catch (_) {}
+    }
+
+    function stopWatchPartySync() {
+      if (partyTimer) { clearInterval(partyTimer); partyTimer = null; }
+      if (partyStream) { partyStream.close(); partyStream = null; }
+    }
+
+    function startWatchPartySync() {
+      stopWatchPartySync();
+      if (!partyOn || !current || !curToken()) return;
+      if (typeof EventSource !== 'undefined') {
+        try {
+          const es = new EventSource(apiBase() + '/api/party/stream?t=' + encodeURIComponent(curToken()));
+          partyStream = es;
+          es.onmessage = (ev) => {
+            try { applyWatchPartyState(JSON.parse(ev.data)); } catch (_) {}
+          };
+          es.onerror = () => {
+            if (partyStream === es) { es.close(); partyStream = null; }
+            if (partyOn && !partyTimer) {
+              pollWatchParty();
+              partyTimer = setInterval(pollWatchParty, 2000);
+            }
+          };
+          return;
+        } catch (_) {}
+      }
+      pollWatchParty();
+      partyTimer = setInterval(pollWatchParty, 2000);
     }
 
     if (partyLockBtn) {
@@ -1961,8 +2273,8 @@
         partyBtn.classList.toggle('on', partyOn);
         if (partyLockBtn && !partyOn) partyLockBtn.hidden = true;
         if (partyReactBar && !partyOn) partyReactBar.hidden = true;
-        if (partyTimer) { clearInterval(partyTimer); partyTimer = null; }
-        if (partyOn) { pollWatchParty(); partyTimer = setInterval(pollWatchParty, 2000); }
+        stopWatchPartySync();
+        if (partyOn) startWatchPartySync();
       };
     }
 
@@ -1971,7 +2283,13 @@
         if (!videoEl || !videoEl.src) return;
         const u = new URL(videoEl.src, location.href);
         const q = qualSel.value;
-        if (q === '0') u.searchParams.delete('q'); else u.searchParams.set('q', q);
+        const curV = playQueue[queueIndex];
+        if (q === '0') {
+          u.searchParams.delete('q');
+          if (!curV || autoTranscodedId !== curV.id) u.searchParams.delete('transcode');
+        } else {
+          u.searchParams.set('q', q);
+        }
         const t = videoEl.currentTime || 0;
         if (t > 1) u.searchParams.set('start', Math.floor(t));
         videoEl.src = u.toString();
@@ -2064,6 +2382,142 @@
       };
       Object.entries(handlers).forEach(([k, fn]) => {
         try { navigator.mediaSession.setActionHandler(k, fn); } catch (_) {}
+      });
+    }
+
+    // Two-way Shared Files Inbox drawer (GET /api/inbox, POST /api/inbox/delete)
+    const inboxBtn = $('btnInbox');
+    const inboxDrawer = $('inboxDrawer');
+    async function loadInbox() {
+      if (!inboxDrawer || !current) return;
+      inboxDrawer.innerHTML = 'Loading shared files…';
+      try {
+        const r = await fetch(base(current) + '/api/inbox' + mediaQuery(), { cache: 'no-store' });
+        if (!r.ok) { inboxDrawer.innerHTML = 'Could not load shared files.'; return; }
+        const items = await r.json();
+        if (!Array.isArray(items) || items.length === 0) {
+          inboxDrawer.innerHTML = 'No uploaded files yet.';
+          return;
+        }
+        inboxDrawer.innerHTML = '';
+        items.forEach(item => {
+          const row = document.createElement('div');
+          row.style.cssText = 'display:flex;justify-content:space-between;align-items:center;gap:8px;padding:6px 0;border-bottom:1px solid rgba(128,128,128,0.2)';
+          const info = document.createElement('span');
+          const kb = Math.max(1, Math.round((item.size || 0) / 1024));
+          info.textContent = `${item.name} (${kb} KB)`;
+          const del = document.createElement('button');
+          del.className = 'chipbtn';
+          del.type = 'button';
+          del.textContent = 'Delete';
+          del.onclick = async () => {
+            try {
+              const dr = await fetch(
+                base(current) + '/api/inbox/delete' + mediaQuery() + '&id=' + encodeURIComponent(item.id),
+                { method: 'POST' },
+              );
+              if (dr.ok) { toast('Deleted ' + item.name); loadInbox(); }
+              else toast('Could not delete file');
+            } catch (_) { toast('Delete failed'); }
+          };
+          row.appendChild(info);
+          row.appendChild(del);
+          inboxDrawer.appendChild(row);
+        });
+      } catch (_) {
+        inboxDrawer.innerHTML = 'Could not load shared files.';
+      }
+    }
+    if (inboxBtn && inboxDrawer) {
+      inboxBtn.onclick = () => {
+        const show = inboxDrawer.hidden;
+        inboxDrawer.hidden = !show;
+        inboxBtn.classList.toggle('on', show);
+        if (show) loadInbox();
+      };
+    }
+
+    // Lightweight Audio Visualizer ("Sound bars" toggle in player settings)
+    const vizBtn = $('smViz');
+    const vizCanvas = $('audioViz');
+    const vizVal = $('smVizVal');
+    let vizOn = false;
+    let vizCtx = null;
+    let vizAnalyser = null;
+    let vizRaf = 0;
+    function drawViz() {
+      if (!vizOn || !vizAnalyser || !vizCanvas) return;
+      const w = vizCanvas.width = vizCanvas.clientWidth || 320;
+      const h = vizCanvas.height = vizCanvas.clientHeight || 120;
+      const g = vizCanvas.getContext('2d');
+      const data = new Uint8Array(vizAnalyser.frequencyBinCount);
+      vizAnalyser.getByteFrequencyData(data);
+      g.clearRect(0, 0, w, h);
+      const bars = 32;
+      const step = Math.max(1, Math.floor(data.length / bars));
+      const bw = w / bars;
+      for (let i = 0; i < bars; i++) {
+        const v = data[i * step] / 255;
+        const bh = Math.max(4, v * h);
+        g.fillStyle = `rgba(99, 102, 241, ${0.45 + v * 0.5})`;
+        g.fillRect(i * bw + 2, h - bh, Math.max(2, bw - 4), bh);
+      }
+      vizRaf = requestAnimationFrame(drawViz);
+    }
+    if (vizBtn && vizCanvas && videoEl) {
+      vizBtn.onclick = () => {
+        vizOn = !vizOn;
+        if (vizVal) vizVal.textContent = vizOn ? 'On' : 'Off';
+        vizCanvas.hidden = !vizOn;
+        if (vizOn) {
+          try {
+            if (!vizCtx) {
+              const AC = window.AudioContext || window.webkitAudioContext;
+              vizCtx = new AC();
+              const src = vizCtx.createMediaElementSource(videoEl);
+              vizAnalyser = vizCtx.createAnalyser();
+              vizAnalyser.fftSize = 128;
+              src.connect(vizAnalyser);
+              vizAnalyser.connect(vizCtx.destination);
+            }
+            if (vizCtx.state === 'suspended') vizCtx.resume();
+            drawViz();
+          } catch (_) {
+            vizOn = false;
+            vizCanvas.hidden = true;
+            if (vizVal) vizVal.textContent = 'Off';
+            toast('Sound bars unavailable for this stream');
+          }
+        } else {
+          if (vizRaf) cancelAnimationFrame(vizRaf);
+        }
+      };
+    }
+
+    // Smooth Fade (audio crossfade transition on track start)
+    const cfBtn = $('smCrossfade');
+    const cfVal = $('smCrossfadeVal');
+    let cfOn = false;
+    let cfTimer = null;
+    if (cfBtn && videoEl) {
+      cfBtn.onclick = () => {
+        cfOn = !cfOn;
+        if (cfVal) cfVal.textContent = cfOn ? 'On' : 'Off';
+        toast('Smooth fade: ' + (cfOn ? 'On' : 'Off'));
+      };
+      videoEl.addEventListener('play', () => {
+        if (!cfOn) return;
+        const target = Math.max(0.05, Number(store.get('caster.vol', 1)) || 1);
+        if (cfTimer) clearInterval(cfTimer);
+        let step = 0;
+        const steps = 12;
+        videoEl.volume = 0.05;
+        cfTimer = setInterval(() => {
+          step++;
+          const v = Math.min(target, 0.05 + (target - 0.05) * (step / steps));
+          videoEl.volume = v;
+          if (step >= steps) { clearInterval(cfTimer); cfTimer = null; }
+        }, 120);
       });
     }
   })();

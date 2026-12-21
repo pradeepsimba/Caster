@@ -99,6 +99,8 @@ fun SftpEditorScreen(
     entry: SftpEntry,
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
+    readText: (suspend () -> Result<String>)? = null,
+    writeText: (suspend (String) -> Result<Unit>)? = null,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -124,8 +126,10 @@ fun SftpEditorScreen(
     LaunchedEffect(entry.path) {
         loading = true
         loadError = null
-        SshSession.readTextFile(entry.path)
-            .onSuccess { content ->
+        val res = readText?.invoke() ?: SshSession.readTextFile(entry.path)
+        res
+            .onSuccess { rawContent ->
+                val content = rawContent.replace("\r\n", "\n")
                 savedText = content
                 value = TextFieldValue(content)
                 undoStack.clear()
@@ -168,7 +172,7 @@ fun SftpEditorScreen(
         if (saving) return
         saving = true
         scope.launch {
-            val res = SshSession.writeTextFile(entry.path, value.text)
+            val res = writeText?.invoke(value.text) ?: SshSession.writeTextFile(entry.path, value.text)
             saving = false
             if (res.isSuccess) {
                 savedText = value.text
@@ -398,7 +402,7 @@ fun SftpEditorScreen(
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         Text(loadError ?: "Error", color = Color(0xFFE06C75), style = MaterialTheme.typography.bodyMedium)
-                        Button(onClick = onClose) { Text("Back to SFTP") }
+                        Button(onClick = onClose) { Text("Back") }
                     }
                 }
                 else -> {

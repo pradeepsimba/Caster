@@ -63,9 +63,16 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import mano.algo.caster.security.BackupManager
+import mano.algo.caster.server.MediaServerService
+import mano.algo.caster.server.PairingManager
 import mano.algo.caster.server.ServerState
+import mano.algo.caster.server.ShareSchedule
+import mano.algo.caster.server.ShareScheduleConfig
 import mano.algo.caster.server.ShareSettings
+import mano.algo.caster.tv.TvRemote
+import mano.algo.caster.ui.theme.AccentPreset
 import mano.algo.caster.ui.theme.LiveGreen
+import mano.algo.caster.ui.theme.ThemePrefs
 
 @Composable
 fun SettingsScreen(
@@ -164,6 +171,12 @@ fun SettingsScreen(
             TrustedWifiRow()
             SettingsDivider()
             LocalHttpsRow()
+            SettingsDivider()
+            SharingHoursRow()
+            SettingsDivider()
+            TouchSpeedRow()
+            SettingsDivider()
+            IrSupportRow()
         }
 
         // 4. SECURITY & PRIVACY
@@ -177,6 +190,20 @@ fun SettingsScreen(
 
             val ctx = LocalContext.current
             val canBiometric = remember(ctx) { mano.algo.caster.security.PinLock.canUseBiometric(ctx) }
+            if (lockOn) {
+                var connectOnly by remember { mutableStateOf(mano.algo.caster.security.PinLock.isConnectOnly(ctx)) }
+                SettingsDivider()
+                SettingsSwitchRow(
+                    title = "Lock Connect tab only",
+                    subtitle = "Keep Share, Remote, and Tools open while protecting SSH/RDP",
+                    checked = connectOnly,
+                    onChange = {
+                        connectOnly = it
+                        mano.algo.caster.security.PinLock.setConnectOnly(ctx, it)
+                    },
+                )
+            }
+
             if (lockOn && canBiometric) {
                 var bioOn by remember { mutableStateOf(mano.algo.caster.security.PinLock.isBiometricEnabled(ctx)) }
                 SettingsDivider()
@@ -207,6 +234,20 @@ fun SettingsScreen(
             SettingsDivider()
 
             EncryptedBackupRow()
+
+            SettingsDivider()
+
+            AutoBackupScheduleRow()
+
+            SettingsDivider()
+
+            PanicDisconnectRow()
+        }
+
+        // 4b. APPEARANCE
+        SectionHeader("Appearance")
+        SettingsGroup {
+            AppearanceRow()
         }
 
         // 5. NETWORK & SERVER
@@ -843,6 +884,425 @@ private fun HistoryRow(
 // ---------------------------------------------------------------------------
 // 4. NETWORK & ADVANCED ROWS
 // ---------------------------------------------------------------------------
+
+@Composable
+private fun InfoHintButton(
+    title: String,
+    techDetails: String,
+) {
+    var open by remember { mutableStateOf(false) }
+    TextButton(
+        onClick = { open = true },
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp),
+        modifier = Modifier.size(26.dp),
+    ) {
+        Surface(
+            shape = CircleShape,
+            color = SshStyle.ChipBg,
+            border = BorderStroke(1.dp, SshStyle.CardBorder),
+            modifier = Modifier.size(20.dp),
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Text(
+                    "i",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = SshStyle.Accent,
+                )
+            }
+        }
+    }
+    if (open) {
+        AlertDialog(
+            onDismissRequest = { open = false },
+            title = { Text(title) },
+            text = { Text(techDetails, style = MaterialTheme.typography.bodySmall) },
+            confirmButton = {
+                TextButton(onClick = { open = false }) { Text("Got it") }
+            },
+        )
+    }
+}
+
+@Composable
+private fun SharingHoursRow() {
+    val context = LocalContext.current
+    androidx.compose.runtime.LaunchedEffect(Unit) { ShareSchedule.init(context) }
+    val cfg by ShareSchedule.state.collectAsStateWithLifecycle()
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.weight(1f),
+            ) {
+                Column {
+                    Text(
+                        "Sharing hours",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        if (cfg.enabled) {
+                            "Active %02d:%02d – %02d:%02d".format(cfg.startHour, cfg.startMinute, cfg.endHour, cfg.endMinute)
+                        } else {
+                            "Always allow sharing"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = SshStyle.TextMuted,
+                    )
+                }
+                InfoHintButton(
+                    title = "Sharing hours (technical info)",
+                    techDetails = "Uses ShareSchedule.isWithinWindow(nowMin, startMin, endMin) with support for same-day and overnight midnight wrap-around ranges. Stored locally in caster_share_schedule.xml (excluded from Android backup).",
+                )
+            }
+            Switch(
+                checked = cfg.enabled,
+                onCheckedChange = { ShareSchedule.save(context, cfg.copy(enabled = it)) },
+            )
+        }
+        if (cfg.enabled) {
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                listOf(
+                    "Evening" to (18 to 23),
+                    "Daytime" to (9 to 18),
+                    "Night" to (22 to 6),
+                ).forEach { (label, range) ->
+                    val selected = cfg.startHour == range.first && cfg.endHour == range.second
+                    FilterChip(
+                        selected = selected,
+                        onClick = {
+                            ShareSchedule.save(
+                                context,
+                                cfg.copy(startHour = range.first, startMinute = 0, endHour = range.second, endMinute = 0),
+                            )
+                        },
+                        label = { Text(label, fontSize = 12.sp) },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TouchSpeedRow() {
+    val context = LocalContext.current
+    val prefs = remember(context) { context.getSharedPreferences("caster_touch", android.content.Context.MODE_PRIVATE) }
+    var level by remember { androidx.compose.runtime.mutableIntStateOf(prefs.getInt("speed_level", 1)) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    "Touch speed",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    when (level) {
+                        0 -> "Slow and precise"
+                        2 -> "Fast cursor movement"
+                        else -> "Balanced default"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = SshStyle.TextMuted,
+                )
+            }
+            InfoHintButton(
+                title = "Touch speed (technical info)",
+                techDetails = "Adjusts pointer delta sensitivity preference saved in caster_touch.xml (0 = 0.7x, 1 = 1.0x, 2 = 1.5x). Excluded from Android backup.",
+            )
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf(0 to "Slow", 1 to "Normal", 2 to "Fast").forEach { (idx, label) ->
+                FilterChip(
+                    selected = level == idx,
+                    onClick = {
+                        level = idx
+                        prefs.edit().putInt("speed_level", idx).apply()
+                    },
+                    label = { Text(label, fontSize = 12.sp) },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun IrSupportRow() {
+    val context = LocalContext.current
+    val hasIr = remember(context) { mano.algo.caster.tv.IrBlaster.hasEmitter(context) }
+    var showPad by remember { mutableStateOf(false) }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                "Classic TV remote",
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+                if (hasIr) "Ready — this phone has an infrared sensor" else "Not available on this phone",
+                style = MaterialTheme.typography.bodySmall,
+                color = SshStyle.TextMuted,
+            )
+        }
+        if (hasIr) {
+            OutlinedButton(
+                onClick = { showPad = true },
+                shape = RoundedCornerShape(10.dp),
+            ) { Text("Remote pad", fontSize = 12.sp) }
+        }
+        InfoHintButton(
+            title = "Classic TV remote (technical info)",
+            techDetails = "Uses Android ConsumerIrManager via IrBlaster.kt to detect hardware IR emitters and transmit 38 kHz NEC-style pulse patterns for non-smart TVs.",
+        )
+    }
+
+    if (showPad) {
+        val necHeader = intArrayOf(9000, 4500)
+        fun sendDemoIr(tag: String, pulse: IntArray) {
+            val ok = mano.algo.caster.tv.IrBlaster.transmit(context, 38_000, necHeader + pulse)
+            Toast.makeText(context, if (ok) "Sent $tag" else "IR send failed", Toast.LENGTH_SHORT).show()
+        }
+        AlertDialog(
+            onDismissRequest = { showPad = false },
+            title = { Text("Classic TV remote") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        Button(onClick = { sendDemoIr("Power", intArrayOf(560, 560, 560, 1690)) }, modifier = Modifier.weight(1f)) { Text("Power") }
+                        OutlinedButton(onClick = { sendDemoIr("Mute", intArrayOf(560, 1690, 560, 560)) }, modifier = Modifier.weight(1f)) { Text("Mute") }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        OutlinedButton(onClick = { sendDemoIr("Vol +", intArrayOf(560, 560, 560, 560)) }, modifier = Modifier.weight(1f)) { Text("Vol +") }
+                        OutlinedButton(onClick = { sendDemoIr("Ch +", intArrayOf(560, 1690, 560, 1690)) }, modifier = Modifier.weight(1f)) { Text("Ch +") }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        OutlinedButton(onClick = { sendDemoIr("Vol −", intArrayOf(560, 560, 1690, 560)) }, modifier = Modifier.weight(1f)) { Text("Vol −") }
+                        OutlinedButton(onClick = { sendDemoIr("Ch −", intArrayOf(560, 1690, 1690, 560)) }, modifier = Modifier.weight(1f)) { Text("Ch −") }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showPad = false }) { Text("Close") }
+            },
+        )
+    }
+}
+
+@Composable
+private fun AutoBackupScheduleRow() {
+    val context = LocalContext.current
+    var days by remember { androidx.compose.runtime.mutableIntStateOf(mano.algo.caster.security.AutoBackupReceiver.intervalDays(context)) }
+    var lastMs by remember { androidx.compose.runtime.mutableLongStateOf(mano.algo.caster.security.AutoBackupReceiver.lastBackupMs(context)) }
+    val scope = rememberCoroutineScope()
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    "Auto backup",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    buildString {
+                        append(
+                            when (days) {
+                                1 -> "Save settings every day"
+                                7 -> "Save settings every week"
+                                else -> "Off (manual backup only)"
+                            },
+                        )
+                        if (lastMs > 0L) append(" · Saved recently")
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = SshStyle.TextMuted,
+                )
+            }
+            InfoHintButton(
+                title = "Auto backup (technical info)",
+                techDetails = "Uses AlarmManager.setInexactRepeating with AutoBackupReceiver to write an AES-256-GCM encrypted snapshot (caster_auto_backup.enc) via BackupManager into app-private storage.",
+            )
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf(0 to "Off", 1 to "Daily", 7 to "Weekly").forEach { (d, label) ->
+                FilterChip(
+                    selected = days == d,
+                    onClick = {
+                        days = d
+                        mano.algo.caster.security.AutoBackupReceiver.schedule(context, d)
+                    },
+                    label = { Text(label, fontSize = 12.sp) },
+                )
+            }
+            TextButton(onClick = {
+                scope.launch {
+                    val ok = withContext(Dispatchers.IO) {
+                        mano.algo.caster.security.AutoBackupReceiver.runBackupNow(context)
+                    }
+                    if (ok) {
+                        lastMs = mano.algo.caster.security.AutoBackupReceiver.lastBackupMs(context)
+                        Toast.makeText(context, "Backup saved", Toast.LENGTH_SHORT).show()
+                    } else {
+                        Toast.makeText(context, "Backup failed", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }) { Text("Run now", fontSize = 12.sp) }
+        }
+    }
+}
+
+@Composable
+private fun PanicDisconnectRow() {
+    val context = LocalContext.current
+    var showConfirm by remember { mutableStateOf(false) }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                "Disconnect all",
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.error,
+            )
+            Text(
+                "Revoke all paired screens, stop sharing, and disconnect TV remote.",
+                style = MaterialTheme.typography.bodySmall,
+                color = SshStyle.TextMuted,
+            )
+        }
+        OutlinedButton(
+            onClick = { showConfirm = true },
+            shape = RoundedCornerShape(10.dp),
+        ) {
+            Text("Stop all", color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
+        }
+    }
+
+    if (showConfirm) {
+        AlertDialog(
+            onDismissRequest = { showConfirm = false },
+            title = { Text("Disconnect everything?") },
+            text = {
+                Text("This revokes every active web session, stops the sharing server, and disconnects any active TV remote link.")
+            },
+            confirmButton = {
+                Button(onClick = {
+                    showConfirm = false
+                    PairingManager.revokeAll()
+                    TvRemote.disconnect()
+                    MediaServerService.stop(context)
+                    Toast.makeText(context, "All sessions disconnected", Toast.LENGTH_SHORT).show()
+                }) { Text("Disconnect all") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showConfirm = false }) { Text("Cancel") }
+            },
+        )
+    }
+}
+
+@Composable
+private fun AppearanceRow() {
+    val context = LocalContext.current
+    val themeConfig by ThemePrefs.state.collectAsStateWithLifecycle()
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    "AMOLED true black",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    "Use pure #000000 dark backgrounds to save OLED battery.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = SshStyle.TextMuted,
+                )
+            }
+            Switch(
+                checked = themeConfig.amoledBlack,
+                onCheckedChange = { ThemePrefs.setAmoledBlack(context, it) },
+            )
+        }
+        Text(
+            "Accent color",
+            style = MaterialTheme.typography.labelMedium,
+            color = SshStyle.TextMuted,
+        )
+        Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            AccentPreset.entries.forEach { preset ->
+                FilterChip(
+                    selected = themeConfig.accent == preset,
+                    onClick = { ThemePrefs.setAccent(context, preset) },
+                    label = { Text(preset.label, fontSize = 12.sp) },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = preset.darkContainer,
+                        selectedLabelColor = preset.darkPrimary,
+                    ),
+                )
+            }
+        }
+    }
+}
 
 @Composable
 private fun DeviceNameRow(

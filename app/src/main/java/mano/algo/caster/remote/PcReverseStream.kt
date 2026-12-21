@@ -23,6 +23,26 @@ object PcReverseStream {
     private val _frameTick = MutableStateFlow(0L)
     val frameTick: StateFlow<Long> = _frameTick.asStateFlow()
 
+    private val _pcStatsJson = MutableStateFlow("")
+    val pcStatsJson: StateFlow<String> = _pcStatsJson.asStateFlow()
+
+    private val _screenConfigJson = MutableStateFlow("""{"max_width":854,"quality":60,"fps":15,"fmt":"WEBP","monitor":1}""")
+    val screenConfigJson: StateFlow<String> = _screenConfigJson.asStateFlow()
+
+    fun updateScreenConfig(maxWidth: Int, quality: Int, fps: Int, fmt: String = "WEBP", monitor: Int = 1) {
+        val safeFmt = if (fmt.equals("WEBP", ignoreCase = true)) "WEBP" else "JPEG"
+        val safeFps = fps.coerceIn(1, 30)
+        val safeW = maxWidth.coerceIn(320, 1920)
+        val safeQ = quality.coerceIn(20, 95)
+        val safeMon = monitor.coerceAtLeast(1)
+        _screenConfigJson.value =
+            """{"max_width":$safeW,"quality":$safeQ,"fps":$safeFps,"fmt":"$safeFmt","monitor":$safeMon}"""
+    }
+
+    fun updatePcStats(json: String) {
+        if (json.isNotBlank()) _pcStatsJson.value = json
+    }
+
     @Volatile var latestFrame: Bitmap? = null
         private set
 

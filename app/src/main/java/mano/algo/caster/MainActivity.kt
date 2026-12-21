@@ -12,11 +12,13 @@ import mano.algo.caster.tv.TvKey
 import mano.algo.caster.tv.TvRemote
 import mano.algo.caster.ui.CasterApp
 import mano.algo.caster.ui.theme.CasterTheme
+import mano.algo.caster.ui.theme.ThemePrefs
 
 // FragmentActivity (still a ComponentActivity) because the Chromecast device chooser is a dialog fragment.
 class MainActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        ThemePrefs.init(this)
         enableEdgeToEdge()
         // Only the very first start: a recreated activity (rotation) still holds the same intent, which was already taken.
         if (savedInstanceState == null) takeShared(intent)

@@ -1,8 +1,12 @@
 package mano.algo.caster.remote
 
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 
 /**
  * Unified PC Remote dispatcher supporting three transport modes:
@@ -19,6 +23,7 @@ object PcRemoteController {
 
     private val _mode = MutableStateFlow(Mode.BLUETOOTH)
     val mode: StateFlow<Mode> = _mode.asStateFlow()
+    private val udpScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     fun setMode(newMode: Mode) {
         _mode.value = newMode
@@ -27,7 +32,15 @@ object PcRemoteController {
     fun sendMouseMove(dx: Int, dy: Int) {
         when (_mode.value) {
             Mode.BLUETOOTH -> BluetoothHidController.sendMouseMove(dx, dy)
-            Mode.WIFI_FILE -> PcWifiFileBridge.sendMouseMove(dx, dy)
+            Mode.WIFI_FILE -> {
+                if (PcUdpInputClient.isConfigured()) {
+                    udpScope.launch {
+                        if (!PcUdpInputClient.sendMove(dx, dy)) PcWifiFileBridge.sendMouseMove(dx, dy)
+                    }
+                } else {
+                    PcWifiFileBridge.sendMouseMove(dx, dy)
+                }
+            }
             Mode.WIFI_DONGLE -> PcWifiDongleController.sendMouseMove(dx, dy)
         }
     }
@@ -35,17 +48,41 @@ object PcRemoteController {
     fun sendMouseClick(buttonMask: Int) {
         when (_mode.value) {
             Mode.BLUETOOTH -> BluetoothHidController.sendMouseClick(buttonMask)
-            Mode.WIFI_FILE -> PcWifiFileBridge.sendMouseClick(buttonMask)
+            Mode.WIFI_FILE -> {
+                if (PcUdpInputClient.isConfigured()) {
+                    udpScope.launch {
+                        if (!PcUdpInputClient.sendClick(buttonMask)) PcWifiFileBridge.sendMouseClick(buttonMask)
+                    }
+                } else {
+                    PcWifiFileBridge.sendMouseClick(buttonMask)
+                }
+            }
             Mode.WIFI_DONGLE -> PcWifiDongleController.sendMouseClick(buttonMask)
         }
     }
 
     fun sendMouseDown(buttonMask: Int) {
-        if (_mode.value == Mode.WIFI_FILE) PcWifiFileBridge.sendMouseDown(buttonMask)
+        if (_mode.value == Mode.WIFI_FILE) {
+            if (PcUdpInputClient.isConfigured()) {
+                udpScope.launch {
+                    if (!PcUdpInputClient.sendDown(buttonMask)) PcWifiFileBridge.sendMouseDown(buttonMask)
+                }
+            } else {
+                PcWifiFileBridge.sendMouseDown(buttonMask)
+            }
+        }
     }
 
     fun sendMouseUp(buttonMask: Int) {
-        if (_mode.value == Mode.WIFI_FILE) PcWifiFileBridge.sendMouseUp(buttonMask)
+        if (_mode.value == Mode.WIFI_FILE) {
+            if (PcUdpInputClient.isConfigured()) {
+                udpScope.launch {
+                    if (!PcUdpInputClient.sendUp(buttonMask)) PcWifiFileBridge.sendMouseUp(buttonMask)
+                }
+            } else {
+                PcWifiFileBridge.sendMouseUp(buttonMask)
+            }
+        }
     }
 
     fun sendSystemAction(action: String) {
@@ -55,7 +92,15 @@ object PcRemoteController {
     fun sendMouseScroll(wheel: Int) {
         when (_mode.value) {
             Mode.BLUETOOTH -> BluetoothHidController.sendMouseScroll(wheel)
-            Mode.WIFI_FILE -> PcWifiFileBridge.sendMouseScroll(wheel)
+            Mode.WIFI_FILE -> {
+                if (PcUdpInputClient.isConfigured()) {
+                    udpScope.launch {
+                        if (!PcUdpInputClient.sendWheel(wheel)) PcWifiFileBridge.sendMouseScroll(wheel)
+                    }
+                } else {
+                    PcWifiFileBridge.sendMouseScroll(wheel)
+                }
+            }
             Mode.WIFI_DONGLE -> PcWifiDongleController.sendMouseScroll(wheel)
         }
     }

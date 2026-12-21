@@ -97,6 +97,17 @@ fun DiagnosticsCard() {
                             .setPrimaryClip(ClipData.newPlainText("Caster report", report))
                         Toast.makeText(context, "Copied", Toast.LENGTH_SHORT).show()
                     }, shape = RoundedCornerShape(14.dp)) { Text("Copy report") }
+                    OutlinedButton(onClick = {
+                        scope.launch {
+                            val bundle = withContext(Dispatchers.IO) { CrashLog.exportBundle(context) }
+                            val share = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_SUBJECT, "Caster diagnostics")
+                                putExtra(Intent.EXTRA_TEXT, bundle)
+                            }
+                            context.startActivity(Intent.createChooser(share, "Share diagnostics"))
+                        }
+                    }, shape = RoundedCornerShape(14.dp)) { Text("Share bundle") }
                     TextButton(onClick = {
                         report = ""
                         scope.launch(kotlinx.coroutines.Dispatchers.IO) { CrashLog.clear(context) }

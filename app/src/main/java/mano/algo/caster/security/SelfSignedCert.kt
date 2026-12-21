@@ -14,20 +14,17 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
-import javax.net.ssl.KeyManagerFactory
-import javax.net.ssl.SSLContext
-import javax.net.ssl.SSLServerSocketFactory
 
 /**
- * Generates an in-memory self-signed RSA-2048 X.509 v3 certificate and [SSLServerSocketFactory]
+ * Generates an in-memory self-signed RSA-2048 X.509 v3 certificate and [KeyStore]
  * using pure Java crypto (no BouncyCastle or private Sun APIs), for optional local HTTPS mode.
  */
 object SelfSignedCert {
-    @Volatile private var cachedFactory: SSLServerSocketFactory? = null
+    @Volatile private var cachedStore: KeyStore? = null
 
     @Synchronized
-    fun sslServerSocketFactory(): SSLServerSocketFactory {
-        cachedFactory?.let { return it }
+    fun keyStore(): KeyStore {
+        cachedStore?.let { return it }
         val kpg = KeyPairGenerator.getInstance("RSA").apply { initialize(2048, SecureRandom()) }
         val kp = kpg.generateKeyPair()
         val cert = buildSelfSignedX509(kp.public.encoded, kp.private)
@@ -36,13 +33,8 @@ object SelfSignedCert {
             load(null, pass)
             setKeyEntry("caster", kp.private, pass, arrayOf(cert))
         }
-        val kmf = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm()).apply {
-            init(ks, pass)
-        }
-        val ssl = SSLContext.getInstance("TLS").apply {
-            init(kmf.keyManagers, null, SecureRandom())
-        }
-        return ssl.serverSocketFactory.also { cachedFactory = it }
+        return ks.also { cachedStore = it }
+
     }
 
     internal fun buildSelfSignedX509(spkiBytes: ByteArray, privateKey: PrivateKey): X509Certificate {

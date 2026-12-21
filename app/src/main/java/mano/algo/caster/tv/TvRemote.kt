@@ -826,12 +826,44 @@ object TvRemote {
 
     // --- Shared ----------------------------------------------------------------------------------------------
 
+    private val _sleepTimerMinutes = MutableStateFlow(0)
+    val sleepTimerMinutes: StateFlow<Int> = _sleepTimerMinutes.asStateFlow()
+    private var sleepTimerJob: Job? = null
+
+    /** Schedules a delayed POWER command on the currently connected TV. Pass 0 to cancel. */
+    fun scheduleSleepTimer(minutes: Int) {
+        sleepTimerJob?.cancel()
+        sleepTimerJob = null
+        if (minutes <= 0) {
+            _sleepTimerMinutes.value = 0
+            return
+        }
+        val mine = generation
+        _sleepTimerMinutes.value = minutes
+        sleepTimerJob = scope.launch {
+            var remaining = minutes
+            while (remaining > 0 && isActive && mine == generation) {
+                delay(60_000L)
+                remaining--
+                _sleepTimerMinutes.value = remaining
+            }
+            if (isActive && mine == generation && _state.value is State.Connected) {
+                key(TvKey.POWER)
+            }
+            _sleepTimerMinutes.value = 0
+            sleepTimerJob = null
+        }
+    }
+
     fun disconnect() {
         synchronized(transition) { disconnectLocked() }
     }
 
     private fun disconnectLocked() {
         generation++
+        sleepTimerJob?.cancel()
+        sleepTimerJob = null
+        _sleepTimerMinutes.value = 0
         reconnecting = false
         voiceHeld = false
         voiceJob?.cancel()

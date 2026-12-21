@@ -4,6 +4,8 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
+import android.net.wifi.WifiInfo
+import android.net.wifi.WifiManager
 import android.os.Build
 import java.net.Inet4Address
 import java.net.NetworkInterface
@@ -79,6 +81,50 @@ object NetworkUtils {
             return Triple(address, local, network)
         }
         return null
+    }
+
+    enum class WifiBand { GHZ_2_4, GHZ_5_PLUS, ETHERNET, UNKNOWN }
+
+    /**
+     * Detects whether the active LAN transport is 5 GHz+ Wi-Fi, Ethernet, or 2.4 GHz / hotspot.
+     * Hotspot (SoftAP) bands are not exposed to non-system apps on Android, so hotspots default to
+     * [UNKNOWN] (treated conservatively like 2.4 GHz).
+     */
+    fun detectWifiBand(context: Context): WifiBand {
+        val cm = context.getSystemService(ConnectivityManager::class.java)
+        if (cm != null) {
+            @Suppress("DEPRECATION")
+            for (network in cm.allNetworks) {
+                val caps = cm.getNetworkCapabilities(network) ?: continue
+                if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)) continue
+                if (caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) return WifiBand.ETHERNET
+                if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) continue
+                val local = Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA &&
+                    caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_LOCAL_NETWORK)
+                if (local) return WifiBand.UNKNOWN
+                val freq = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    (caps.transportInfo as? WifiInfo)?.frequency ?: -1
+                } else -1
+                if (freq > 0) return bandFromFrequency(freq)
+            }
+        }
+        if (isHotspot(context)) return WifiBand.UNKNOWN
+        @Suppress("DEPRECATION")
+        val freq = context.applicationContext.getSystemService(WifiManager::class.java)
+            ?.connectionInfo?.frequency ?: -1
+        return if (freq > 0) bandFromFrequency(freq) else WifiBand.UNKNOWN
+    }
+
+    /** True when the LAN is 5 GHz / 6 GHz Wi-Fi or Ethernet (safe for high-bitrate 4K streams). */
+    fun isHighBandwidthLan(context: Context): Boolean = when (detectWifiBand(context)) {
+        WifiBand.GHZ_5_PLUS, WifiBand.ETHERNET -> true
+        WifiBand.GHZ_2_4, WifiBand.UNKNOWN -> false
+    }
+
+    private fun bandFromFrequency(freqMhz: Int): WifiBand = when {
+        freqMhz >= 4900 -> WifiBand.GHZ_5_PLUS
+        freqMhz in 2400..2500 -> WifiBand.GHZ_2_4
+        else -> WifiBand.UNKNOWN
     }
 
     /** Fallback that also covers the phone acting as a Wi-Fi hotspot (no "network" is registered then). */

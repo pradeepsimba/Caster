@@ -23,6 +23,7 @@ data class InstalledTvApp(
     val id: String,
     val title: String,
     val fallbackApp: TvApp? = null,
+    val iconUrl: String? = null,
 )
 
 /** A TV remote that talks over a WebSocket (Samsung and LG): what the phone's buttons and keyboard need from it. */
@@ -461,7 +462,9 @@ object LgTvCommands {
             val id = jsonStr(obj, "id") ?: return@mapNotNull null
             val title = jsonStr(obj, "title")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
             if (jsonBool(obj, "systemApp") == true && title.startsWith("com.")) return@mapNotNull null
-            InstalledTvApp(id = id, title = title)
+            val iconUrl = jsonStr(obj, "largeIcon")?.takeIf { it.startsWith("http") }
+                ?: jsonStr(obj, "icon")?.takeIf { it.startsWith("http") }
+            InstalledTvApp(id = id, title = title, iconUrl = iconUrl)
         }
     }
 

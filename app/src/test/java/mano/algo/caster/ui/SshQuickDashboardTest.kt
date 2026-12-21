@@ -440,7 +440,7 @@ class SshQuickDashboardTest {
     }
 
     @Test
-    fun parseDockerTopProcesses_parsesProcpsTopAndLimitsToTop5() {
+    fun parseDockerTopProcesses_parsesProcpsTopAndLimitsToTop3() {
         val lines = """
             top - 10:00:00 up 1 day,  2:34,  0 users,  load average: 0.15, 0.10, 0.05
             Threads:  42 total,   1 running,  41 sleeping,   0 stopped,   0 zombie
@@ -455,7 +455,7 @@ class SshQuickDashboardTest {
         """.trimIndent().lines()
 
         val procs = parseDockerTopProcesses(lines)
-        assertEquals(5, procs.size)
+        assertEquals(3, procs.size)
         assertEquals("102", procs[0].pid)
         assertEquals(78.4f, procs[0].cpuPercent, 0.01f)
         assertEquals(12.3f, procs[0].memPercent ?: -1f, 0.01f)
@@ -464,8 +464,15 @@ class SshQuickDashboardTest {
         assertEquals("node /app/server.js --port 3000", procs[0].command)
         assertEquals("104", procs[1].pid)
         assertEquals("105", procs[2].pid)
-        assertEquals("106", procs[3].pid)
-        assertEquals("101", procs[4].pid)
+    }
+
+    @Test
+    fun formatDockerProcessName_stripsPathsAndKeepsRuntimeTarget() {
+        assertEquals("node · server.js", formatDockerProcessName("/usr/local/bin/node /app/dist/server.js --port 3000"))
+        assertEquals("python3 · worker.py", formatDockerProcessName("/usr/bin/python3 -u /srv/worker.py"))
+        assertEquals("redis-server", formatDockerProcessName("/usr/bin/redis-server *:6379"))
+        assertEquals("nginx: worker process", formatDockerProcessName("nginx: worker process"))
+        assertEquals("[kworker/0:1]", formatDockerProcessName("[kworker/0:1]"))
     }
 
     @Test

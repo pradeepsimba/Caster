@@ -66,6 +66,27 @@ class NewProtocolsTest {
     }
 
     @Test
+    fun ftpParseListLine_handlesDos8ColAndMlsd() {
+        val dosDir = FtpClient.parseUnixListLine("12-21-26  10:15AM       <DIR>          My Docs", "/")
+        assertNotNull(dosDir)
+        assertTrue(dosDir!!.isDir)
+        assertEquals("My Docs", dosDir.name)
+
+        val dosFile = FtpClient.parseUnixListLine("12-21-26  10:15AM               524288 video 1.mp4", "/My Docs")
+        assertNotNull(dosFile)
+        assertFalse(dosFile!!.isDir)
+        assertEquals("video 1.mp4", dosFile.name)
+        assertEquals(524288L, dosFile.sizeBytes)
+
+        val unix8 = FtpClient.parseUnixListLine("-rw-r--r-- 1 user 2048 Dec 21 10:00 notes.txt", "/")
+        assertNotNull(unix8)
+        assertEquals("notes.txt", unix8!!.name)
+        assertEquals(2048L, unix8.sizeBytes)
+
+        assertEquals(51234, FtpClient.parseEpsvPort("229 Entering Extended Passive Mode (|||51234|)"))
+    }
+
+    @Test
     fun connectionCodec_roundTripsNewProtocolsAndFields() {
         val profiles = listOf(
             ConnectionProfile(

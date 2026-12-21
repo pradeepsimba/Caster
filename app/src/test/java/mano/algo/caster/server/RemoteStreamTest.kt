@@ -1,6 +1,7 @@
 package mano.algo.caster.server
 
-import fi.iki.elonen.NanoHTTPD
+import io.ktor.http.HttpStatusCode
+
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
@@ -14,7 +15,7 @@ import java.net.URI
 import java.util.concurrent.atomic.AtomicBoolean
 
 class RemoteStreamTest {
-    private var server: NanoHTTPD? = null
+    private var server: MediaHttpServer? = null
 
     @Before
     fun setup() {
@@ -39,24 +40,21 @@ class RemoteStreamTest {
         val (deviceId, _) = PairingManager.clientOf(token)!!
 
         val active = AtomicBoolean(true)
-        val nano = object : NanoHTTPD("127.0.0.1", 0) {
-            override fun useGzipWhenAccepted(r: Response): Boolean =
-                r.mimeType?.startsWith("text/event-stream") != true && super.useGzipWhenAccepted(r)
+        val http = object : MediaHttpServer("127.0.0.1", 0) {
 
-            override fun serve(session: IHTTPSession): Response =
+            override fun serve(session: MediaRequest): Response =
                 newChunkedResponse(
-                    Response.Status.OK,
+                    HttpStatusCode.OK,
                     "text/event-stream; charset=utf-8",
                     LocalMediaServer.RemoteEventStream(deviceId, token) { active.get() && PairingManager.isValid(token) },
                 ).apply {
-                    setGzipEncoding(false)
                     addHeader("Cache-Control", "no-cache, no-store")
                 }
         }
-        nano.start(NanoHTTPD.SOCKET_READ_TIMEOUT, false)
-        server = nano
+        http.start()
+        server = http
 
-        val conn = URI("http://127.0.0.1:${nano.listeningPort}/api/remote/stream?t=$token")
+        val conn = URI("http://127.0.0.1:${http.listeningPort}/api/remote/stream?t=$token")
             .toURL().openConnection() as HttpURLConnection
         conn.setRequestProperty("Accept-Encoding", "gzip, deflate")
         conn.connectTimeout = 2000

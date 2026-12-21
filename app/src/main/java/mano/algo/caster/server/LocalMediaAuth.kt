@@ -1,6 +1,5 @@
 package mano.algo.caster.server
 
-import fi.iki.elonen.NanoHTTPD
 
 /**
  * Token and PC-remote key extraction & cookie helpers for [LocalMediaServer].
@@ -14,7 +13,7 @@ internal object LocalMediaAuth {
 
     const val TOKEN_COOKIE = "caster_token"
 
-    fun extractToken(session: NanoHTTPD.IHTTPSession): String? {
+    fun extractToken(session: MediaRequest): String? {
         val auth = session.headers["authorization"]?.trim()
         if (!auth.isNullOrEmpty() && auth.startsWith("Bearer ", ignoreCase = true)) {
             val bearer = auth.substring(7).trim()
@@ -34,7 +33,7 @@ internal object LocalMediaAuth {
         return session.parameters["t"]?.firstOrNull()?.takeIf { it.isNotEmpty() }
     }
 
-    fun extractPcKey(session: NanoHTTPD.IHTTPSession): String? {
+    fun extractPcKey(session: MediaRequest): String? {
         val headerKey = session.headers["x-caster-key"]?.trim()
         if (!headerKey.isNullOrEmpty()) return headerKey
         val auth = session.headers["authorization"]?.trim()
@@ -45,7 +44,7 @@ internal object LocalMediaAuth {
         return session.parameters["k"]?.firstOrNull()?.takeIf { it.isNotEmpty() }
     }
 
-    fun attachTokenCookie(response: NanoHTTPD.Response, token: String, secure: Boolean = false) {
+    fun attachTokenCookie(response: Response, token: String, secure: Boolean = false) {
         val flags = buildString {
             append("$TOKEN_COOKIE=$token; Path=/; HttpOnly; SameSite=Lax")
             if (secure) append("; Secure")

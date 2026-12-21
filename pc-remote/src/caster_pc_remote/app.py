@@ -46,21 +46,59 @@ def _machine_key() -> bytes:
     return hashlib.sha256(raw).digest()
 
 
+_KEYRING_SERVICE = "caster-pc-remote"
+_KEYRING_USER = "auth_key"
+
+
 def _encrypt_secret(plain: str) -> str:
     if not plain:
         return ""
+    # 1. Prefer OS keyring (Windows Credential Manager / macOS Keychain / Linux Secret Service).
+    try:
+        import keyring
+
+        keyring.set_password(_KEYRING_SERVICE, _KEYRING_USER, plain)
+        return "keyring:v1"
+    except Exception:
+        pass
+    # 2. Next prefer authenticated AES-256-GCM via `cryptography`.
     key = _machine_key()
-    nonce = secrets.token_bytes(16)
-    stream = hashlib.sha256(key + nonce).digest()
+    nonce = secrets.token_bytes(12)
+    try:
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+        ct = AESGCM(key).encrypt(nonce, plain.encode("utf-8"), None)
+        return "enc:v2:" + base64.urlsafe_b64encode(nonce + ct).decode("ascii")
+    except Exception:
+        pass
+    # 3. Fallback when optional crypto/keyring packages are absent.
+    nonce16 = secrets.token_bytes(16)
+    stream = hashlib.sha256(key + nonce16).digest()
     data = plain.encode("utf-8")
     ct = bytes(b ^ stream[i % len(stream)] for i, b in enumerate(data))
-    tag = hmac.new(key, nonce + ct, hashlib.sha256).digest()[:16]
-    return "enc:v1:" + base64.urlsafe_b64encode(nonce + tag + ct).decode("ascii")
+    tag = hmac.new(key, nonce16 + ct, hashlib.sha256).digest()[:16]
+    return "enc:v1:" + base64.urlsafe_b64encode(nonce16 + tag + ct).decode("ascii")
 
 
 def _decrypt_secret(val: str) -> str:
     if not val:
         return ""
+    if val == "keyring:v1":
+        try:
+            import keyring
+
+            return keyring.get_password(_KEYRING_SERVICE, _KEYRING_USER) or ""
+        except Exception:
+            return ""
+    if val.startswith("enc:v2:"):
+        try:
+            from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+            raw = base64.urlsafe_b64decode(val[7:].encode("ascii"))
+            nonce, ct = raw[:12], raw[12:]
+            return AESGCM(_machine_key()).decrypt(nonce, ct, None).decode("utf-8")
+        except Exception:
+            return ""
     if not val.startswith("enc:v1:"):
         return val
     try:
@@ -406,6 +444,8 @@ class RemoteClient:
             q_key = urllib.parse.quote(auth_key)
             screen_url = f"{base_url}/api/pc-remote/screen?k={q_key}"
             active = False
+            last_keyframe = 0.0
+            target_fps = 10
             while self._screen_tx_running and not self.stop_event.is_set():
                 try:
                     if not active:
@@ -413,13 +453,23 @@ class RemoteClient:
                         with urllib.request.urlopen(req, timeout=1.5) as resp:
                             st = json.loads(resp.read().decode("utf-8"))
                             active = bool(st.get("active"))
+                            cfg = st.get("config")
+                            if isinstance(cfg, dict):
+                                capturer.configure(
+                                    max_width=cfg.get("max_width"),
+                                    jpeg_quality=cfg.get("quality"),
+                                    monitor_index=cfg.get("monitor"),
+                                    fmt=cfg.get("fmt"),
+                                )
+                                target_fps = max(1, min(30, int(cfg.get("fps") or 10)))
                         if not active:
                             time.sleep(0.45)
                             continue
-                    data = capturer.grab_jpeg()
+                    data = capturer.grab_jpeg_delta(force=(time.monotonic() - last_keyframe > 3.0))
                     if not data:
-                        time.sleep(0.5)
+                        time.sleep(0.12)
                         continue
+                    last_keyframe = time.monotonic()
                     req = urllib.request.Request(
                         screen_url,
                         data=data,
@@ -429,11 +479,20 @@ class RemoteClient:
                     with urllib.request.urlopen(req, timeout=1.5) as resp:
                         st = json.loads(resp.read().decode("utf-8"))
                         active = bool(st.get("active"))
+                        cfg = st.get("config")
+                        if isinstance(cfg, dict):
+                            capturer.configure(
+                                max_width=cfg.get("max_width"),
+                                jpeg_quality=cfg.get("quality"),
+                                monitor_index=cfg.get("monitor"),
+                                fmt=cfg.get("fmt"),
+                            )
+                            target_fps = max(1, min(30, int(cfg.get("fps") or 10)))
                 except Exception:
                     active = False
                     time.sleep(0.35)
                     continue
-                time.sleep(0.12 if active else 0.45)
+                time.sleep(max(0.033, 1.0 / target_fps) if active else 0.45)
             capturer.stop()
             self._screen_tx_running = False
 
@@ -556,6 +615,23 @@ class RemoteClient:
 
         threading.Thread(target=worker, daemon=True).start()
 
+    def send_stats(self, base_url: str, auth_key: str) -> bool:
+        """Send a live PC telemetry snapshot (CPU, RAM, disk, battery) to the phone."""
+        try:
+            from .pc_stats import collect_pc_stats
+
+            payload = json.dumps(collect_pc_stats()).encode("utf-8")
+            req = urllib.request.Request(
+                f"{base_url}/api/pc-remote/stats?k={urllib.parse.quote(auth_key)}",
+                data=payload,
+                method="POST",
+                headers={"Content-Type": "application/json", "X-Caster-Key": auth_key},
+            )
+            with urllib.request.urlopen(req, timeout=2.0) as resp:
+                return 200 <= resp.status < 300
+        except Exception:
+            return False
+
     def stop_audio_rx(self):
         self._audio_running = False
 
@@ -570,6 +646,13 @@ class RemoteClient:
     def stop(self, base_url: str | None = None, auth_key: str | None = None):
         self.stop_event.set()
         self.pair_cancel.set()
+        udp = getattr(self, "_udp_server", None)
+        if udp is not None:
+            try:
+                udp.stop()
+            except Exception:
+                pass
+            self._udp_server = None
         if base_url and auth_key:
             try:
                 bye_url = (
@@ -580,6 +663,45 @@ class RemoteClient:
                 urllib.request.urlopen(bye_url, timeout=1.0).close()
             except Exception:
                 pass
+
+    def _run_ws(self, host: str, port: int, is_https: bool, auth_key: str, phone_name: str, base_url: str) -> bool:
+        """Runs the phone's command WebSocket until it ends. False when the phone doesn't offer one (use long-polling)."""
+        from .ws_client import WsClient, WsError
+
+        path = (
+            f"/api/pc-remote/ws?name={urllib.parse.quote(self.hostname)}"
+            f"&os={urllib.parse.quote(platform.system().lower())}"
+        )
+        try:
+            ws = WsClient(host, port, path, {"X-Caster-Key": auth_key}, secure=is_https)
+        except Exception:
+            return False
+        last_stats_sent = 0.0
+        try:
+            self.on_status(f"Connected · {phone_name}", True)
+            while not self.stop_event.is_set():
+                if time.monotonic() - last_stats_sent >= 5.0:
+                    last_stats_sent = time.monotonic()
+                    threading.Thread(target=self.send_stats, args=(base_url, auth_key), daemon=True).start()
+                text = ws.recv_text(1.0)
+                if text is None:
+                    continue
+                try:
+                    cmds = json.loads(text).get("commands", [])
+                except ValueError:
+                    continue
+                if cmds:
+                    for cmd in cmds:
+                        execute_command(self.backend, cmd)
+                    self.cmd_count += len(cmds)
+                    self.on_cmd_count(self.cmd_count)
+        except (WsError, OSError):
+            if not self.stop_event.is_set():
+                self.on_status(f"Reconnecting · {phone_name}", False)
+                time.sleep(0.6)
+        finally:
+            ws.close()
+        return True
 
     def _run_loop(self, base_url: str, phone_name: str, auth_key: str):
         parsed = urllib.parse.urlparse(base_url)
@@ -592,7 +714,25 @@ class RemoteClient:
             f"&os={urllib.parse.quote(platform.system().lower())}"
         )
         conn: http.client.HTTPConnection | None = None
+        last_stats_sent = 0.0
+        try:
+            from .udp_input import UdpInputServer
+
+            udp_srv = UdpInputServer(self.backend, auth_key=auth_key)
+            udp_srv.set_allowed_ip(host)
+            udp_srv.start()
+            self._udp_server = udp_srv
+        except Exception:
+            self._udp_server = None
+        ws_retry_at = 0.0
         while not self.stop_event.is_set():
+            if time.monotonic() >= ws_retry_at:
+                if self._run_ws(host, port, is_https, auth_key, phone_name, base_url):
+                    continue  # the socket worked and then ended: reconnect
+                ws_retry_at = time.monotonic() + 60.0  # older phone app (no socket): long-poll for a minute, then try again
+            if time.monotonic() - last_stats_sent >= 5.0:
+                last_stats_sent = time.monotonic()
+                threading.Thread(target=self.send_stats, args=(base_url, auth_key), daemon=True).start()
             try:
                 if conn is None:
                     if is_https:
@@ -1274,11 +1414,43 @@ def run_gui():
     root.after(100, redraw)
     root.after(60_000, auto_rotate_qr)
 
-    def on_close():
+    tray_icon_holder: list = []
+
+    def quit_app():
+        icon = tray_icon_holder[0] if tray_icon_holder else None
+        if icon is not None:
+            try:
+                icon.stop()
+            except Exception:
+                pass
         c = load_config()
         client.stop(c.get("server_url"), c.get("auth_key"))
         qr_server.stop()
-        root.destroy()
+        try:
+            root.after(0, root.destroy)
+        except Exception:
+            pass
+
+    def show_app():
+        try:
+            root.after(0, lambda: (root.deiconify(), root.lift()))
+        except Exception:
+            pass
+
+    try:
+        from .tray import start_tray_icon
+
+        t_icon = start_tray_icon(show_app, quit_app, resource_path("caster.png"))
+        if t_icon is not None:
+            tray_icon_holder.append(t_icon)
+    except Exception:
+        pass
+
+    def on_close():
+        if tray_icon_holder:
+            root.withdraw()
+            return
+        quit_app()
 
     root.protocol("WM_DELETE_WINDOW", on_close)
     root.mainloop()

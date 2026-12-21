@@ -30,6 +30,9 @@ object LiveMirrorServer {
     @Volatile private var latestJpeg: ByteArray? = null
     @Volatile private var frameSeq: Long = 0L
     private val frameLock = Object()
+    private val mjpegClients = java.util.concurrent.atomic.AtomicInteger(0)
+
+    fun hasMjpegClients(): Boolean = mjpegClients.get() > 0
 
     @Volatile private var mp4InitSegment: ByteArray? = null
     @Volatile private var latestMp4Fragment: ByteArray? = null
@@ -138,6 +141,7 @@ object LiveMirrorServer {
 
     /** Returns an MJPEG [InputStream] that emits frames until [stillAllowed] returns false or mirroring stops. */
     fun openMjpegStream(stillAllowed: () -> Boolean): InputStream {
+        mjpegClients.incrementAndGet()
         return object : InputStream() {
             private var buf: ByteArray = ByteArray(0)
             private var pos = 0
@@ -192,7 +196,9 @@ object LiveMirrorServer {
             }
 
             override fun close() {
-                closed.set(true)
+                if (closed.compareAndSet(false, true)) {
+                    mjpegClients.updateAndGet { (it - 1).coerceAtLeast(0) }
+                }
                 synchronized(frameLock) { frameLock.notifyAll() }
             }
         }

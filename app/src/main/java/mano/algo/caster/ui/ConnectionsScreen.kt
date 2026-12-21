@@ -634,6 +634,10 @@ private fun ConnectionCard(
     onDelete: () -> Unit,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
+    var reachable by remember(profile.host, profile.port) { mutableStateOf<Boolean?>(null) }
+    androidx.compose.runtime.LaunchedEffect(profile.host, profile.port) {
+        reachable = mano.algo.caster.remote.ConnectionHealth.isReachable(profile.host, profile.port)
+    }
     val scheme = MaterialTheme.colorScheme
     val badgeColor = when (profile.protocol) {
         RemoteProtocol.SSH -> Indigo40
@@ -680,13 +684,27 @@ private fun ConnectionCard(
             Spacer(Modifier.width(12.dp))
 
             Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = profile.displayTitle(),
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = profile.displayTitle(),
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    reachable?.let { online ->
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(if (online) Color(0xFF10B981) else scheme.outlineVariant),
+                        )
+                    }
+                }
                 Spacer(Modifier.height(2.dp))
                 Text(
                     text = profile.summarySubtitle(),
@@ -713,6 +731,52 @@ private fun ConnectionCard(
                                 onWakeAndConnect()
                             },
                         )
+                    }
+                    if (profile.protocol == RemoteProtocol.SSH) {
+                        var showJumpDialog by remember { mutableStateOf(false) }
+                        var jumpInput by remember { mutableStateOf("") }
+                        DropdownMenuItem(
+                            text = { Text("Jump server") },
+                            onClick = {
+                                menuOpen = false
+                                showJumpDialog = true
+                            },
+                        )
+                        if (showJumpDialog) {
+                            val localCtx = LocalContext.current
+                            AlertDialog(
+                                onDismissRequest = { showJumpDialog = false },
+                                title = { Text("Connect via jump server") },
+                                text = {
+                                    OutlinedTextField(
+                                        value = jumpInput,
+                                        onValueChange = { jumpInput = it },
+                                        label = { Text("user@server:port") },
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                },
+                                confirmButton = {
+                                    Button(onClick = {
+                                        val parsed = mano.algo.caster.remote.SshProxyJump.parse(jumpInput)
+                                        if (jumpInput.isBlank()) {
+                                            mano.algo.caster.remote.SshProxyJump.saveForProfile(localCtx, profile.id, "")
+                                            showJumpDialog = false
+                                            Toast.makeText(localCtx, "Jump server cleared", Toast.LENGTH_SHORT).show()
+                                        } else if (parsed == null) {
+                                            Toast.makeText(localCtx, "Enter a valid jump server address", Toast.LENGTH_SHORT).show()
+                                        } else {
+                                            mano.algo.caster.remote.SshProxyJump.saveForProfile(localCtx, profile.id, jumpInput)
+                                            showJumpDialog = false
+                                            Toast.makeText(localCtx, "Jump host saved: ${parsed.host}:${parsed.port}", Toast.LENGTH_SHORT).show()
+                                        }
+                                    }) { Text("Save") }
+                                },
+                                dismissButton = {
+                                    TextButton(onClick = { showJumpDialog = false }) { Text("Cancel") }
+                                },
+                            )
+                        }
                     }
                     DropdownMenuItem(
                         text = { Text("Edit") },
@@ -762,7 +826,6 @@ private fun ConnectionEditorDialog(
     var rdpDomain by remember { mutableStateOf(initial?.rdpDomain ?: "") }
     var macAddress by remember { mutableStateOf(initial?.macAddress ?: "") }
     var useHttps by remember { mutableStateOf(initial?.useHttps ?: false) }
-    var showAdvanced by remember { mutableStateOf(false) }
     var keyBusy by remember { mutableStateOf(false) }
     val scope = androidx.compose.runtime.rememberCoroutineScope()
 
@@ -796,14 +859,6 @@ private fun ConnectionEditorDialog(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                OutlinedTextField(
-                    value = name,
-                    onValueChange = { name = it },
-                    label = { Text("Name (optional)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-
                 OutlinedTextField(
                     value = host,
                     onValueChange = { host = it.trim() },
@@ -893,62 +948,16 @@ private fun ConnectionEditorDialog(
                             ) { Text("Copy PubKey") }
                         }
                     }
-                    var passphraseVisible by remember { mutableStateOf(false) }
-                    OutlinedTextField(
-                        value = passphrase,
-                        onValueChange = { passphrase = it },
-                        label = { Text("Key Passphrase (optional)") },
-                        visualTransformation = if (passphraseVisible) VisualTransformation.None else PasswordVisualTransformation(),
-                        trailingIcon = { PasswordVisibilityToggle(passphraseVisible) { passphraseVisible = !passphraseVisible } },
-                        singleLine = true,
+                }
+
+                if (protocol == RemoteProtocol.WEBDAV) {
+                    Row(
                         modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-
-                TextButton(
-                    onClick = { showAdvanced = !showAdvanced },
-                    contentPadding = PaddingValues(0.dp),
-                ) {
-                    Text(if (showAdvanced) "Hide advanced" else "Advanced (port, domain)")
-                }
-
-                AnimatedVisibility(visible = showAdvanced) {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        OutlinedTextField(
-                            value = customPort,
-                            onValueChange = { customPort = it.filter { ch -> ch.isDigit() } },
-                            label = { Text("Custom Port (default ${protocol.defaultPort})") },
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        if (protocol == RemoteProtocol.RDP) {
-                            OutlinedTextField(
-                                value = rdpDomain,
-                                onValueChange = { rdpDomain = it },
-                                label = { Text("Windows Domain (optional)") },
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                        }
-                        if (protocol == RemoteProtocol.WEBDAV) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                Text("Use HTTPS", style = MaterialTheme.typography.bodyMedium)
-                                Switch(checked = useHttps, onCheckedChange = { useHttps = it })
-                            }
-                        }
-                        OutlinedTextField(
-                            value = macAddress,
-                            onValueChange = { macAddress = it.trim() },
-                            label = { Text("MAC Address for Wake-on-LAN (optional)") },
-                            placeholder = { Text("AA:BB:CC:DD:EE:FF") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text("Use HTTPS", style = MaterialTheme.typography.bodyMedium)
+                        Switch(checked = useHttps, onCheckedChange = { useHttps = it })
                     }
                 }
             }

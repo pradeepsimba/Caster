@@ -10,7 +10,7 @@ enum class QuickPreset(
 ) {
     SYSTEM_INFO(
         label = "System Info",
-        command = "echo \"===CPUSTAT===\"; if [ -r /proc/stat ]; then head -n1 /proc/stat; fi; echo \"===OS===\"; (grep -E '^PRETTY_NAME=' /etc/os-release 2>/dev/null || sw_vers 2>/dev/null); echo \"===UNAME===\"; uname -n; uname -s; uname -r; uname -m; echo \"===CPU===\"; (nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null); echo \"===UPTIME===\"; uptime 2>/dev/null; echo \"===MEM===\"; (free -m 2>/dev/null || free -h 2>/dev/null); echo \"===DISK===\"; (df -P -k 2>/dev/null || df -k 2>/dev/null); echo \"===CPUSTAT===\"; if [ -r /proc/stat ]; then (sleep 0.15 2>/dev/null || sleep 1); head -n1 /proc/stat; else top -l 1 -n 0 2>/dev/null | grep -i \"CPU usage\"; fi",
+        command = "echo \"===CPUSTAT===\"; if [ -r /proc/stat ]; then head -n1 /proc/stat; fi; echo \"===OS===\"; (grep -E '^PRETTY_NAME=' /etc/os-release 2>/dev/null || sw_vers 2>/dev/null); echo \"===UNAME===\"; uname -n; uname -s; uname -r; uname -m; echo \"===CPU===\"; (nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null); echo \"===UPTIME===\"; uptime 2>/dev/null; echo \"===MEM===\"; (free -m 2>/dev/null || free -h 2>/dev/null); echo \"===DISK===\"; (df -P -k 2>/dev/null || df -k 2>/dev/null); echo \"===CPUSTAT===\"; if [ -r /proc/stat ]; then (sleep 0.08 2>/dev/null || true); head -n1 /proc/stat; else top -l 1 -n 0 2>/dev/null | grep -i \"CPU usage\"; fi",
         description = "OS, overall usage, CPU, memory & disk",
     ),
     DISK_SPACE(
@@ -20,7 +20,7 @@ enum class QuickPreset(
     ),
     DOCKER(
         label = "Docker",
-        command = "D=\$(mktemp -d 2>/dev/null || { mkdir -p /tmp/.caster_dk_\$\$ && echo /tmp/.caster_dk_\$\$; }); docker ps -a --format '{{.Names}}\\t{{.Image}}\\t{{.Status}}\\t{{.State}}\\t{{.Ports}}\\t\\t{{.ID}}' >\"\$D/ps\" 2>&1 & docker stats --no-stream --format '{{.Name}}\\t{{.CPUPerc}}\\t{{.MemUsage}}\\t{{.MemPerc}}\\t{{.NetIO}}\\t{{.BlockIO}}\\t{{.PIDs}}' >\"\$D/stats\" 2>/dev/null & for c in \$(docker ps --format '{{.Names}}' 2>/dev/null); do (echo \"---CONTAINER:\$c---\"; (docker exec -e COLUMNS=512 \"\$c\" sh -c 'top -H -b -n 1 2>/dev/null || top -b -n 1 2>/dev/null' 2>/dev/null || docker exec \"\$c\" top -H -b -n 1 2>/dev/null) | head -n 30) >\"\$D/top_\$c\" & done; wait; echo \"===PS===\"; cat \"\$D/ps\" 2>/dev/null; echo \"===STATS===\"; cat \"\$D/stats\" 2>/dev/null; echo \"===TOP===\"; cat \"\$D\"/top_* 2>/dev/null; rm -rf \"\$D\"",
+        command = "D=\$(mktemp -d 2>/dev/null || { mkdir -p /tmp/.caster_dk_\$\$ && echo /tmp/.caster_dk_\$\$; }); docker ps -a --format '{{.Names}}\\t{{.Image}}\\t{{.Status}}\\t{{.State}}\\t{{.Ports}}\\t\\t{{.ID}}' >\"\$D/ps\" 2>&1 & docker stats --no-stream --format '{{.Name}}\\t{{.CPUPerc}}\\t{{.MemUsage}}\\t{{.MemPerc}}\\t{{.NetIO}}\\t{{.BlockIO}}\\t{{.PIDs}}' >\"\$D/stats\" 2>/dev/null & for c in \$(docker ps --format '{{.Names}}' 2>/dev/null); do (echo \"---CONTAINER:\$c---\"; (docker exec -e COLUMNS=512 \"\$c\" sh -c 'top -H -b -n 1 2>/dev/null || top -b -n 1 2>/dev/null' 2>/dev/null || docker exec \"\$c\" top -H -b -n 1 2>/dev/null || docker top \"\$c\" -eo pid,user,pcpu,pmem,args 2>/dev/null || docker top \"\$c\" 2>/dev/null) | head -n 30) >\"\$D/top_\$c\" & done; wait; echo \"===PS===\"; cat \"\$D/ps\" 2>/dev/null; echo \"===STATS===\"; cat \"\$D/stats\" 2>/dev/null; echo \"===TOP===\"; cat \"\$D\"/top_* 2>/dev/null; rm -rf \"\$D\"",
         description = "Containers, top processes, CPU, memory & actions",
     ),
     DEPLOY(
@@ -572,7 +572,7 @@ internal fun parseDocker(raw: String): QuickDockerResult {
     )
 }
 
-internal fun parseDockerTopProcesses(lines: List<String>, maxCount: Int = 5): List<QuickDockerProcess> {
+internal fun parseDockerTopProcesses(lines: List<String>, maxCount: Int = 3): List<QuickDockerProcess> {
     if (lines.isEmpty()) return emptyList()
     var headerCols: List<String>? = null
     var pidIdx = -1
@@ -645,6 +645,36 @@ internal fun parseDockerTopProcesses(lines: List<String>, maxCount: Int = 5): Li
                 .thenByDescending { it.memPercent ?: 0f }
         )
         .take(maxCount)
+}
+
+/** Extracts a short, readable process name from a raw `top` / `docker top` command string. */
+internal fun formatDockerProcessName(command: String): String {
+    val trimmed = command.trim()
+    if (trimmed.isEmpty()) return ""
+    if (trimmed.startsWith("[") && trimmed.endsWith("]")) return trimmed
+
+    val tokens = trimmed.split(WS_REGEX).filter { it.isNotEmpty() }
+    if (tokens.isEmpty()) return trimmed
+
+    val exeToken = tokens[0].trimEnd(':')
+    val exeBase = exeToken.substringAfterLast('/').ifEmpty { exeToken }
+
+    // Keep descriptive daemon labels like "nginx: worker process"
+    if (tokens[0].endsWith(":") && tokens.size > 1) {
+        return "$exeBase: ${tokens.drop(1).joinToString(" ")}"
+    }
+
+    val runtimes = setOf("node", "python", "python2", "python3", "java", "ruby", "php", "perl", "bun", "deno", "dotnet", "sh", "bash", "ash")
+    if (exeBase.lowercase(Locale.US) in runtimes && tokens.size > 1) {
+        val target = tokens.drop(1).firstOrNull { !it.startsWith("-") && it != "sh" && it != "bash" }
+        if (target != null) {
+            val targetBase = target.substringAfterLast('/').ifEmpty { target }
+            if (targetBase.isNotEmpty() && targetBase != exeBase) {
+                return "$exeBase · $targetBase"
+            }
+        }
+    }
+    return exeBase
 }
 
 private val ANSI_ESCAPE_REGEX = Regex("""\u001B\[[0-9;?]*[A-Za-z]|\r""")

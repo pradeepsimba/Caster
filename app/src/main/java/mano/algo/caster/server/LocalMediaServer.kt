@@ -1,5 +1,7 @@
 package mano.algo.caster.server
 
+import io.ktor.http.HttpStatusCode
+
 import android.content.ContentUris
 import android.content.Context
 import android.content.res.AssetFileDescriptor
@@ -12,7 +14,6 @@ import android.provider.MediaStore
 import android.util.LruCache
 import android.util.Log
 import android.util.Size
-import fi.iki.elonen.NanoHTTPD
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
@@ -21,11 +22,6 @@ import java.io.IOException
 import java.io.InputStream
 import java.io.PipedInputStream
 import java.io.PipedOutputStream
-import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.SynchronousQueue
-import java.util.concurrent.ThreadFactory
-import java.util.concurrent.ThreadPoolExecutor
-import java.util.concurrent.TimeUnit
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
@@ -44,33 +40,15 @@ import java.util.zip.ZipOutputStream
  *  GET  /api/sub/{id}?t=     WebVTT subtitles found next to the video file (token)
  *  GET  /api/remote?t=&...   page state in, queued phone-remote commands out (token)
  *
- * NanoHTTPD invokes [serve] on one worker thread per connection; this class holds no mutable state.
  */
 class LocalMediaServer(
     context: Context,
     hostname: String,
     port: Int,
-) : NanoHTTPD(hostname, port) {
+) : MediaHttpServer(hostname, port) {
 
     private val appContext = context.applicationContext
 
-    init {
-        // Reused worker threads instead of one new thread per connection: a TV opens many short requests.
-        setAsyncRunner(PoolRunner())
-        // Small writes (the answer's header, the last piece of a range) go out at once instead of waiting to be joined (Nagle),
-        // so a player asking for many ranges is not held up. (The send buffer is left to the system: setting it by hand would
-        // turn off its automatic sizing.)
-        setServerSocketFactory {
-            object : java.net.ServerSocket() {
-                override fun accept(): java.net.Socket = super.accept().also { socket ->
-                    runCatching {
-                        socket.tcpNoDelay = true
-                        socket.soTimeout = SOCKET_READ_TIMEOUT_MS
-                    }
-                }
-            }
-        }
-    }
     private val indexHtml: String by lazy {
         appContext.assets.open("index.html").bufferedReader().use { it.readText() }
     }
@@ -87,29 +65,26 @@ class LocalMediaServer(
         appContext.assets.open("sw.js").bufferedReader().use { it.readText() }
     }
 
-    override fun useGzipWhenAccepted(r: Response): Boolean =
-        r.mimeType?.startsWith("text/event-stream") != true && super.useGzipWhenAccepted(r)
 
-    override fun serve(session: IHTTPSession): Response = try {
+    override fun serve(session: MediaRequest): Response = try {
         withCors(route(session))
     } catch (e: OutOfMemoryError) {
         // A request that needs more memory than is free must not take the whole app (and every stream) down with it.
         thumbCache.evictAll()
         infoCache.evictAll()
         Log.e(TAG, "Out of memory serving ${session.uri}", e)
-        withCors(error(Response.Status.INTERNAL_ERROR, "out_of_memory"))
+        withCors(error(HttpStatusCode.InternalServerError, "out_of_memory"))
     } catch (e: Exception) {
         Log.e(TAG, "Request failed: ${session.uri}", e)
-        withCors(error(Response.Status.INTERNAL_ERROR, "server_error"))
+        withCors(error(HttpStatusCode.InternalServerError, "server_error"))
     }
 
-    private fun route(session: IHTTPSession): Response {
+    private fun route(session: MediaRequest): Response {
         val path = session.uri
         val method = session.method
 
-        if (method == Method.OPTIONS) {
-            // 200 rather than 204: NanoHTTPD always adds Content-Length, which Chrome rejects on a 204.
-            return newFixedLengthResponse(Response.Status.OK, MIME_PLAINTEXT, "").apply {
+        if (method == Method.Options) {
+            return newFixedLengthResponse(HttpStatusCode.OK, "text/plain", "").apply {
                 addHeader("Access-Control-Allow-Methods", "GET, HEAD, POST, OPTIONS")
                 addHeader("Access-Control-Allow-Headers", "Range, Content-Type, Authorization, X-Caster-Key")
                 addHeader("Access-Control-Allow-Private-Network", "true")
@@ -117,44 +92,45 @@ class LocalMediaServer(
             }
         }
         if (path == "/api/pair/request") {
-            return if (method == Method.POST) pairRequest(session) else error(Response.Status.METHOD_NOT_ALLOWED, "method_not_allowed")
+            return if (method == Method.Post) pairRequest(session) else error(HttpStatusCode.MethodNotAllowed, "method_not_allowed")
         }
         if (path == "/api/pair/disconnect") {
-            return if (method == Method.POST) pairDisconnect(session) else error(Response.Status.METHOD_NOT_ALLOWED, "method_not_allowed")
+            return if (method == Method.Post) pairDisconnect(session) else error(HttpStatusCode.MethodNotAllowed, "method_not_allowed")
         }
         if (path == "/upnp/control/cds") {
-            if (method != Method.POST && method != Method.GET) return error(Response.Status.METHOD_NOT_ALLOWED, "method_not_allowed")
-            if (method == Method.POST) {
+            if (method != Method.Post && method != Method.Get) return error(HttpStatusCode.MethodNotAllowed, "method_not_allowed")
+            if (method == Method.Post) {
                 tooLargeUnauthenticatedBody(session)?.let { return it }
                 runCatching { session.parseBody(HashMap()) }
             }
             return LocalMediaUpnpRoutes.controlContentDirectory(appContext, session)
         }
         if (path == "/upnp/control/cm") {
-            if (method != Method.POST && method != Method.GET) return error(Response.Status.METHOD_NOT_ALLOWED, "method_not_allowed")
-            if (method == Method.POST) {
+            if (method != Method.Post && method != Method.Get) return error(HttpStatusCode.MethodNotAllowed, "method_not_allowed")
+            if (method == Method.Post) {
                 tooLargeUnauthenticatedBody(session)?.let { return it }
                 runCatching { session.parseBody(HashMap()) }
             }
             return LocalMediaUpnpRoutes.controlConnectionManager()
         }
         val isPostRoute = path in POST_ROUTES
-        if (method != Method.GET && method != Method.HEAD && !(method == Method.POST && isPostRoute)) {
-            return error(Response.Status.METHOD_NOT_ALLOWED, "method_not_allowed")
+        if (method != Method.Get && method != Method.Head && !(method == Method.Post && isPostRoute)) {
+            return error(HttpStatusCode.MethodNotAllowed, "method_not_allowed")
         }
 
         when (path) {
-            "/", "/index.html" -> return newFixedLengthResponse(Response.Status.OK, "text/html; charset=utf-8", indexHtml)
-            "/caster.css" -> return newFixedLengthResponse(Response.Status.OK, "text/css; charset=utf-8", casterCss)
-            "/caster.js" -> return newFixedLengthResponse(Response.Status.OK, "application/javascript; charset=utf-8", casterJs)
-            "/manifest.webmanifest" -> return newFixedLengthResponse(Response.Status.OK, "application/manifest+json; charset=utf-8", manifestJson)
-            "/sw.js" -> return newFixedLengthResponse(Response.Status.OK, "application/javascript; charset=utf-8", swJs)
-            "/favicon.ico" -> return error(Response.Status.NOT_FOUND, "not_found") // not behind the token, so no 401 noise
+            "/", "/index.html" -> return newFixedLengthResponse(HttpStatusCode.OK, "text/html; charset=utf-8", indexHtml)
+            "/caster.css" -> return newFixedLengthResponse(HttpStatusCode.OK, "text/css; charset=utf-8", casterCss)
+            "/caster.js" -> return newFixedLengthResponse(HttpStatusCode.OK, "application/javascript; charset=utf-8", casterJs)
+            "/manifest.webmanifest" -> return newFixedLengthResponse(HttpStatusCode.OK, "application/manifest+json; charset=utf-8", manifestJson)
+            "/sw.js" -> return newFixedLengthResponse(HttpStatusCode.OK, "application/javascript; charset=utf-8", swJs)
+            "/favicon.ico" -> return error(HttpStatusCode.NotFound, "not_found") // not behind the token, so no 401 noise
             "/api/ping" -> return json(
                 JSONObject().put("app", "caster").put("name", Build.MODEL ?: "Android").put("id", ShareSettings.instanceId)
                     .put("pw", ShareSettings.state.value.password.isNotEmpty()),
             )
             "/api/pair/status" -> return pairStatus(session.parameters["id"]?.firstOrNull().orEmpty())
+            "/api/pair/stream" -> return pairStream(session.parameters["id"]?.firstOrNull().orEmpty())
             "/api/pc-remote/ping" -> return json(
                 JSONObject().put("app", "caster").put("name", Build.MODEL ?: "Android").put("pcRemote", true),
             )
@@ -173,7 +149,7 @@ class LocalMediaServer(
             mano.algo.caster.remote.PcWifiFileBridge.isValidKey(appContext, pcKey)
         val token = LocalMediaAuth.extractToken(session)
         if (!isUpnpVideo && !isPcRemote && !PairingManager.isValid(token)) {
-            return error(Response.Status.UNAUTHORIZED, "unauthorized")
+            return error(HttpStatusCode.Unauthorized, "unauthorized")
         }
         val kind = session.parameters["k"]?.firstOrNull() ?: "v"
         val query = session.parameters["q"]?.firstOrNull()
@@ -187,11 +163,56 @@ class LocalMediaServer(
             path == "/api/pc-remote/events" -> pcRemoteEvents(session)
             path == "/api/pc-remote/audio" -> {
                 val pcm = mano.algo.caster.remote.PcMicStreamer.drainPcm()
-                newFixedLengthResponse(Response.Status.OK, "application/octet-stream", java.io.ByteArrayInputStream(pcm), pcm.size.toLong())
+                newFixedLengthResponse(HttpStatusCode.OK, "application/octet-stream", java.io.ByteArrayInputStream(pcm), pcm.size.toLong())
                     .apply { addHeader("Cache-Control", "no-store") }
             }
+            path == "/api/inbox" -> {
+                kotlinx.coroutines.runBlocking { FileDropManager.ensureLoaded(appContext) }
+                val arr = org.json.JSONArray()
+                for (r in FileDropManager.recent.value) {
+                    arr.put(
+                        org.json.JSONObject().apply {
+                            put("id", r.id)
+                            put("name", r.fileName)
+                            put("size", r.sizeBytes)
+                            put("from", r.fromDevice)
+                            put("ts", r.timestampMs)
+                            put("mime", r.mimeType)
+                        },
+                    )
+                }
+                jsonText(arr.toString())
+            }
+            path == "/api/inbox/delete" -> {
+                if (session.method != Method.Post && session.method != Method.Delete) {
+                    return newFixedLengthResponse(HttpStatusCode.MethodNotAllowed, "application/json", """{"error":"method not allowed"}""")
+                }
+                val id = session.parameters["id"]?.firstOrNull()?.trim().orEmpty()
+                val target = FileDropManager.recent.value.firstOrNull { it.id == id }
+                    ?: return newFixedLengthResponse(HttpStatusCode.NotFound, "application/json", """{"error":"not found"}""")
+                val deleted = kotlinx.coroutines.runBlocking { FileDropManager.deleteUpload(appContext, target) }
+                jsonText("""{"ok":$deleted}""")
+            }
+            path == "/api/pc-remote/stats" -> {
+                if (session.method == Method.Post) {
+                    val len = session.headers["content-length"]?.trim()?.toIntOrNull() ?: 0
+                    if (len in 1..16_384) {
+                        val buf = ByteArray(len)
+                        var read = 0
+                        while (read < len) {
+                            val r = session.inputStream.read(buf, read, len - read)
+                            if (r <= 0) break
+                            read += r
+                        }
+                        if (read > 0) mano.algo.caster.remote.PcReverseStream.updatePcStats(String(buf, 0, read, Charsets.UTF_8))
+                    }
+                    jsonText("""{"ok":true}""")
+                } else {
+                    jsonText(mano.algo.caster.remote.PcReverseStream.pcStatsJson.value.ifBlank { "{}" })
+                }
+            }
             path == "/api/pc-remote/screen" -> {
-                if (session.method == Method.POST) {
+                if (session.method == Method.Post) {
                     val len = session.headers["content-length"]?.trim()?.toIntOrNull() ?: 0
                     if (len in 1..2_000_000) {
                         val buf = ByteArray(len)
@@ -203,13 +224,13 @@ class LocalMediaServer(
                         }
                         if (read > 0) mano.algo.caster.remote.PcReverseStream.pushScreenJpeg(buf.copyOf(read))
                     }
-                    jsonText("""{"active":${mano.algo.caster.remote.PcReverseStream.screenActive.value}}""")
+                    jsonText("""{"active":${mano.algo.caster.remote.PcReverseStream.screenActive.value},"config":${mano.algo.caster.remote.PcReverseStream.screenConfigJson.value}}""")
                 } else {
-                    jsonText("""{"active":${mano.algo.caster.remote.PcReverseStream.screenActive.value}}""")
+                    jsonText("""{"active":${mano.algo.caster.remote.PcReverseStream.screenActive.value},"config":${mano.algo.caster.remote.PcReverseStream.screenConfigJson.value}}""")
                 }
             }
             path == "/api/pc-remote/pc-audio" -> {
-                if (session.method == Method.POST) {
+                if (session.method == Method.Post) {
                     val len = session.headers["content-length"]?.trim()?.toIntOrNull() ?: 0
                     if (len in 1..256_000) {
                         val buf = ByteArray(len)
@@ -227,6 +248,7 @@ class LocalMediaServer(
             path == "/api/resume" -> resumeList(token)
             path == "/api/playlists" -> playlists(session)
             path == "/api/party" -> jsonText(WatchPartyManager.state.value.toJson().toString())
+            path == "/api/party/stream" -> partyStream(token)
             path == "/api/party/sync" -> partySync(session, token)
             path == "/api/clipboard" -> handleClipboard(session, token)
             path == "/api/relay" -> handleRelay(session)
@@ -235,15 +257,15 @@ class LocalMediaServer(
             path == "/api/upload" -> handleUpload(session, token)
             path == "/api/zip" -> serveZip(session, token, kind)
             path == "/api/live.mp4" -> {
-                if (!LiveMirrorServer.active.value) return error(Response.Status.NOT_FOUND, "mirror_off")
+                if (!LiveMirrorServer.active.value) return error(HttpStatusCode.NotFound, "mirror_off")
                 val stream = LiveMirrorServer.openMp4Stream { PairingManager.isValid(token) && LiveMirrorServer.active.value }
-                newChunkedResponse(Response.Status.OK, "video/mp4", stream)
+                newChunkedResponse(HttpStatusCode.OK, "video/mp4", stream)
                     .apply { addHeader("Cache-Control", "no-store") }
             }
             path == "/api/live.mjpeg" -> {
-                if (!LiveMirrorServer.active.value) return error(Response.Status.NOT_FOUND, "mirror_off")
+                if (!LiveMirrorServer.active.value) return error(HttpStatusCode.NotFound, "mirror_off")
                 val stream = LiveMirrorServer.openMjpegStream { PairingManager.isValid(token) && LiveMirrorServer.active.value }
-                newChunkedResponse(Response.Status.OK, "multipart/x-mixed-replace; boundary=${LiveMirrorServer.BOUNDARY}", stream)
+                newChunkedResponse(HttpStatusCode.OK, "multipart/x-mixed-replace; boundary=${LiveMirrorServer.BOUNDARY}", stream)
                     .apply { addHeader("Cache-Control", "no-store") }
             }
             path.startsWith("/api/thumb/") -> thumbnail(mediaUri(path.removePrefix("/api/thumb/"), kind, token), kind)
@@ -252,20 +274,20 @@ class LocalMediaServer(
             path.startsWith("/video/") -> {
                 val id = path.removePrefix("/video/").substringBefore('/').toLongOrNull() ?: -1L
                 val uri = if (isUpnpVideo) {
-                    if (id < 0) return error(Response.Status.NOT_FOUND, "not_found")
-                    if (!ShareSettings.isAllowed(id)) return error(Response.Status.FORBIDDEN, "not_allowed")
+                    if (id < 0) return error(HttpStatusCode.NotFound, "not_found")
+                    if (!ShareSettings.isAllowed(id)) return error(HttpStatusCode.Forbidden, "not_allowed")
                     ContentUris.withAppendedId(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, id)
                 } else {
-                    mediaUri(path.removePrefix("/video/"), kind, token) ?: return error(Response.Status.NOT_FOUND, "not_found")
+                    mediaUri(path.removePrefix("/video/"), kind, token) ?: return error(HttpStatusCode.NotFound, "not_found")
                 }
                 val isDownload = session.parameters["download"]?.firstOrNull() == "1"
                 if (isDownload && !ShareSettings.state.value.allowDownload) {
-                    return error(Response.Status.FORBIDDEN, "downloads_disabled")
+                    return error(HttpStatusCode.Forbidden, "downloads_disabled")
                 }
                 val maxHeight = session.parameters["q"]?.firstOrNull()?.toIntOrNull() ?: 0
                 val audioTrackIdx = session.parameters["audio"]?.firstOrNull()?.toIntOrNull() ?: -1
                 val isTranscode = !isDownload && kind == "v" && (session.parameters["transcode"]?.firstOrNull() == "1" || maxHeight > 0 || audioTrackIdx >= 0)
-                if (method == Method.GET && kind == "v") recordWatching(token, uri)
+                if (method == Method.Get && kind == "v") recordWatching(token, uri)
                 val stillAllowed = {
                     if (isUpnpVideo) ShareSettings.isAllowed(id)
                     else PairingManager.isValid(token) && when (kind) {
@@ -278,25 +300,25 @@ class LocalMediaServer(
                 if (isTranscode) {
                     val startSec = session.parameters["start"]?.firstOrNull()?.toLongOrNull() ?: 0L
                     val sessionKey = (token ?: session.remoteIpAddress ?: "anon") + ":" + id
-                    if (method == Method.HEAD) {
-                        return newFixedLengthResponse(Response.Status.OK, "video/mp4", "")
+                    if (method == Method.Head) {
+                        return newFixedLengthResponse(HttpStatusCode.OK, "video/mp4", "")
                             .apply { addHeader("Cache-Control", "no-store") }
                     }
                     val rawStream = VideoTranscoder.openStream(appContext, uri, startSec, sessionKey, stillAllowed, maxHeight, audioTrackIdx)
                     val stream = if (bandwidthKbps > 0) ThrottledInputStream(rawStream, bandwidthKbps) else rawStream
-                    return newChunkedResponse(Response.Status.OK, "video/mp4", stream)
+                    return newChunkedResponse(HttpStatusCode.OK, "video/mp4", stream)
                         .apply { addHeader("Cache-Control", "no-store") }
                 }
-                serveVideo(uri, session.headers["range"], head = method == Method.HEAD, isDownload = isDownload, bandwidthKbps = bandwidthKbps, stillAllowed = stillAllowed)
+                serveVideo(uri, session.headers["range"], head = method == Method.Head, isDownload = isDownload, bandwidthKbps = bandwidthKbps, stillAllowed = stillAllowed)
             }
-            else -> error(Response.Status.NOT_FOUND, "not_found")
+            else -> error(HttpStatusCode.NotFound, "not_found")
         }
     }
 
     // ---- pairing -------------------------------------------------------------------------------------
 
-    /** Routes that need no token can be hit by anyone on the network: a big body is refused, never read (NanoHTTPD would spool it to disk). */
-    private fun tooLargeUnauthenticatedBody(session: IHTTPSession): Response? {
+    /** Routes that need no token can be hit by anyone on the network: a big body is refused, never read. */
+    private fun tooLargeUnauthenticatedBody(session: MediaRequest): Response? {
         val declared = session.headers["content-length"]?.trim()?.toLongOrNull() ?: 0L
         return if (declared > MAX_UNAUTH_BODY) error(PAYLOAD_TOO_LARGE, "too_large").also { it.closeConnection(true) } else null
     }
@@ -305,27 +327,34 @@ class LocalMediaServer(
         val safeToken = token.orEmpty()
         val html = """<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Caster Live Mirror</title>
-<style>html,body{margin:0;height:100%;background:#07090e;color:#e5e7eb;font-family:system-ui,sans-serif;display:flex;align-items:center;justify-content:center;overflow:hidden}
-img,video{max-width:100vw;max-height:100vh;object-fit:contain;display:block}
+<style>[hidden]{display:none!important}
+html,body{margin:0;width:100%;height:100%;background:#07090e;color:#e5e7eb;font-family:system-ui,sans-serif;display:flex;align-items:center;justify-content:center;overflow:hidden}
+img,video{width:100vw;height:100vh;max-width:100vw;max-height:100vh;object-fit:contain;display:block}
+.back{position:fixed;top:16px;left:16px;z-index:10;display:inline-flex;align-items:center;gap:6px;padding:8px 14px;border-radius:999px;background:rgba(15,23,42,.82);color:#f8fafc;text-decoration:none;font-size:13px;font-weight:600;border:1px solid rgba(255,255,255,.16);backdrop-filter:blur(8px);cursor:pointer}
+.back:hover{background:rgba(30,41,59,.95)}
 .msg{position:fixed;bottom:16px;left:50%;transform:translateX(-50%);background:rgba(15,23,42,.85);padding:8px 16px;border-radius:999px;font-size:13px;border:1px solid rgba(255,255,255,.12)}</style>
 </head><body>
-<video id="vid" autoplay playsinline hidden></video>
-<img id="v" src="/api/live.mjpeg?t=${safeToken}" alt="Live Mirror"/>
+<a id="backBtn" class="back" href="/?t=${safeToken}">← Back</a>
+<video id="vid" autoplay playsinline></video>
+<img id="v" alt="Live Mirror" hidden/>
 <div id="s" class="msg">Live Mirror</div>
 <script>
-const vid=document.getElementById('vid'),img=document.getElementById('v'),s=document.getElementById('s');
+const vid=document.getElementById('vid'),img=document.getElementById('v'),s=document.getElementById('s'),backBtn=document.getElementById('backBtn');
+backBtn.onclick=(e)=>{if(window.opener){e.preventDefault();window.close();return;}if(history.length>1){e.preventDefault();history.back();}};
+const catchUp=()=>{if(vid.buffered&&vid.buffered.length>0){const end=vid.buffered.end(vid.buffered.length-1);if(end-vid.currentTime>0.55)vid.currentTime=Math.max(0,end-0.1);}};
 vid.src='/api/live.mp4?t=${safeToken}';
-vid.onplaying=()=>{img.hidden=true;vid.hidden=false;s.style.display='none'};
-vid.onerror=()=>{vid.hidden=true;img.hidden=false};
+vid.onplaying=()=>{img.hidden=true;vid.hidden=false;s.style.display='none';catchUp()};
+vid.ontimeupdate=catchUp;
+vid.onerror=()=>{vid.hidden=true;img.hidden=false;if(!img.getAttribute('src'))img.src='/api/live.mjpeg?t=${safeToken}'};
 img.onload=()=>{if(vid.hidden)s.style.display='none'};
 img.onerror=()=>{if(vid.hidden){s.style.display='block';s.textContent='Waiting for Live Mirror…';setTimeout(()=>{img.src='/api/live.mjpeg?t=${safeToken}&r='+Date.now()},1500)}};
 </script></body></html>"""
-        return newFixedLengthResponse(Response.Status.OK, "text/html; charset=utf-8", html)
+        return newFixedLengthResponse(HttpStatusCode.OK, "text/html; charset=utf-8", html)
             .apply { addHeader("Cache-Control", "no-store") }
     }
 
-    private fun handleClipboard(session: IHTTPSession, token: String?): Response {
-        if (session.method == Method.POST) {
+    private fun handleClipboard(session: MediaRequest, token: String?): Response {
+        if (session.method == Method.Post) {
             val files = HashMap<String, String>()
             runCatching { session.parseBody(files) }
             val text = session.parameters["text"]?.firstOrNull()
@@ -346,11 +375,11 @@ img.onerror=()=>{if(vid.hidden){s.style.display='block';s.textContent='Waiting f
         return jsonText(obj.toString())
     }
 
-    private fun handleRelay(session: IHTTPSession): Response {
+    private fun handleRelay(session: MediaRequest): Response {
         val rawUrl = session.parameters["url"]?.firstOrNull()?.trim()
-            ?: return error(Response.Status.BAD_REQUEST, "missing_url")
+            ?: return error(HttpStatusCode.BadRequest, "missing_url")
         if (!rawUrl.startsWith("http://", ignoreCase = true) && !rawUrl.startsWith("https://", ignoreCase = true)) {
-            return error(Response.Status.BAD_REQUEST, "unsupported_scheme")
+            return error(HttpStatusCode.BadRequest, "unsupported_scheme")
         }
         var conn: java.net.HttpURLConnection? = null
         return try {
@@ -366,11 +395,11 @@ img.onerror=()=>{if(vid.hidden){s.style.display='block';s.textContent='Waiting f
             conn = c
             val code = c.responseCode
             val status = when (code) {
-                206 -> Response.Status.PARTIAL_CONTENT
-                in 200..299 -> Response.Status.OK
+                206 -> HttpStatusCode.PartialContent
+                in 200..299 -> HttpStatusCode.OK
                 else -> {
                     c.disconnect()
-                    return error(Response.Status.BAD_REQUEST, "upstream_$code")
+                    return error(HttpStatusCode.BadRequest, "upstream_$code")
                 }
             }
             val mime = c.contentType?.substringBefore(';')?.trim()?.ifBlank { null } ?: "video/mp4"
@@ -394,11 +423,11 @@ img.onerror=()=>{if(vid.hidden){s.style.display='block';s.textContent='Waiting f
             resp
         } catch (e: Exception) {
             conn?.disconnect()
-            error(Response.Status.INTERNAL_ERROR, e.message ?: "relay_failed")
+            error(HttpStatusCode.InternalServerError, e.message ?: "relay_failed")
         }
     }
 
-    private fun pairRequest(session: IHTTPSession): Response {
+    private fun pairRequest(session: MediaRequest): Response {
         // This needs no token, so anyone on the network can send it: a big body is refused, never read.
         val declared = session.headers["content-length"]?.trim()?.toLongOrNull() ?: 0L
         if (declared > MAX_PAIR_BODY) return error(PAYLOAD_TOO_LARGE, "too_large").also { it.closeConnection(true) }
@@ -406,7 +435,7 @@ img.onerror=()=>{if(vid.hidden){s.style.display='block';s.textContent='Waiting f
         // Check the sharing password before even creating a pairing request.
         val pw = ShareSettings.state.value.password
         if (pw.isNotEmpty() && session.parameters["pw"]?.firstOrNull().orEmpty() != pw) {
-            return error(Response.Status.UNAUTHORIZED, "wrong_password")
+            return error(HttpStatusCode.Unauthorized, "wrong_password")
         }
         // The page sends the random id it keeps for itself (letters and digits only), so screens with the same name stay apart.
         val clientId = session.parameters["cid"]?.firstOrNull()?.takeIf { CLIENT_ID_REGEX.matches(it) }.orEmpty()
@@ -433,7 +462,7 @@ img.onerror=()=>{if(vid.hidden){s.style.display='block';s.textContent='Waiting f
             }
             PairStatus.Denied -> body.put("status", "denied")
             PairStatus.Expired -> body.put("status", "expired")
-            PairStatus.Unknown -> return error(Response.Status.NOT_FOUND, "unknown_request")
+            PairStatus.Unknown -> return error(HttpStatusCode.NotFound, "unknown_request")
         }
         return json(body).also { res ->
             if (approvedToken != null) {
@@ -442,7 +471,7 @@ img.onerror=()=>{if(vid.hidden){s.style.display='block';s.textContent='Waiting f
         }
     }
 
-    private fun pairDisconnect(session: IHTTPSession): Response {
+    private fun pairDisconnect(session: MediaRequest): Response {
         val token = LocalMediaAuth.extractToken(session)
         if (token != null) {
             PairingManager.revokeByToken(token)
@@ -478,7 +507,7 @@ img.onerror=()=>{if(vid.hidden){s.style.display='block';s.textContent='Waiting f
 
     /** Serves 4 MB of zero bytes so the caller can measure the LAN throughput to this phone without holding a 4 MB buffer in RAM. */
     private fun speedChunk(): Response =
-        newFixedLengthResponse(Response.Status.OK, "application/octet-stream", ZeroInputStream(SPEED_TEST_BYTES), SPEED_TEST_BYTES)
+        newFixedLengthResponse(HttpStatusCode.OK, "application/octet-stream", ZeroInputStream(SPEED_TEST_BYTES), SPEED_TEST_BYTES)
             .apply { addHeader("Cache-Control", "no-store") }
 
     private class ZeroInputStream(private var remaining: Long) : InputStream() {
@@ -510,8 +539,8 @@ img.onerror=()=>{if(vid.hidden){s.style.display='block';s.textContent='Waiting f
 
     /** Lists videos ("v"), music ("a") or photos ("i"). */
     private fun listMedia(kind: String, token: String?, query: String? = null, sort: String? = null): Response {
-        val table = tableFor(kind) ?: return error(Response.Status.NOT_FOUND, "not_found")
-        if (kind != "v" && !extrasAllowed(token, kind)) return error(Response.Status.FORBIDDEN, "extras_off")
+        val table = tableFor(kind) ?: return error(HttpStatusCode.NotFound, "not_found")
+        if (kind != "v" && !extrasAllowed(token, kind)) return error(HttpStatusCode.Forbidden, "extras_off")
         val items = JSONArray()
         val limit = if (kind == "v") MAX_LISTED else MAX_LISTED * 3   // phones hold far more photos than videos
         var truncated = false // more than the limit exist: the page says so instead of silently missing the older ones
@@ -543,9 +572,18 @@ img.onerror=()=>{if(vid.hidden){s.style.display='block';s.textContent='Waiting f
                 "long" -> if (kind != "i") "${MediaStore.Video.Media.DURATION} DESC" else "${MediaStore.MediaColumns.DATE_ADDED} DESC"
                 else -> "${MediaStore.MediaColumns.DATE_ADDED} DESC"
             }
+            val selParts = mutableListOf<String>()
+            val selArgs = mutableListOf<String>()
+            if (kind == "a") selParts += "${MediaStore.Audio.Media.IS_MUSIC} != 0"
+            if (filterQuery != null) {
+                selParts += "${MediaStore.MediaColumns.DISPLAY_NAME} LIKE ? ESCAPE '\\'"
+                selArgs += "%" + filterQuery.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+            }
+            val selection = selParts.takeIf { it.isNotEmpty() }?.joinToString(" AND ")
+            val selectionArgs = selArgs.takeIf { it.isNotEmpty() }?.toTypedArray()
             appContext.contentResolver.query(
                 // Music means music: ringtones, alarms, voice notes and call recordings are in the same table.
-                table, projection, if (kind == "a") "${MediaStore.Audio.Media.IS_MUSIC} != 0" else null, null,
+                table, projection, selection, selectionArgs,
                 sortOrder,
             )?.use { c ->
                 val nameCol = c.getColumnIndexOrThrow(MediaStore.MediaColumns.DISPLAY_NAME)
@@ -576,7 +614,7 @@ img.onerror=()=>{if(vid.hidden){s.style.display='block';s.textContent='Waiting f
                 }
             }
         } catch (e: SecurityException) {
-            return error(Response.Status.FORBIDDEN, "storage_permission")
+            return error(HttpStatusCode.Forbidden, "storage_permission")
         }
         val scope = if (PairingManager.isLimited(token) || !PairingManager.isLocal(token) || ShareSettings.state.value.mode != ShareMode.ALL) "selected" else "all"
         return json(
@@ -643,7 +681,7 @@ img.onerror=()=>{if(vid.hidden){s.style.display='block';s.textContent='Waiting f
 
     /** Reads the track codecs without decoding anything; unknown fields are simply missing, not an error. */
     private fun videoInfo(uri: Uri?): Response {
-        if (uri == null) return error(Response.Status.NOT_FOUND, "not_found")
+        if (uri == null) return error(HttpStatusCode.NotFound, "not_found")
         val key = ContentUris.parseId(uri)
         infoCache.get(key)?.let { return jsonText(it) }
         val info = JSONObject().put("container", appContext.contentResolver.getType(uri) ?: JSONObject.NULL)
@@ -715,7 +753,7 @@ img.onerror=()=>{if(vid.hidden){s.style.display='block';s.textContent='Waiting f
     }
 
     private fun thumbnail(uri: Uri?, kind: String): Response {
-        if (uri == null) return error(Response.Status.NOT_FOUND, "not_found")
+        if (uri == null) return error(HttpStatusCode.NotFound, "not_found")
         // Ids of videos, music and photos overlap, so each kind gets its own range of cache keys.
         val key = ContentUris.parseId(uri) + when (kind) { "a" -> 1L shl 60; "i" -> 1L shl 61; else -> 0L }
         // Decoding a frame is the slowest thing the server does, so each encoded thumbnail is made once.
@@ -736,7 +774,7 @@ img.onerror=()=>{if(vid.hidden){s.style.display='block';s.textContent='Waiting f
                     }
                     if (bitmap == null) {
                         thumbCache.put(key, ByteArray(0))
-                        return error(Response.Status.NOT_FOUND, "not_found")
+                        return error(HttpStatusCode.NotFound, "not_found")
                     }
                     try {
                         ByteArrayOutputStream(24 * 1024).also { bitmap.compress(Bitmap.CompressFormat.JPEG, 78, it) }
@@ -749,8 +787,8 @@ img.onerror=()=>{if(vid.hidden){s.style.display='block';s.textContent='Waiting f
                 decodeGate.release()
             }
         }
-        if (bytes.isEmpty()) return error(Response.Status.NOT_FOUND, "not_found")
-        return newFixedLengthResponse(Response.Status.OK, "image/jpeg", ByteArrayInputStream(bytes), bytes.size.toLong())
+        if (bytes.isEmpty()) return error(HttpStatusCode.NotFound, "not_found")
+        return newFixedLengthResponse(HttpStatusCode.OK, "image/jpeg", ByteArrayInputStream(bytes), bytes.size.toLong())
             .apply { addHeader("Cache-Control", "private, max-age=86400") }
     }
 
@@ -761,17 +799,17 @@ img.onerror=()=>{if(vid.hidden){s.style.display='block';s.textContent='Waiting f
      * hides other apps' non-media files, so this works mainly on older phones and for files the app can read.
      */
     private fun subtitles(uri: Uri?, trackIndex: Int? = null): Response {
-        if (uri == null) return error(Response.Status.NOT_FOUND, "not_found")
+        if (uri == null) return error(HttpStatusCode.NotFound, "not_found")
         val text = if (trackIndex != null) {
             SubtitleFinder.extractEmbeddedVtt(appContext, uri, trackIndex)
         } else {
-            SubtitleFinder.vtt(appContext, uri)
-        } ?: return error(Response.Status.NOT_FOUND, "no_subtitles")
-        return newFixedLengthResponse(Response.Status.OK, "text/vtt; charset=utf-8", text)
+            SubtitleFinder.vtt(appContext, uri) ?: SubtitleFinder.firstEmbeddedVtt(appContext, uri)
+        } ?: return error(HttpStatusCode.NotFound, "no_subtitles")
+        return newFixedLengthResponse(HttpStatusCode.OK, "text/vtt; charset=utf-8", text)
             .apply { addHeader("Cache-Control", "private, max-age=3600") }
     }
 
-    private fun playlists(session: IHTTPSession): Response {
+    private fun playlists(session: MediaRequest): Response {
         val p = session.parameters
         val action = p["action"]?.firstOrNull().orEmpty()
         when (action) {
@@ -794,7 +832,7 @@ img.onerror=()=>{if(vid.hidden){s.style.display='block';s.textContent='Waiting f
         return jsonText(JSONObject().put("playlists", PlaylistStore.toJsonArray()).toString())
     }
 
-    private fun partySync(session: IHTTPSession, token: String?): Response {
+    private fun partySync(session: MediaRequest, token: String?): Response {
         val p = session.parameters
         val action = p["action"]?.firstOrNull().orEmpty()
         val label = PairingManager.clientOf(token)?.second ?: "Guest"
@@ -813,7 +851,7 @@ img.onerror=()=>{if(vid.hidden){s.style.display='block';s.textContent='Waiting f
                 true
             }
             "start" -> {
-                val mid = p["mid"]?.firstOrNull()?.toLongOrNull() ?: return error(Response.Status.BAD_REQUEST, "missing_id")
+                val mid = p["mid"]?.firstOrNull()?.toLongOrNull() ?: return error(HttpStatusCode.BadRequest, "missing_id")
                 val kind = p["mk"]?.firstOrNull() ?: "v"
                 val name = p["mname"]?.firstOrNull().orEmpty()
                 val pos = p["pos"]?.firstOrNull()?.toDoubleOrNull() ?: 0.0
@@ -830,12 +868,12 @@ img.onerror=()=>{if(vid.hidden){s.style.display='block';s.textContent='Waiting f
                 WatchPartyManager.sync(pos, playing, mid, kind, name, label)
             }
         }
-        if (!allowed) return error(Response.Status.FORBIDDEN, "host_locked")
+        if (!allowed) return error(HttpStatusCode.Forbidden, "host_locked")
         return jsonText(WatchPartyManager.state.value.toJson().toString())
     }
 
-    private fun handleUpload(session: IHTTPSession, token: String?): Response {
-        if (session.method != Method.POST) return error(Response.Status.METHOD_NOT_ALLOWED, "post_required")
+    private fun handleUpload(session: MediaRequest, token: String?): Response {
+        if (session.method != Method.Post) return error(HttpStatusCode.MethodNotAllowed, "post_required")
         val name = session.parameters["name"]?.firstOrNull()?.takeIf { it.isNotBlank() }
             ?: "upload_${System.currentTimeMillis()}"
         val mime = session.headers["content-type"] ?: "application/octet-stream"
@@ -853,16 +891,16 @@ img.onerror=()=>{if(vid.hidden){s.style.display='block';s.textContent='Waiting f
             }.toString())
         } catch (e: Exception) {
             Log.w(TAG, "Upload failed", e)
-            error(Response.Status.INTERNAL_ERROR, "upload_failed")
+            error(HttpStatusCode.InternalServerError, "upload_failed")
         }
     }
 
-    private fun serveZip(session: IHTTPSession, token: String?, kind: String): Response {
+    private fun serveZip(session: MediaRequest, token: String?, kind: String): Response {
         if (!ShareSettings.state.value.allowDownload) {
-            return error(Response.Status.FORBIDDEN, "downloads_disabled")
+            return error(HttpStatusCode.Forbidden, "downloads_disabled")
         }
         val ids = ZipStreamHelper.parseIdList(session.parameters["ids"]?.firstOrNull())
-        if (ids.isEmpty()) return error(Response.Status.BAD_REQUEST, "no_ids")
+        if (ids.isEmpty()) return error(HttpStatusCode.BadRequest, "no_ids")
         val items = ids.mapNotNull { id ->
             val uri = mediaUri(id.toString(), kind, token) ?: return@mapNotNull null
             val displayName = nameCache.get(id) ?: runCatching {
@@ -876,7 +914,7 @@ img.onerror=()=>{if(vid.hidden){s.style.display='block';s.textContent='Waiting f
             }.getOrNull()?.also { nameCache.put(id, it) }
             uri to (displayName ?: "item_$id")
         }
-        if (items.isEmpty()) return error(Response.Status.NOT_FOUND, "not_found")
+        if (items.isEmpty()) return error(HttpStatusCode.NotFound, "not_found")
         val pipeIn = PipedInputStream(64 * 1024)
         val pipeOut = PipedOutputStream(pipeIn)
         val resolver = appContext.contentResolver
@@ -907,17 +945,17 @@ img.onerror=()=>{if(vid.hidden){s.style.display='block';s.textContent='Waiting f
                 runCatching { pipeOut.close() }
             }
         }, "caster-zip").apply { isDaemon = true }.start()
-        return newChunkedResponse(Response.Status.OK, "application/zip", pipeIn).apply {
+        return newChunkedResponse(HttpStatusCode.OK, "application/zip", pipeIn).apply {
             addHeader("Content-Disposition", "attachment; filename=\"caster-media.zip\"")
             addHeader("Cache-Control", "no-store")
         }
     }
 
     /** The page reports what it is playing; the reply carries whatever the phone owner pressed since the last report. */
-    private fun remote(session: IHTTPSession): Response {
+    private fun remote(session: MediaRequest): Response {
         val p = session.parameters
         val token = p["t"]?.firstOrNull()
-        val (deviceId, label) = PairingManager.clientOf(token) ?: return error(Response.Status.UNAUTHORIZED, "unauthorized")
+        val (deviceId, label) = PairingManager.clientOf(token) ?: return error(HttpStatusCode.Unauthorized, "unauthorized")
         val stateParam = p["s"]?.firstOrNull()
         val kindParam = p["k"]?.firstOrNull() ?: "v"
         val posSec = p["p"]?.firstOrNull()?.toDoubleOrNull()?.toInt() ?: 0
@@ -951,7 +989,7 @@ img.onerror=()=>{if(vid.hidden){s.style.display='block';s.textContent='Waiting f
         return json(JSONObject().put("cmds", cmds))
     }
 
-    private fun pcRemotePair(session: IHTTPSession): Response {
+    private fun pcRemotePair(session: MediaRequest): Response {
         val name = session.parameters["name"]?.firstOrNull()?.takeIf { it.isNotBlank() } ?: "PC App"
         val ip = session.remoteIpAddress?.takeIf { it.isNotBlank() }.orEmpty()
         val id = session.parameters["id"]?.firstOrNull()?.takeIf { it.isNotBlank() } ?: "$ip|$name"
@@ -960,7 +998,7 @@ img.onerror=()=>{if(vid.hidden){s.style.display='block';s.textContent='Waiting f
         return json(JSONObject().put("status", "pending").put("id", id))
     }
 
-    private fun pcRemotePairStatus(session: IHTTPSession): Response {
+    private fun pcRemotePairStatus(session: MediaRequest): Response {
         val id = session.parameters["id"]?.firstOrNull().orEmpty()
         return when (mano.algo.caster.remote.PcWifiFileBridge.pairStatus(id)) {
             mano.algo.caster.remote.PcWifiFileBridge.PairOutcome.APPROVED -> {
@@ -976,16 +1014,43 @@ img.onerror=()=>{if(vid.hidden){s.style.display='block';s.textContent='Waiting f
         }
     }
 
-    private fun pcRemotePairCode(session: IHTTPSession): Response {
+    private fun pcRemotePairCode(session: MediaRequest): Response {
         val code = session.parameters["code"]?.firstOrNull()
         if (!mano.algo.caster.remote.PcWifiFileBridge.verifyPairCode(appContext, code)) {
-            return error(Response.Status.UNAUTHORIZED, "invalid_code")
+            return error(HttpStatusCode.Unauthorized, "invalid_code")
         }
         val key = mano.algo.caster.remote.PcWifiFileBridge.authKey(appContext)
         return json(JSONObject().put("status", "approved").put("key", key))
     }
 
-    private fun pcRemoteEvents(session: IHTTPSession): Response {
+    override fun pcSocketAllowed(request: MediaRequest): Boolean =
+        mano.algo.caster.remote.PcWifiFileBridge.isValidKey(appContext, LocalMediaAuth.extractPcKey(request))
+
+    /** The PC app's command channel over a WebSocket: commands are pushed the moment they exist, no polling round trip. */
+    override suspend fun pcSocket(request: MediaRequest, send: suspend (String) -> Unit, isOpen: () -> Boolean) {
+        val name = request.parameters["name"]?.firstOrNull()?.takeIf { it.isNotBlank() } ?: "PC App"
+        val ip = request.remoteIpAddress?.takeIf { it.isNotBlank() }.orEmpty()
+        val pcId = request.parameters["id"]?.firstOrNull()?.takeIf { it.isNotBlank() } ?: "$ip|$name"
+        val os = request.parameters["os"]?.firstOrNull().orEmpty()
+        try {
+            send("""{"hello":true}""")
+            while (isOpen()) {
+                mano.algo.caster.remote.PcWifiFileBridge.markAlive(pcId, name, ip, os)
+                val cmds = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    mano.algo.caster.remote.PcWifiFileBridge.drainOrWait(pcId, 2_000L)
+                }
+                if (cmds.isNotEmpty()) {
+                    val arr = JSONArray()
+                    cmds.forEach { arr.put(it) }
+                    send(JSONObject().put("commands", arr).toString())
+                }
+            }
+        } finally {
+            mano.algo.caster.remote.PcWifiFileBridge.markStopped(pcId)
+        }
+    }
+
+    private fun pcRemoteEvents(session: MediaRequest): Response {
         val name = session.parameters["name"]?.firstOrNull()?.takeIf { it.isNotBlank() } ?: "PC App"
         val ip = session.remoteIpAddress?.takeIf { it.isNotBlank() }.orEmpty()
         val pcId = session.parameters["id"]?.firstOrNull()?.takeIf { it.isNotBlank() } ?: "$ip|$name"
@@ -1001,13 +1066,100 @@ img.onerror=()=>{if(vid.hidden){s.style.display='block';s.textContent='Waiting f
         return json(JSONObject().put("commands", arr))
     }
 
+    /** Server-Sent Events stream for instant pairing approval/denial updates. */
+    private fun pairStream(id: String): Response {
+        val stream = object : InputStream() {
+            private var pending = ": ok\n\n".toByteArray(Charsets.UTF_8)
+            private var pos = 0
+            private var done = false
+
+            override fun read(): Int {
+                val one = ByteArray(1)
+                val n = read(one, 0, 1)
+                return if (n <= 0) -1 else one[0].toInt() and 0xFF
+            }
+
+            override fun read(b: ByteArray, off: Int, len: Int): Int {
+                if (len == 0) return 0
+                while (pos >= pending.size) {
+                    if (done) return -1
+                    val st = PairingManager.waitForStatus(id, 10_000L)
+                    if (st is PairStatus.Pending) {
+                        pending = ": ping\n\n".toByteArray(Charsets.UTF_8)
+                    } else {
+                        val obj = when (st) {
+                            is PairStatus.Approved ->
+                                JSONObject().put("status", "approved").put("token", st.token)
+                            is PairStatus.Denied ->
+                                JSONObject().put("status", "denied")
+                            else ->
+                                JSONObject().put("status", "expired")
+                        }
+                        pending = "data: $obj\n\n".toByteArray(Charsets.UTF_8)
+                        done = true
+                    }
+                    pos = 0
+                }
+                val n = minOf(len, pending.size - pos)
+                System.arraycopy(pending, pos, b, off, n)
+                pos += n
+                return n
+            }
+        }
+        return newChunkedResponse(HttpStatusCode.OK, "text/event-stream; charset=utf-8", stream).apply {
+            addHeader("Cache-Control", "no-cache, no-store")
+            addHeader("X-Accel-Buffering", "no")
+        }
+    }
+
+    /** Server-Sent Events stream for instant Watch Party sync, reactions, and chat updates. */
+    private fun partyStream(token: String?): Response {
+        val stream = object : InputStream() {
+            private var lastVersion = -1L
+            private var pending = ": ok\n\n".toByteArray(Charsets.UTF_8)
+            private var pos = 0
+
+            override fun read(): Int {
+                val one = ByteArray(1)
+                val n = read(one, 0, 1)
+                return if (n <= 0) -1 else one[0].toInt() and 0xFF
+            }
+
+            override fun read(b: ByteArray, off: Int, len: Int): Int {
+                if (len == 0) return 0
+                while (pos >= pending.size) {
+                    if (!PairingManager.isValid(token)) return -1
+                    val (ver, state) = WatchPartyManager.waitForUpdate(lastVersion, 10_000L) {
+                        PairingManager.isValid(token)
+                    }
+                    if (!PairingManager.isValid(token)) return -1
+                    val payload = if (ver != lastVersion) {
+                        lastVersion = ver
+                        "data: ${state.toJson()}\n\n"
+                    } else {
+                        ": ping\n\n"
+                    }
+                    pending = payload.toByteArray(Charsets.UTF_8)
+                    pos = 0
+                }
+                val n = minOf(len, pending.size - pos)
+                System.arraycopy(pending, pos, b, off, n)
+                pos += n
+                return n
+            }
+        }
+        return newChunkedResponse(HttpStatusCode.OK, "text/event-stream; charset=utf-8", stream).apply {
+            addHeader("Cache-Control", "no-cache, no-store")
+            addHeader("X-Accel-Buffering", "no")
+        }
+    }
+
     /** Server-Sent Events stream for instant remote-control command delivery. */
-    private fun remoteStream(session: IHTTPSession): Response {
+    private fun remoteStream(session: MediaRequest): Response {
         val token = session.parameters["t"]?.firstOrNull()
-        if (!PairingManager.isValid(token)) return error(Response.Status.UNAUTHORIZED, "unauthorized")
-        val (deviceId, _) = PairingManager.clientOf(token) ?: return error(Response.Status.UNAUTHORIZED, "unauthorized")
-        return newChunkedResponse(Response.Status.OK, "text/event-stream; charset=utf-8", RemoteEventStream(deviceId, token)).apply {
-            setGzipEncoding(false)
+        if (!PairingManager.isValid(token)) return error(HttpStatusCode.Unauthorized, "unauthorized")
+        val (deviceId, _) = PairingManager.clientOf(token) ?: return error(HttpStatusCode.Unauthorized, "unauthorized")
+        return newChunkedResponse(HttpStatusCode.OK, "text/event-stream; charset=utf-8", RemoteEventStream(deviceId, token)).apply {
             addHeader("Cache-Control", "no-cache, no-store")
             addHeader("X-Accel-Buffering", "no")
         }
@@ -1084,10 +1236,10 @@ img.onerror=()=>{if(vid.hidden){s.style.display='block';s.textContent='Waiting f
         val afd = try {
             appContext.contentResolver.openAssetFileDescriptor(uri, "r")
         } catch (e: SecurityException) {
-            return error(Response.Status.FORBIDDEN, "storage_permission")
+            return error(HttpStatusCode.Forbidden, "storage_permission")
         } catch (e: Exception) {
             null
-        } ?: return error(Response.Status.NOT_FOUND, "not_found")
+        } ?: return error(HttpStatusCode.NotFound, "not_found")
 
         val mime = runCatching { appContext.contentResolver.getType(uri) }.getOrNull() ?: "video/mp4"
         val response = serveOpened(afd, mime, rangeHeader, head, bandwidthKbps, stillAllowed)
@@ -1101,27 +1253,27 @@ img.onerror=()=>{if(vid.hidden){s.style.display='block';s.textContent='Waiting f
     private fun serveOpened(afd: AssetFileDescriptor, mime: String, rangeHeader: String?, head: Boolean, bandwidthKbps: Int, stillAllowed: () -> Boolean): Response {
         val length = fileLength(afd)
         if (length < 0) {
-            if (head) { afd.closeQuietly(); return mediaHeaders(newFixedLengthResponse(Response.Status.OK, mime, "")) }
+            if (head) { afd.closeQuietly(); return mediaHeaders(newFixedLengthResponse(HttpStatusCode.OK, mime, "")) }
             val raw = java.io.BufferedInputStream(afd.createInputStream(), 64 * 1024)
             val stream = if (bandwidthKbps > 0) ThrottledInputStream(raw, bandwidthKbps) else raw
-            return mediaHeaders(newChunkedResponse(Response.Status.OK, mime, stream))
+            return mediaHeaders(newChunkedResponse(HttpStatusCode.OK, mime, stream))
         }
 
         return when (val range = parseRange(rangeHeader, length)) {
             RangeResult.Unsatisfiable -> {
                 afd.closeQuietly()
-                mediaHeaders(error(Response.Status.RANGE_NOT_SATISFIABLE, "range_not_satisfiable"))
+                mediaHeaders(error(HttpStatusCode.RequestedRangeNotSatisfiable, "range_not_satisfiable"))
                     .apply { addHeader("Content-Range", "bytes */$length") }
             }
-            RangeResult.Full -> buildBody(afd, mime, Response.Status.OK, 0, length - 1, length, head, bandwidthKbps, stillAllowed)
-            is RangeResult.Partial -> buildBody(afd, mime, Response.Status.PARTIAL_CONTENT, range.start, range.end, length, head, bandwidthKbps, stillAllowed)
+            RangeResult.Full -> buildBody(afd, mime, HttpStatusCode.OK, 0, length - 1, length, head, bandwidthKbps, stillAllowed)
+            is RangeResult.Partial -> buildBody(afd, mime, HttpStatusCode.PartialContent, range.start, range.end, length, head, bandwidthKbps, stillAllowed)
         }
     }
 
     private fun buildBody(
         afd: AssetFileDescriptor,
         mime: String,
-        status: Response.IStatus,
+        status: io.ktor.http.HttpStatusCode,
         start: Long,
         end: Long,
         totalLength: Long,
@@ -1138,7 +1290,7 @@ img.onerror=()=>{if(vid.hidden){s.style.display='block';s.textContent='Waiting f
             val stream = if (bandwidthKbps > 0) ThrottledInputStream(raw, bandwidthKbps) else raw
             newFixedLengthResponse(status, mime, stream, count)
         }
-        if (status == Response.Status.PARTIAL_CONTENT) {
+        if (status == HttpStatusCode.PartialContent) {
             response.addHeader("Content-Range", "bytes $start-$end/$totalLength")
         }
         return mediaHeaders(response)
@@ -1161,10 +1313,10 @@ img.onerror=()=>{if(vid.hidden){s.style.display='block';s.textContent='Waiting f
     private fun json(body: JSONObject): Response = jsonText(body.toString())
 
     private fun jsonText(text: String): Response =
-        newFixedLengthResponse(Response.Status.OK, "application/json; charset=utf-8", text)
+        newFixedLengthResponse(HttpStatusCode.OK, "application/json; charset=utf-8", text)
             .apply { addHeader("Cache-Control", "no-store") }
 
-    private fun error(status: Response.IStatus, code: String): Response =
+    private fun error(status: io.ktor.http.HttpStatusCode, code: String): Response =
         newFixedLengthResponse(status, "application/json; charset=utf-8", JSONObject().put("error", code).toString())
 
     private fun fileLength(afd: AssetFileDescriptor): Long {
@@ -1273,49 +1425,6 @@ img.onerror=()=>{if(vid.hidden){s.style.display='block';s.textContent='Waiting f
         }
     }
 
-    /** Hands each connection to a bounded thread pool and remembers them so [closeAll] can stop everything. */
-    private class PoolRunner : NanoHTTPD.AsyncRunner {
-        private val threadFactory = ThreadFactory { task ->
-            Thread(task, "caster-http").apply { isDaemon = true }
-        }
-        private val pool = ThreadPoolExecutor(
-            4,
-            MAX_CONNECTIONS,
-            30L,
-            TimeUnit.SECONDS,
-            SynchronousQueue(),
-            threadFactory,
-            ThreadPoolExecutor.AbortPolicy(),
-        )
-        private val running = ConcurrentHashMap.newKeySet<NanoHTTPD.ClientHandler>()
-
-        override fun closeAll() {
-            running.toList().forEach { it.close() }
-            pool.shutdownNow()
-        }
-
-        override fun closed(clientHandler: NanoHTTPD.ClientHandler) {
-            running.remove(clientHandler)
-        }
-
-        override fun exec(clientHandler: NanoHTTPD.ClientHandler) {
-            synchronized(running) {
-                if (running.size >= MAX_CONNECTIONS) { // more than any player needs: drop the extra instead of starting another thread
-                    clientHandler.close()
-                    return
-                }
-                running.add(clientHandler)
-            }
-            try {
-                pool.execute(clientHandler)
-            } catch (e: java.util.concurrent.RejectedExecutionException) {
-                // Raced with stop() or pool saturated: drop cleanly instead of throwing on the accept thread.
-                running.remove(clientHandler)
-                clientHandler.close()
-            }
-        }
-    }
-
     private companion object {
         const val TAG = "LocalMediaServer"
         const val MAX_LISTED = 1000
@@ -1323,44 +1432,39 @@ img.onerror=()=>{if(vid.hidden){s.style.display='block';s.textContent='Waiting f
         /** UPnP control requests are small SOAP envelopes. */
         const val MAX_UNAUTH_BODY = 16 * 1024L
         const val SPEED_TEST_BYTES = 4L * 1024 * 1024
-        const val SOCKET_READ_TIMEOUT_MS = 30_000
         val CLIENT_ID_REGEX = Regex("[A-Za-z0-9]{8,40}")
         val PC_REMOTE_ROUTES = setOf(
             "/api/pc-remote/events",
             "/api/pc-remote/audio",
             "/api/pc-remote/screen",
             "/api/pc-remote/pc-audio",
+            "/api/pc-remote/stats",
             "/api/clipboard",
             "/api/upload",
         )
         val POST_ROUTES = setOf(
             "/api/pc-remote/screen",
             "/api/pc-remote/pc-audio",
+            "/api/pc-remote/stats",
+            "/api/inbox/delete",
             "/api/clipboard",
             "/api/upload",
         )
-        const val MAX_CONNECTIONS = 128
         const val CHECK_EVERY_BYTES = 512L * 1024
         const val READ_AHEAD_BYTES = 256L * 1024
 
-        val PAYLOAD_TOO_LARGE = object : Response.IStatus {
-            override fun getRequestStatus() = 413
-            override fun getDescription() = "413 Payload Too Large"
-        }
+        val PAYLOAD_TOO_LARGE = io.ktor.http.HttpStatusCode.fromValue(413)
 
         /** Encoded JPEG thumbnails, capped by bytes (about 6 MB, a few hundred videos' worth). */
         val thumbCache = object : LruCache<Long, ByteArray>(6 * 1024 * 1024) {
             override fun sizeOf(key: Long, value: ByteArray) = value.size
         }
         /** How many thumbnails may be decoded at the same time. */
-        val decodeGate = java.util.concurrent.Semaphore(3)
+        val decodeGate = java.util.concurrent.Semaphore(Runtime.getRuntime().availableProcessors().coerceIn(4, 6))
         val infoCache = LruCache<Long, String>(512)
         val nameCache = LruCache<Long, String>(256)
 
-        val TOO_MANY_REQUESTS = object : Response.IStatus {
-            override fun getRequestStatus() = 429
-            override fun getDescription() = "429 Too Many Requests"
-        }
+        val TOO_MANY_REQUESTS = io.ktor.http.HttpStatusCode.fromValue(429)
 
         fun AssetFileDescriptor.closeQuietly() {
             try { close() } catch (_: IOException) { }

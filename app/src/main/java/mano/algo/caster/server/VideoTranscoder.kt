@@ -96,6 +96,7 @@ object VideoTranscoder {
         var videoDecoder: MediaCodec? = null
         var videoEncoder: MediaCodec? = null
         var encoderSurface: Surface? = null
+        var glBridge: GlSurfaceBridge? = null
         var audioDecoder: MediaCodec? = null
         var audioEncoder: MediaCodec? = null
 
@@ -132,6 +133,10 @@ object VideoTranscoder {
             if (audioTrack >= 0) extractor.selectTrack(audioTrack)
 
             val startUs = startSec * 1_000_000L
+            val totalDurationUs = if (videoFormat.containsKey(MediaFormat.KEY_DURATION)) {
+                videoFormat.getLong(MediaFormat.KEY_DURATION)
+            } else 0L
+            val remainingDurationMs = if (totalDurationUs > startUs) (totalDurationUs - startUs) / 1000L else 0L
             if (startUs > 0) {
                 extractor.seekTo(startUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
             }
@@ -156,24 +161,56 @@ object VideoTranscoder {
                 val fps = if (videoFormat.containsKey(MediaFormat.KEY_FRAME_RATE)) {
                     videoFormat.getInteger(MediaFormat.KEY_FRAME_RATE).coerceIn(15, 60)
                 } else 30
-                val bitrate = ((outWidth.toLong() * outHeight) * 4L).coerceIn(1_500_000L, 6_000_000L).toInt()
-                val encFmt = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, outWidth, outHeight).apply {
+                val highBandwidth = NetworkUtils.isHighBandwidthLan(context)
+                val bitsPerPixelScale = when {
+                    highBandwidth && fps > 30 -> 6L
+                    highBandwidth -> 4L
+                    fps > 30 -> 3L
+                    else -> 2L
+                }
+                val maxBandBitrate = if (highBandwidth) 45_000_000L else 16_000_000L
+                val srcBitrate = if (videoFormat.containsKey(MediaFormat.KEY_BIT_RATE)) {
+                    videoFormat.getInteger(MediaFormat.KEY_BIT_RATE).toLong()
+                } else 0L
+                var targetBitrate = ((outWidth.toLong() * outHeight) * bitsPerPixelScale)
+                    .coerceIn(1_500_000L, maxBandBitrate)
+                if (srcBitrate > 0L && !needsDownscale) {
+                    targetBitrate = minOf(targetBitrate, (srcBitrate * 115L / 100L).coerceAtLeast(1_500_000L))
+                }
+                val bitrate = targetBitrate.toInt()
+                val baseFmt = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, outWidth, outHeight).apply {
                     setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
                     setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
                     setInteger(MediaFormat.KEY_FRAME_RATE, fps)
-                    setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+                    setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
+                    }
+                }
+                val highFmt = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, outWidth, outHeight).apply {
+                    setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
+                    setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
+                    setInteger(MediaFormat.KEY_FRAME_RATE, fps)
+                    setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
+                    setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.AVCProfileHigh)
+                    setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR)
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                         setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
                     }
                 }
                 videoEncoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC).apply {
-                    configure(encFmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                    try {
+                        configure(highFmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                    } catch (_: Exception) {
+                        configure(baseFmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                    }
                 }
                 encoderSurface = videoEncoder.createInputSurface()
                 videoEncoder.start()
+                glBridge = GlSurfaceBridge(encoderSurface, outWidth, outHeight)
 
                 videoDecoder = MediaCodec.createDecoderByType(videoMime).apply {
-                    configure(videoFormat, encoderSurface, null, 0)
+                    configure(videoFormat, glBridge.decoderSurface, null, 0)
                     start()
                 }
             }
@@ -273,7 +310,7 @@ object VideoTranscoder {
             val readBuf = ByteBuffer.allocate(1024 * 1024)
             val info = MediaCodec.BufferInfo()
 
-            fun flushFragmentIfReady(force: Boolean, nextIsSync: Boolean = false) {
+            fun flushFragmentIfReady(force: Boolean) {
                 val readyHeader = avcSps.isNotEmpty() && avcPps.isNotEmpty() && (!hasAudio || audioSpecConfig.isNotEmpty())
                 if (!readyHeader) return
                 if (writer == null) {
@@ -297,11 +334,10 @@ object VideoTranscoder {
                         audioSpecificConfig = audioSpecConfig,
                         initialVideoDecodeTime = vOff,
                         initialAudioDecodeTime = aOff,
+                        durationMs = remainingDurationMs,
                     ).also { it.writeHeader() }
                 }
-                val shouldFlush = force ||
-                    (pendingVideoTicks >= FRAGMENT_MIN_TICKS && nextIsSync) ||
-                    pendingVideoTicks >= FRAGMENT_MAX_TICKS
+                val shouldFlush = force || pendingVideoTicks >= FRAGMENT_MAX_TICKS
                 if (shouldFlush && (pendingVideo.isNotEmpty() || pendingAudio.isNotEmpty())) {
                     writer!!.writeFragment(pendingVideo.toList(), pendingAudio.toList())
                     pendingVideo.clear()
@@ -313,11 +349,11 @@ object VideoTranscoder {
             fun pushVideoSample(avcc: ByteArray, ptsUs: Long, isSync: Boolean) {
                 if (firstVideoPtsUs < 0) firstVideoPtsUs = ptsUs
                 val targetTicks = ((ptsUs - firstVideoPtsUs) * FragmentedMp4Writer.VIDEO_TIMESCALE / 1_000_000L)
-                    .coerceAtLeast(totalVideoTicks + 1500L)
+                    .coerceAtLeast(totalVideoTicks + 300L)
                 val durTicks = if (pendingVideo.isEmpty() && totalVideoTicks == 0L) {
                     3000L // ~30fps initial frame estimate; subsequent frames self-correct against ptsUs
                 } else {
-                    (targetTicks - totalVideoTicks).coerceIn(1000L, 15_000L)
+                    (targetTicks - totalVideoTicks).coerceIn(300L, 30_000L)
                 }
                 // Flush previous fragment right before a sync frame so each fragment starts with an IDR frame
                 if (isSync && pendingVideoTicks >= FRAGMENT_MIN_TICKS) {
@@ -446,6 +482,9 @@ object VideoTranscoder {
                         if (outIdx >= 0) {
                             val doRender = info.size > 0
                             videoDecoder.releaseOutputBuffer(outIdx, doRender)
+                            if (doRender) {
+                                glBridge?.awaitAndDrawFrame(info.presentationTimeUs * 1000L)
+                            }
                             progress = true
                             if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
                                 videoDecoderDone = true
@@ -470,12 +509,19 @@ object VideoTranscoder {
                                 fmt.getByteBuffer("csd-0"),
                                 fmt.getByteBuffer("csd-1"),
                             )
-                            avcSps = sps
-                            avcPps = pps
+                            if (sps.isNotEmpty()) avcSps = sps
+                            if (pps.isNotEmpty()) avcPps = pps
+                            Log.i(TAG, "ENC_FORMAT_CHANGED sps=${avcSps.size} pps=${avcPps.size} fmt=$fmt")
                             progress = true
                         } else if (outIdx >= 0) {
                             val buf = videoEncoder.getOutputBuffer(outIdx)!!
-                            if ((info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0 && info.size > 0) {
+                            if ((info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0 && info.size > 0) {
+                                buf.position(info.offset)
+                                buf.limit(info.offset + info.size)
+                                val (sps, pps) = FragmentedMp4Writer.extractSpsPps(buf, null)
+                                if (sps.isNotEmpty() && avcSps.isEmpty()) avcSps = sps
+                                if (pps.isNotEmpty() && avcPps.isEmpty()) avcPps = pps
+                            } else if ((info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0 && info.size > 0) {
                                 buf.position(info.offset)
                                 buf.limit(info.offset + info.size)
                                 val raw = ByteArray(info.size)
@@ -584,7 +630,13 @@ object VideoTranscoder {
                             progress = true
                         } else if (outIdx >= 0) {
                             val buf = encOut.getOutputBuffer(outIdx)!!
-                            if ((info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0 && info.size > 0) {
+                            if ((info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0 && info.size > 0) {
+                                buf.position(info.offset)
+                                buf.limit(info.offset + info.size)
+                                val (sps, pps) = FragmentedMp4Writer.extractSpsPps(buf, null)
+                                if (sps.isNotEmpty() && avcSps.isEmpty()) avcSps = sps
+                                if (pps.isNotEmpty() && avcPps.isEmpty()) avcPps = pps
+                            } else if ((info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0 && info.size > 0) {
                                 buf.position(info.offset)
                                 buf.limit(info.offset + info.size)
                                 val raw = ByteArray(info.size)
@@ -615,10 +667,12 @@ object VideoTranscoder {
                 }
             }
 
+                Log.i(TAG, "Transcode finished: videoTicks=$totalVideoTicks audioTicks=$totalAudioTicks sps=${avcSps.size} pps=${avcPps.size} hasAudio=$hasAudio aacCfg=${audioSpecConfig.size} writer=${writer != null}")
             flushFragmentIfReady(force = true)
         } finally {
             runCatching { videoDecoder?.stop() }
             runCatching { videoDecoder?.release() }
+            runCatching { glBridge?.release() }
             runCatching { videoEncoder?.stop() }
             runCatching { videoEncoder?.release() }
             runCatching { encoderSurface?.release() }
@@ -680,22 +734,20 @@ object VideoTranscoder {
         return byteArrayOf(b0, b1)
     }
 
-    /** Caps resolution to 1920x1080 (or [maxHeightCap] when > 0) preserving aspect ratio and rounding to even numbers. */
+    /** Caps resolution to [maxHeightCap] (when > 0) preserving aspect ratio and rounding to even numbers, or keeps original dimensions when <= 0. */
     private fun fitDimensions(w: Int, h: Int, maxHeightCap: Int = 0): Pair<Int, Int> {
-        val maxH = if (maxHeightCap > 0) minOf(1080, maxHeightCap) else 1080
-        val maxW = if (maxHeightCap > 0) (maxH * 16 / 9).coerceAtLeast(320) else 1920
         var ow = w.coerceAtLeast(16)
         var oh = h.coerceAtLeast(16)
-        if (ow > maxW || oh > maxH) {
-            val scale = minOf(maxW.toFloat() / ow, maxH.toFloat() / oh)
-            ow = (ow * scale).toInt()
-            oh = (oh * scale).toInt()
+        if (maxHeightCap > 0 && oh > maxHeightCap) {
+            val scale = maxHeightCap.toFloat() / oh
+            ow = (ow * scale).toInt().coerceAtLeast(16)
+            oh = maxHeightCap
         }
         return (ow and 1.inv()) to (oh and 1.inv())
     }
 
     /**
-     * Lock-free-style bounded byte queue connecting the transcode thread to NanoHTTPD
+     * Lock-free-style bounded byte queue connecting the transcode thread to the HTTP response
      * without `PipedInputStream`'s 1-second polling stalls.
      */
     private class FastBytePipe(

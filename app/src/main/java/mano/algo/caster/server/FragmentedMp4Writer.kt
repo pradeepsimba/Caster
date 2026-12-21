@@ -24,6 +24,7 @@ class FragmentedMp4Writer(
     private val audioSpecificConfig: ByteArray = ByteArray(0),
     initialVideoDecodeTime: Long = 0L,
     initialAudioDecodeTime: Long = 0L,
+    private val durationMs: Long = 0L,
 ) {
     data class VideoSample(
         val avccData: ByteArray,
@@ -105,7 +106,7 @@ class FragmentedMp4Writer(
         d.writeInt(0) // creation_time
         d.writeInt(0) // modification_time
         d.writeInt(1000) // timescale
-        d.writeInt(0) // duration (unknown/fragmented)
+        d.writeInt(durationMs.coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()) // duration in ms
         d.writeInt(0x00010000) // rate 1.0
         d.writeShort(0x0100) // volume 1.0
         d.write(ByteArray(10)) // reserved
@@ -298,6 +299,11 @@ class FragmentedMp4Writer(
     }
 
     private fun buildMvex(): ByteArray = box("mvex") { d ->
+        if (durationMs > 0L) {
+            d.write(fullBox("mehd", 0, 0) { m ->
+                m.writeInt(durationMs.coerceIn(0L, Int.MAX_VALUE.toLong()).toInt())
+            })
+        }
         d.write(buildTrex(1))
         if (hasAudio) d.write(buildTrex(2))
     }

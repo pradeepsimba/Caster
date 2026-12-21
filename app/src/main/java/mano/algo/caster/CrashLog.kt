@@ -51,6 +51,34 @@ object CrashLog {
         runCatching { trailFile(context).delete() }
     }
 
+    /**
+     * Builds a redacted, shareable diagnostics bundle containing device metadata,
+     * app version, recent activity trail, and recorded crash/exit reasons.
+     * Local IP addresses and pairing codes are stripped before returning.
+     */
+    fun exportBundle(context: Context): String {
+        val pkgInfo = runCatching {
+            @Suppress("DEPRECATION")
+            context.packageManager.getPackageInfo(context.packageName, 0)
+        }.getOrNull()
+        val versionName = pkgInfo?.versionName ?: "unknown"
+        val body = read(context).ifBlank { "No crashes or exits recorded." }
+        val redacted = redactSensitive(body)
+        return buildString {
+            appendLine("Caster Diagnostics Bundle")
+            appendLine("Generated: ${stamp(System.currentTimeMillis())}")
+            appendLine("App version: $versionName")
+            appendLine("Device: ${Build.MANUFACTURER} ${Build.MODEL}")
+            appendLine("Android: ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT})")
+            appendLine("---")
+            append(redacted)
+        }
+    }
+
+    internal fun redactSensitive(text: String): String = text
+        .replace(Regex("""\b\d{1,3}(?:\.\d{1,3}){3}(?::\d{2,5})?\b"""), "[lan-addr]")
+        .replace(Regex("""(?i)(bearer|token|key|password|pin)\s*[:=]\s*\S+"""), "$1=[redacted]")
+
     /** A one-line note about what the app is doing now. Only the last few are kept; they are shown with a closing report. */
     @Synchronized
     fun note(context: Context, text: String) {

@@ -251,6 +251,32 @@ object PairingManager {
         return outcomes[id] ?: PairStatus.Unknown
     }
 
+    private val statusLock = Object()
+
+    private fun notifyStatusChanged() {
+        synchronized(statusLock) {
+            statusLock.notifyAll()
+        }
+    }
+
+    /** Blocks until pairing request [id] leaves [PairStatus.Pending] or [timeoutMs] elapses. */
+    fun waitForStatus(id: String, timeoutMs: Long): PairStatus {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (true) {
+            val st = status(id)
+            if (st !is PairStatus.Pending) return st
+            val remain = deadline - System.currentTimeMillis()
+            if (remain <= 0L) return st
+            synchronized(statusLock) {
+                try {
+                    statusLock.wait(minOf(remain, 500L))
+                } catch (_: InterruptedException) {
+                    return status(id)
+                }
+            }
+        }
+    }
+
     /** Owner pressed Approve. Returns false if the request already expired or was answered. */
     @Synchronized
     fun approve(durationMs: Long = 0L): Boolean {
@@ -290,6 +316,7 @@ object PairingManager {
         outcomes[request.id] = PairStatus.Approved(token)
         _pending.value = null
         publishDevices()
+        notifyStatusChanged()
         return true
     }
 
@@ -312,6 +339,7 @@ object PairingManager {
         outcomes[request.id] = PairStatus.Denied
         _pending.value = null
         cooldownUntil = System.currentTimeMillis() + COOLDOWN_MS
+        notifyStatusChanged()
     }
 
     /** Disconnects one approved browser; its next request gets 401 and it has to ask again. */

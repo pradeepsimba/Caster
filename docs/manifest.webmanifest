@@ -1,9 +1,33 @@
 {
   "name": "Caster Media Player",
   "short_name": "Caster",
-  "description": "Stream videos, photos, music, and live mirror from your phone over Wi-Fi.",
+  "description": "Stream videos, photos, and music from your phone over Wi-Fi.",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#0b0e14",
-  "theme_color": "#4f46e5"
+  "theme_color": "#4f46e5",
+  "categories": ["entertainment", "multimedia", "utilities"],
+  "icons": [
+    {
+      "src": "icon-192.svg",
+      "sizes": "192x192",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "icon-512.svg",
+      "sizes": "512x512",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ],
+  "share_target": {
+    "action": "/",
+    "method": "GET",
+    "params": {
+      "title": "title",
+      "text": "text",
+      "url": "url"
+    }
+  }
 }

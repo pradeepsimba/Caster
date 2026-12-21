@@ -10,32 +10,54 @@ import java.net.InetSocketAddress
 import java.net.Socket
 
 /**
- * Pure-Kotlin passive-mode FTP client for browsing directories and reading/writing text files.
+ * Pure-Kotlin passive-mode FTP client for browsing directories and reading/writing files.
+ * Supports Unix `ls -l` (8/9+ columns), Windows/DOS `dir`, and RFC 3659 `MLSD` listings,
+ * plus `EPSV`/`PASV` with automatic control-host fallback for NAT/0.0.0.0 servers.
  */
 object FtpClient {
     suspend fun list(profile: ConnectionProfile, path: String): Result<List<RemoteFileEntry>> = withContext(Dispatchers.IO) {
         runCatching {
-            withSession(profile) { ctrl, reader, writer ->
+            withSession(profile) { _, reader, writer ->
                 val norm = path.ifBlank { "/" }
-                sendCmd(writer, reader, "CWD $norm")
-                val pasv = sendCmd(writer, reader, "PASV")
-                val (dataHost, dataPort) = parsePasv(pasv)
-                val dataSock = Socket()
-                ConnectionStore.appContext?.let { LanNetwork.bind(dataSock) }
-                dataSock.connect(InetSocketAddress(dataHost, dataPort), 8_000)
-                try {
-                    writer.print("LIST\r\n")
-                    writer.flush()
-                    val resp = readReply(reader)
-                    if (!resp.startsWith("1")) error("FTP LIST refused: $resp")
-                    val lines = dataSock.getInputStream().bufferedReader(Charsets.UTF_8).readLines()
-                    readReply(reader) // 226 Transfer complete
-                    lines.mapNotNull { parseUnixListLine(it, norm) }
-                        .sortedWith(compareByDescending<RemoteFileEntry> { it.isDir }.thenBy { it.name.lowercase() })
-                } finally {
-                    runCatching { dataSock.close() }
+                val cwdResp = sendCmd(writer, reader, "CWD $norm")
+                if (!cwdResp.startsWith("2")) {
+                    // Some FTP servers chroot to home and reject `CWD /`; stay in current directory for root.
+                    if (norm != "/") error("FTP CWD failed: $cwdResp")
                 }
+
+                sendCmd(writer, reader, "TYPE A")
+                val listLines = tryDataList(profile, reader, writer, "LIST")
+                    ?: error("FTP LIST failed")
+                listLines
+                    .mapNotNull { parseUnixListLine(it, norm) }
+                    .sortedWith(compareByDescending<RemoteFileEntry> { it.isDir }.thenBy { it.name.lowercase() })
             }
+        }
+    }
+
+    private fun tryDataList(
+        profile: ConnectionProfile,
+        reader: BufferedReader,
+        writer: PrintWriter,
+        listCmd: String,
+    ): List<String>? {
+        val (dataHost, dataPort) = openPassiveEndpoint(profile, reader, writer)
+        val dataSock = Socket()
+        ConnectionStore.appContext?.let { LanNetwork.bind(dataSock) }
+        dataSock.soTimeout = 10_000
+        dataSock.connect(InetSocketAddress(dataHost, dataPort), 8_000)
+        return try {
+            writer.print("$listCmd\r\n")
+            writer.flush()
+            val resp = readReply(reader)
+            if (!resp.startsWith("1")) {
+                error("FTP $listCmd refused: $resp")
+            }
+            val lines = dataSock.getInputStream().bufferedReader(Charsets.UTF_8).readLines()
+            readReply(reader) // 226 Transfer complete
+            lines
+        } finally {
+            runCatching { dataSock.close() }
         }
     }
 
@@ -46,12 +68,14 @@ object FtpClient {
         runCatching {
             withSession(profile) { _, reader, writer ->
                 sendCmd(writer, reader, "TYPE I")
-                val (dataHost, dataPort) = parsePasv(sendCmd(writer, reader, "PASV"))
+                val target = cwdParentAndTarget(writer, reader, path)
+                val (dataHost, dataPort) = openPassiveEndpoint(profile, reader, writer)
                 val dataSock = Socket()
                 ConnectionStore.appContext?.let { LanNetwork.bind(dataSock) }
+                dataSock.soTimeout = 15_000
                 dataSock.connect(InetSocketAddress(dataHost, dataPort), 8_000)
                 try {
-                    writer.print("RETR $path\r\n")
+                    writer.print("RETR $target\r\n")
                     writer.flush()
                     val resp = readReply(reader)
                     if (!resp.startsWith("1")) error("FTP RETR refused: $resp")
@@ -68,16 +92,30 @@ object FtpClient {
     suspend fun uploadText(profile: ConnectionProfile, path: String, content: String): Result<Unit> =
         uploadBytes(profile, path, content.toByteArray(Charsets.UTF_8))
 
+    suspend fun delete(profile: ConnectionProfile, path: String, isDir: Boolean): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            withSession(profile) { _, reader, writer ->
+                val target = cwdParentAndTarget(writer, reader, path)
+                val cmd = if (isDir) "RMD $target" else "DELE $target"
+                val resp = sendCmd(writer, reader, cmd)
+                if (!resp.startsWith("2")) error("FTP delete failed: $resp")
+                Unit
+            }
+        }
+    }
+
     suspend fun uploadBytes(profile: ConnectionProfile, path: String, bytes: ByteArray): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
             withSession(profile) { _, reader, writer ->
                 sendCmd(writer, reader, "TYPE I")
-                val (dataHost, dataPort) = parsePasv(sendCmd(writer, reader, "PASV"))
+                val target = cwdParentAndTarget(writer, reader, path)
+                val (dataHost, dataPort) = openPassiveEndpoint(profile, reader, writer)
                 val dataSock = Socket()
                 ConnectionStore.appContext?.let { LanNetwork.bind(dataSock) }
+                dataSock.soTimeout = 15_000
                 dataSock.connect(InetSocketAddress(dataHost, dataPort), 8_000)
                 try {
-                    writer.print("STOR $path\r\n")
+                    writer.print("STOR $target\r\n")
                     writer.flush()
                     val resp = readReply(reader)
                     if (!resp.startsWith("1")) error("FTP STOR refused: $resp")
@@ -91,6 +129,65 @@ object FtpClient {
         }
     }
 
+    /**
+     * Changes into [fullPath]'s parent directory (if any) and returns the bare file/folder name
+     * when `CWD` succeeds, or the original path otherwise. This handles both chrooted FTP servers
+     * and non-chrooted home-directory servers.
+     */
+    private fun cwdParentAndTarget(writer: PrintWriter, reader: BufferedReader, fullPath: String): String {
+        val clean = fullPath.trim()
+        val lastSlash = clean.lastIndexOf('/')
+        if (lastSlash < 0) return clean
+        val parent = clean.substring(0, lastSlash).ifEmpty { "/" }
+        val name = clean.substring(lastSlash + 1)
+        if (name.isEmpty()) return clean
+        val cwdResp = sendCmd(writer, reader, "CWD $parent")
+        return if (cwdResp.startsWith("2")) name else if (parent == "/") name else clean
+    }
+
+    private fun openPassiveEndpoint(
+        profile: ConnectionProfile,
+        reader: BufferedReader,
+        writer: PrintWriter,
+    ): Pair<String, Int> {
+        val controlHost = profile.host.trim()
+        // Try PASV first: Windows Defender Firewall and home routers inspect PASV (227) to open data ports,
+        // whereas EPSV (229) is frequently blocked by stateful firewalls and causes connect timeouts.
+        val pasv = sendCmd(writer, reader, "PASV")
+        if (pasv.startsWith("227")) {
+            val (host, port) = parsePasv(pasv)
+            // Servers behind NAT or with Docker/WSL/VirtualBox adapters often advertise 0.0.0.0, 127.x, or
+            // an unreachable virtual-adapter IP; use the reachable control host instead.
+            val resolvedHost = if (host != controlHost && isLikelyVirtualOrLocalHost(host, controlHost)) {
+                controlHost
+            } else {
+                host
+            }
+            return resolvedHost to port
+        }
+        val epsv = sendCmd(writer, reader, "EPSV")
+        if (epsv.startsWith("229")) {
+            val port = parseEpsvPort(epsv)
+            if (port != null) return controlHost to port
+        }
+        error("FTP passive mode failed: $pasv / $epsv")
+    }
+
+    private fun isLikelyVirtualOrLocalHost(pasvHost: String, controlHost: String): Boolean {
+        if (pasvHost == "0.0.0.0" || pasvHost.startsWith("127.")) return true
+        // If controlHost is a LAN IPv4 (e.g. 192.168.1.50) and pasvHost is in a different /24 subnet,
+        // prefer controlHost so virtual adapters (172.17.x, 192.168.56.x) don't time out.
+        val cParts = controlHost.split('.')
+        val pParts = pasvHost.split('.')
+        if (cParts.size == 4 && pParts.size == 4 &&
+            cParts.all { it.toIntOrNull() in 0..255 } &&
+            pParts.all { it.toIntOrNull() in 0..255 }
+        ) {
+            return cParts[0] != pParts[0] || cParts[1] != pParts[1] || cParts[2] != pParts[2]
+        }
+        return false
+    }
+
     private inline fun <T> withSession(
         profile: ConnectionProfile,
         block: (Socket, BufferedReader, PrintWriter) -> T,
@@ -102,13 +199,20 @@ object FtpClient {
         try {
             val reader = BufferedReader(InputStreamReader(sock.getInputStream(), Charsets.UTF_8))
             val writer = PrintWriter(sock.getOutputStream(), false)
-            readReply(reader) // 220 Welcome
+            val welcome = readReply(reader) // 220 Welcome
+            if (!welcome.startsWith("2")) error("FTP server rejected connection: $welcome")
             val user = profile.username.ifBlank { "anonymous" }
             val userResp = sendCmd(writer, reader, "USER $user")
-            if (userResp.startsWith("331")) {
-                val passResp = sendCmd(writer, reader, "PASS ${profile.password}")
-                if (!passResp.startsWith("2")) error("FTP login failed: $passResp")
+            when {
+                userResp.startsWith("2") -> Unit
+                userResp.startsWith("331") -> {
+                    val passResp = sendCmd(writer, reader, "PASS ${profile.password}")
+                    if (!passResp.startsWith("2")) error("FTP login failed: $passResp")
+                }
+                else -> error("FTP login failed: $userResp")
             }
+            // Best-effort UTF-8 enablement (some servers ignore or reject with 500/502).
+            runCatching { sendCmd(writer, reader, "OPTS UTF8 ON") }
             return block(sock, reader, writer).also {
                 runCatching {
                     writer.print("QUIT\r\n")
@@ -138,6 +242,16 @@ object FtpClient {
         return first
     }
 
+    internal fun parseEpsvPort(reply: String): Int? {
+        val start = reply.indexOf('(')
+        val end = reply.indexOf(')', start + 1)
+        if (start < 0 || end <= start) return null
+        val inner = reply.substring(start + 1, end)
+        val delim = inner.firstOrNull() ?: return null
+        val parts = inner.split(delim).filter { it.isNotEmpty() }
+        return parts.lastOrNull()?.toIntOrNull()?.takeIf { it in 1..65535 }
+    }
+
     internal fun parsePasv(reply: String): Pair<String, Int> {
         val start = reply.indexOf('(')
         val end = reply.indexOf(')', start + 1)
@@ -149,17 +263,65 @@ object FtpClient {
         return host to port
     }
 
+    /**
+     * Parses one line of FTP `LIST` output:
+     * - Unix `ls -l` (9+ cols, or 8 cols without group, including symlinks)
+     * - Windows / IIS / DOS `dir` (`MM-DD-YY HH:MMAM/PM <DIR>|size name`)
+     */
     internal fun parseUnixListLine(line: String, parentDir: String): RemoteFileEntry? {
         val trimmed = line.trim()
-        if (trimmed.isEmpty() || trimmed.startsWith("total ")) return null
-        val parts = trimmed.split(Regex("\\s+"), limit = 9)
-        if (parts.size < 9) return null
-        val name = parts[8]
-        if (name == "." || name == "..") return null
-        val isDir = parts[0].startsWith('d')
-        val size = parts[4].toLongOrNull() ?: 0L
-        val base = parentDir.trimEnd('/')
-        val fullPath = if (base.isEmpty()) "/$name" else "$base/$name"
-        return RemoteFileEntry(name = name, path = fullPath, isDir = isDir, sizeBytes = size)
+        if (trimmed.isEmpty() || trimmed.startsWith("total ", ignoreCase = true)) return null
+
+        // Windows/DOS format: "12-21-26  10:15AM       <DIR>          Folder Name"
+        DOS_LIST_REGEX.matchEntire(trimmed)?.let { m ->
+            val dirOrSize = m.groupValues[1]
+            val name = m.groupValues[2].trim()
+            if (name.isEmpty() || name == "." || name == "..") return null
+            val isDir = dirOrSize.equals("<DIR>", ignoreCase = true)
+            val size = if (isDir) 0L else dirOrSize.replace(",", "").toLongOrNull() ?: 0L
+            val base = parentDir.trimEnd('/')
+            val fullPath = if (base.isEmpty()) "/$name" else "$base/$name"
+            return RemoteFileEntry(name = name, path = fullPath, isDir = isDir, sizeBytes = size)
+        }
+
+        // Unix 9+ columns: perms links owner group size mon day time/year name
+        val parts9 = trimmed.split(WS_REGEX, limit = 9)
+        if (parts9.size >= 9 && UNIX_PERM_REGEX.matches(parts9[0])) {
+            val rawName = parts9[8]
+            val name = if (parts9[0].startsWith('l') && " -> " in rawName) {
+                rawName.substringBefore(" -> ").trim()
+            } else {
+                rawName
+            }
+            if (name.isEmpty() || name == "." || name == "..") return null
+            val isDir = parts9[0].startsWith('d') || parts9[0].startsWith('l')
+            val size = if (isDir) 0L else parts9[4].toLongOrNull() ?: 0L
+            val base = parentDir.trimEnd('/')
+            val fullPath = if (base.isEmpty()) "/$name" else "$base/$name"
+            return RemoteFileEntry(name = name, path = fullPath, isDir = isDir, sizeBytes = size)
+        }
+
+        // Unix/BSD 8 columns (no group): perms links owner size mon day time/year name
+        val parts8 = trimmed.split(WS_REGEX, limit = 8)
+        if (parts8.size >= 8 && UNIX_PERM_REGEX.matches(parts8[0])) {
+            val rawName = parts8[7]
+            val name = if (parts8[0].startsWith('l') && " -> " in rawName) {
+                rawName.substringBefore(" -> ").trim()
+            } else {
+                rawName
+            }
+            if (name.isEmpty() || name == "." || name == "..") return null
+            val isDir = parts8[0].startsWith('d') || parts8[0].startsWith('l')
+            val size = if (isDir) 0L else parts8[3].toLongOrNull() ?: 0L
+            val base = parentDir.trimEnd('/')
+            val fullPath = if (base.isEmpty()) "/$name" else "$base/$name"
+            return RemoteFileEntry(name = name, path = fullPath, isDir = isDir, sizeBytes = size)
+        }
+
+        return null
     }
+
+    private val WS_REGEX = Regex("\\s+")
+    private val UNIX_PERM_REGEX = Regex("^[dlcbps-][rwxstST-]{9}.*$")
+    private val DOS_LIST_REGEX = Regex("""^\d{2,4}[-/]\d{2}[-/]\d{2,4}\s+\d{1,2}:\d{2}(?:[AP]M)?\s+(<DIR>|[\d,]+)\s+(.+)$""", RegexOption.IGNORE_CASE)
 }

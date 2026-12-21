@@ -204,24 +204,19 @@ class WebSocketTvsTest {
     }
 
     @Test
-    fun aTvThatAnswersPingsButThenGoesQuietIsGivenUp() {
-        var pinged = false
+    fun aTvThatStopsAnsweringPingsIsGivenUp() {
         val fake = FakeTv { peer ->
-            val (opcode, _) = peer.frame()
-            pinged = opcode == 9
-            peer.pong() // it answers the first ping ...
-            peer.frame() // ... and the next one
-            release.await(20, TimeUnit.SECONDS) // ... and then nothing, until the test is over
+            peer.frame() // OkHttp pings, no pong ever goes back
+            release.await(20, TimeUnit.SECONDS)
         }
-        val ws = WebSocketClient.connect("127.0.0.1", fake.port, "/", secure = false, pinned = null)
+        val ws = WebSocketClient.connect("127.0.0.1", fake.port, "/", secure = false, pinned = null, pingMs = 200)
         try {
             try {
-                ws.readTextKeepingAlive(150)
-                fail("a silent TV must be given up on")
-            } catch (e: SocketTimeoutException) {
-                // after two quiet periods
+                ws.readTextKeepingAlive(200)
+                fail("a TV that never pongs must be given up on")
+            } catch (e: IOException) {
+                // the library fails the connection after a missed pong
             }
-            assertTrue(pinged)
         } finally {
             ws.close()
             fake.close()
@@ -229,16 +224,14 @@ class WebSocketTvsTest {
     }
 
     @Test
-    fun aTvThatNeverAnswersPingsIsNotGivenUpOn() {
+    fun aQuietButHealthyConnectionDeliversALateMessage() {
         val fake = FakeTv { peer ->
-            peer.frame() // pings come, no pong goes back
-            peer.frame()
-            peer.frame()
+            Thread.sleep(300)
             peer.send("still here")
         }
         val ws = WebSocketClient.connect("127.0.0.1", fake.port, "/", secure = false, pinned = null)
         try {
-            assertEquals("still here", ws.readTextKeepingAlive(100)) // well past two quiet periods
+            assertEquals("still here", ws.readTextKeepingAlive(100))
         } finally {
             ws.close()
             fake.close()

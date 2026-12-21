@@ -45,12 +45,6 @@ object FileDropManager {
     @Volatile
     private var cleared = false
 
-    fun clearRecent() {
-        cleared = true
-        loaded = true
-        _recent.value = emptyList()
-    }
-
     suspend fun deleteUpload(context: Context, record: UploadRecord): Boolean {
         val deletedFromStorage = withContext(Dispatchers.IO) {
             runCatching {

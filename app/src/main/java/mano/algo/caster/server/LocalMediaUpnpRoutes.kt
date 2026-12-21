@@ -1,11 +1,10 @@
 package mano.algo.caster.server
 
+import io.ktor.http.HttpStatusCode
+
 import android.content.Context
 import android.os.Build
 import android.provider.MediaStore
-import fi.iki.elonen.NanoHTTPD
-import fi.iki.elonen.NanoHTTPD.Response
-import fi.iki.elonen.NanoHTTPD.newFixedLengthResponse
 
 /**
  * UPnP / DLNA MediaServer:1 XML descriptions and SOAP control handlers for [LocalMediaServer].
@@ -41,7 +40,7 @@ internal object LocalMediaUpnpRoutes {
     </serviceList>
   </device>
 </root>"""
-        return newFixedLengthResponse(Response.Status.OK, "text/xml; charset=utf-8", xml)
+        return newFixedLengthResponse(HttpStatusCode.OK, "text/xml; charset=utf-8", xml)
     }
 
     fun contentDirectoryScpd(): Response {
@@ -82,7 +81,7 @@ internal object LocalMediaUpnpRoutes {
     <stateVariable sendEvents="yes"><name>SystemUpdateID</name><dataType>ui4</dataType></stateVariable>
   </serviceStateTable>
 </scpd>"""
-        return newFixedLengthResponse(Response.Status.OK, "text/xml; charset=utf-8", xml)
+        return newFixedLengthResponse(HttpStatusCode.OK, "text/xml; charset=utf-8", xml)
     }
 
     fun connectionManagerScpd(): Response {
@@ -110,7 +109,7 @@ internal object LocalMediaUpnpRoutes {
     <stateVariable sendEvents="yes"><name>CurrentConnectionIDs</name><dataType>string</dataType></stateVariable>
   </serviceStateTable>
 </scpd>"""
-        return newFixedLengthResponse(Response.Status.OK, "text/xml; charset=utf-8", xml)
+        return newFixedLengthResponse(HttpStatusCode.OK, "text/xml; charset=utf-8", xml)
     }
 
     fun controlConnectionManager(): Response {
@@ -123,10 +122,10 @@ internal object LocalMediaUpnpRoutes {
     </u:GetProtocolInfoResponse>
   </s:Body>
 </s:Envelope>"""
-        return newFixedLengthResponse(Response.Status.OK, "text/xml; charset=utf-8", soap)
+        return newFixedLengthResponse(HttpStatusCode.OK, "text/xml; charset=utf-8", soap)
     }
 
-    fun controlContentDirectory(appContext: Context, session: NanoHTTPD.IHTTPSession): Response {
+    fun controlContentDirectory(appContext: Context, session: MediaRequest): Response {
         val host = session.headers["host"] ?: "127.0.0.1"
         val didlItems = StringBuilder()
         var count = 0
@@ -172,7 +171,7 @@ internal object LocalMediaUpnpRoutes {
     </u:BrowseResponse>
   </s:Body>
 </s:Envelope>"""
-        return newFixedLengthResponse(Response.Status.OK, "text/xml; charset=utf-8", soap)
+        return newFixedLengthResponse(HttpStatusCode.OK, "text/xml; charset=utf-8", soap)
     }
 
     private fun escapeXml(text: String): String =

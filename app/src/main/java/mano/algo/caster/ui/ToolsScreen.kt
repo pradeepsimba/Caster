@@ -278,7 +278,7 @@ fun ToolsScreen(
                     Button(
                         enabled = streamUrl.isNotBlank(),
                         shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = SshStyle.Accent, contentColor = Color(0xFF07111A)),
+                        colors = ButtonDefaults.buttonColors(containerColor = SshStyle.Accent, contentColor = SshStyle.OnAccent),
                         modifier = Modifier.weight(1f).height(44.dp),
                         onClick = {
                             val clean = streamUrl.trim()
@@ -448,7 +448,7 @@ fun ToolsScreen(
                             OutlinedTextField(value = sceneWebhook, onValueChange = { sceneWebhook = it }, label = { Text("Webhook URL (optional, e.g. Home Assistant)") }, singleLine = true, shape = RoundedCornerShape(12.dp), colors = SshStyle.fieldColors(), modifier = Modifier.fillMaxWidth())
                             Button(
                                 enabled = sceneName.isNotBlank(),
-                                colors = ButtonDefaults.buttonColors(containerColor = SshStyle.Violet, contentColor = Color(0xFF0B0E14)),
+                                colors = ButtonDefaults.buttonColors(containerColor = SshStyle.Violet, contentColor = SshStyle.OnAccent),
                                 onClick = {
                                     AutomationStore.add(
                                         context,
@@ -531,7 +531,7 @@ fun ToolsScreen(
                         onClick = { scope.launch { LanScanner.scanSubnet(context) } },
                         enabled = !scanning,
                         shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = SshStyle.Green, contentColor = Color(0xFF07111A)),
+                        colors = ButtonDefaults.buttonColors(containerColor = SshStyle.Green, contentColor = SshStyle.OnAccent),
                         modifier = Modifier.weight(1f).height(44.dp),
                     ) {
                         Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))

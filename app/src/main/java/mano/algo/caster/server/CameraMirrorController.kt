@@ -62,11 +62,13 @@ object CameraMirrorController {
         val h = Handler(thread.looper)
         handler = h
 
-        val reader = ImageReader.newInstance(1280, 720, ImageFormat.YUV_420_888, 2)
+        val (mjpegW, mjpegH) = pickCameraSize(mgr, cameraId, maxW = 1920, maxH = 1080)
+        val (h264W, h264H) = pickCameraSize(mgr, cameraId, maxW = 3840, maxH = 2160)
+        val reader = ImageReader.newInstance(mjpegW, mjpegH, ImageFormat.YUV_420_888, 2)
         imageReader = reader
         LiveMirrorServer.setActive(true)
         _running.value = true
-        val encoder = H264LiveEncoder(app, 1280, 720, captureMicAudio = true).also { mp4Encoder = it }
+        val encoder = H264LiveEncoder(app, h264W, h264H, captureMicAudio = true).also { mp4Encoder = it }
         val h264Surface = encoder.start()
         val targets = listOfNotNull(reader.surface, h264Surface)
 
@@ -79,13 +81,13 @@ object CameraMirrorController {
 
             try {
                 val now = System.currentTimeMillis()
-                if (now - lastFrameMs < 66L || !_running.value) return@setOnImageAvailableListener
+                if (now - lastFrameMs < 66L || !_running.value || !LiveMirrorServer.hasMjpegClients()) return@setOnImageAvailableListener
                 lastFrameMs = now
 
                 val nv21 = yuv420ToNv21(img)
                 jpegOut.reset()
                 YuvImage(nv21, ImageFormat.NV21, img.width, img.height, null)
-                    .compressToJpeg(Rect(0, 0, img.width, img.height), 65, jpegOut)
+                    .compressToJpeg(Rect(0, 0, img.width, img.height), 82, jpegOut)
                 LiveMirrorServer.publishJpeg(jpegOut.toByteArray())
             } catch (e: Exception) {
                 CrashLog.note(app, "Camera mirror frame error: ${e.message}")
@@ -198,5 +200,18 @@ object CameraMirrorController {
             }
         }
         return nv21
+    }
+
+    private fun pickCameraSize(mgr: CameraManager, cameraId: String, maxW: Int = 1920, maxH: Int = 1080): Pair<Int, Int> {
+        val sizes = runCatching {
+            mgr.getCameraCharacteristics(cameraId)
+                .get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+                ?.getOutputSizes(ImageFormat.YUV_420_888)
+        }.getOrNull() ?: return 1280 to 720
+        val best = sizes
+            .filter { it.width in 640..maxW && it.height in 480..maxH }
+            .maxByOrNull { it.width.toLong() * it.height }
+            ?: return 1280 to 720
+        return (best.width and 1.inv()) to (best.height and 1.inv())
     }
 }

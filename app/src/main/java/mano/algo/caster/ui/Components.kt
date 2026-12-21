@@ -67,11 +67,30 @@ fun CasterCard(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
+    if (mano.algo.caster.ui.theme.LocalLegacyStyle.current) {
+        Card(
+            modifier = modifier,
+            shape = CardShape,
+            colors = CardDefaults.cardColors(containerColor = if (high) scheme.surfaceContainerHigh else scheme.surfaceContainer),
+            border = BorderStroke(1.dp, scheme.outlineVariant.copy(alpha = 0.55f)),
+            content = content,
+        )
+        return
+    }
+    // Aurora style: larger corners, a soft diagonal sheen from the accent colour, and a hairline that fades toward the bottom.
+    val shape = MaterialTheme.shapes.large
+    val base = if (high) scheme.surfaceContainerHigh else scheme.surfaceContainer
     Card(
-        modifier = modifier,
-        shape = CardShape,
-        colors = CardDefaults.cardColors(containerColor = if (high) scheme.surfaceContainerHigh else scheme.surfaceContainer),
-        border = BorderStroke(1.dp, scheme.outlineVariant.copy(alpha = 0.55f)),
+        modifier = modifier.background(
+            Brush.linearGradient(listOf(scheme.primary.copy(alpha = if (high) 0.16f else 0.10f), base)),
+            shape,
+        ),
+        shape = shape,
+        colors = CardDefaults.cardColors(containerColor = Color.Transparent),
+        border = BorderStroke(
+            1.dp,
+            Brush.verticalGradient(listOf(scheme.primary.copy(alpha = 0.28f), scheme.outlineVariant.copy(alpha = 0.4f))),
+        ),
         content = content,
     )
 }

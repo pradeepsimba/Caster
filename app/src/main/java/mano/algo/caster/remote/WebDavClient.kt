@@ -3,11 +3,13 @@ package mano.algo.caster.remote
 import android.util.Base64
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import mano.algo.caster.tv.LanNetwork
 import org.xmlpull.v1.XmlPullParser
 import org.xmlpull.v1.XmlPullParserFactory
 import java.io.StringReader
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLEncoder
 
 /** Unified file entry for WebDAV and FTP browsers. */
 data class RemoteFileEntry(
@@ -42,11 +44,20 @@ object WebDavClient {
         return "Basic " + Base64.encodeToString(creds, Base64.NO_WRAP)
     }
 
+    private fun encodePath(path: String): String {
+        val norm = if (path.startsWith("/")) path else "/$path"
+        val trailing = norm.endsWith("/") && norm.length > 1
+        val encoded = norm.split('/').filter { it.isNotEmpty() }.joinToString("/") { seg ->
+            URLEncoder.encode(seg, "UTF-8").replace("+", "%20")
+        }
+        return if (encoded.isEmpty()) "/" else if (trailing) "/$encoded/" else "/$encoded"
+    }
+
     suspend fun list(profile: ConnectionProfile, path: String): Result<List<RemoteFileEntry>> = withContext(Dispatchers.IO) {
         runCatching {
             val normPath = if (path.startsWith("/")) path else "/$path"
-            val url = URL(baseUrl(profile) + normPath)
-            val conn = (url.openConnection() as HttpURLConnection).apply {
+            val url = URL(baseUrl(profile) + encodePath(normPath))
+            val conn = (LanNetwork.open(url) as HttpURLConnection).apply {
                 requestMethod = "PROPFIND"
                 connectTimeout = 8_000
                 readTimeout = 10_000
@@ -75,8 +86,8 @@ object WebDavClient {
 
     suspend fun downloadBytes(profile: ConnectionProfile, path: String): Result<ByteArray> = withContext(Dispatchers.IO) {
         runCatching {
-            val normPath = if (path.startsWith("/")) path else "/$path"
-            val conn = (URL(baseUrl(profile) + normPath).openConnection() as HttpURLConnection).apply {
+            val url = URL(baseUrl(profile) + encodePath(path))
+            val conn = (LanNetwork.open(url) as HttpURLConnection).apply {
                 requestMethod = "GET"
                 connectTimeout = 8_000
                 readTimeout = 12_000
@@ -97,10 +108,30 @@ object WebDavClient {
     suspend fun uploadText(profile: ConnectionProfile, path: String, content: String): Result<Unit> =
         uploadBytes(profile, path, content.toByteArray(Charsets.UTF_8))
 
+    suspend fun delete(profile: ConnectionProfile, path: String): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val url = URL(baseUrl(profile) + encodePath(path))
+            val conn = (LanNetwork.open(url) as HttpURLConnection).apply {
+                requestMethod = "DELETE"
+                connectTimeout = 8_000
+                readTimeout = 10_000
+                authHeader(profile)?.let { setRequestProperty("Authorization", it) }
+            }
+            try {
+                if (conn.responseCode !in 200..299) {
+                    runCatching { conn.errorStream?.close() }
+                    error("HTTP ${conn.responseCode}")
+                }
+            } finally {
+                conn.disconnect()
+            }
+        }
+    }
+
     suspend fun uploadBytes(profile: ConnectionProfile, path: String, bytes: ByteArray): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
-            val normPath = if (path.startsWith("/")) path else "/$path"
-            val conn = (URL(baseUrl(profile) + normPath).openConnection() as HttpURLConnection).apply {
+            val url = URL(baseUrl(profile) + encodePath(path))
+            val conn = (LanNetwork.open(url) as HttpURLConnection).apply {
                 requestMethod = "PUT"
                 connectTimeout = 8_000
                 readTimeout = 12_000

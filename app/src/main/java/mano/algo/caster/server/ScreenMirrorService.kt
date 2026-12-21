@@ -40,9 +40,9 @@ class ScreenMirrorService : Service() {
         private const val EXTRA_DATA = "data"
         private const val CHANNEL_ID = "caster_mirror"
         private const val NOTIF_ID = 4202
-        private const val MAX_DIM = 1280
+        private const val MAX_DIM = 2160
         private const val MIN_FRAME_INTERVAL_MS = 66L // ~15 fps
-        private const val JPEG_QUALITY = 65
+        private const val JPEG_QUALITY = 82
 
         fun start(context: Context, resultCode: Int, data: Intent) {
             val intent = Intent(context, ScreenMirrorService::class.java).apply {
@@ -137,12 +137,12 @@ class ScreenMirrorService : Service() {
 
         mp.registerCallback(projectionCallback, h)
 
-        val (capW, capH, densityDpi) = computeCaptureSize()
+        val (capW, capH, densityDpi, nativeW, nativeH) = computeCaptureSize()
         val reader = ImageReader.newInstance(capW, capH, PixelFormat.RGBA_8888, 2)
         imageReader = reader
 
         LiveMirrorServer.setScreenActive(true)
-        CrashLog.note(this, "Live mirror started (${capW}x${capH})")
+        CrashLog.note(this, "Live mirror started (h264=${nativeW}x${nativeH}, mjpeg=${capW}x${capH})")
 
         reader.setOnImageAvailableListener({ r ->
             val img = try {
@@ -153,7 +153,7 @@ class ScreenMirrorService : Service() {
 
             try {
                 val now = System.currentTimeMillis()
-                if (now - lastFrameMs < MIN_FRAME_INTERVAL_MS || !LiveMirrorServer.active.value) {
+                if (now - lastFrameMs < MIN_FRAME_INTERVAL_MS || !LiveMirrorServer.active.value || !LiveMirrorServer.hasMjpegClients()) {
                     return@setOnImageAvailableListener
                 }
                 lastFrameMs = now
@@ -213,7 +213,7 @@ class ScreenMirrorService : Service() {
             h,
         )
 
-        startH264Encoder(mp, capW, capH, densityDpi, h)
+        startH264Encoder(mp, nativeW, nativeH, densityDpi, h)
     }
 
     private fun startH264Encoder(
@@ -243,17 +243,27 @@ class ScreenMirrorService : Service() {
         )
     }
 
-    private fun computeCaptureSize(): Triple<Int, Int, Int> {
+    private data class CaptureSize(
+        val mjpegW: Int,
+        val mjpegH: Int,
+        val densityDpi: Int,
+        val nativeW: Int,
+        val nativeH: Int,
+    )
+
+    private fun computeCaptureSize(): CaptureSize {
         val wm = getSystemService(WindowManager::class.java)
         val metrics = DisplayMetrics()
         @Suppress("DEPRECATION")
         wm.defaultDisplay.getRealMetrics(metrics)
         val rawW = metrics.widthPixels.coerceAtLeast(360)
         val rawH = metrics.heightPixels.coerceAtLeast(640)
+        val nativeW = (rawW and 1.inv()).coerceAtLeast(240)
+        val nativeH = (rawH and 1.inv()).coerceAtLeast(240)
         val scale = minOf(1f, MAX_DIM.toFloat() / maxOf(rawW, rawH))
         val w = ((rawW * scale).toInt() / 2 * 2).coerceAtLeast(240)
         val h = ((rawH * scale).toInt() / 2 * 2).coerceAtLeast(240)
-        return Triple(w, h, metrics.densityDpi)
+        return CaptureSize(w, h, metrics.densityDpi, nativeW, nativeH)
     }
 
     private fun ensureChannel() {

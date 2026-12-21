@@ -127,7 +127,7 @@ private val ANSI_COLORS = listOf(
     Color(0xFFFFFFFF), // 15 bright white
 )
 
-private val FolderIcon: ImageVector by lazy {
+internal val FolderIcon: ImageVector by lazy {
     ImageVector.Builder("Folder", 24.dp, 24.dp, 24f, 24f).apply {
         path(fill = SolidColor(Color.Black)) {
             moveTo(10f, 4f)
@@ -145,7 +145,7 @@ private val FolderIcon: ImageVector by lazy {
     }.build()
 }
 
-private val FileIcon: ImageVector by lazy {
+internal val FileIcon: ImageVector by lazy {
     ImageVector.Builder("File", 24.dp, 24.dp, 24f, 24f).apply {
         path(fill = SolidColor(Color.Black)) {
             moveTo(14f, 2f)
@@ -165,7 +165,7 @@ private val FileIcon: ImageVector by lazy {
     }.build()
 }
 
-private val UploadIcon: ImageVector by lazy {
+internal val UploadIcon: ImageVector by lazy {
     ImageVector.Builder("Upload", 24.dp, 24.dp, 24f, 24f).apply {
         path(fill = SolidColor(Color.Black)) {
             moveTo(9f, 16f)
@@ -185,7 +185,7 @@ private val UploadIcon: ImageVector by lazy {
     }.build()
 }
 
-private val GridViewIcon: ImageVector by lazy {
+internal val GridViewIcon: ImageVector by lazy {
     ImageVector.Builder("GridView", 24.dp, 24.dp, 24f, 24f).apply {
         path(fill = SolidColor(Color.Black)) {
             moveTo(3f, 3f); horizontalLineTo(10f); verticalLineTo(10f); horizontalLineTo(3f); close()
@@ -196,7 +196,7 @@ private val GridViewIcon: ImageVector by lazy {
     }.build()
 }
 
-private val ListViewIcon: ImageVector by lazy {
+internal val ListViewIcon: ImageVector by lazy {
     ImageVector.Builder("ListView", 24.dp, 24.dp, 24f, 24f).apply {
         path(fill = SolidColor(Color.Black)) {
             moveTo(3f, 5f); horizontalLineTo(21f); verticalLineTo(7f); horizontalLineTo(3f); close()
@@ -450,6 +450,21 @@ fun SshTerminalScreen(
                 }
             }
             if (selectedTab == 0) {
+                TextButton(onClick = {
+                    val text = mano.algo.caster.remote.SessionLog.read(profile.id)
+                    if (text.isBlank()) {
+                        Toast.makeText(context, "No saved output yet", Toast.LENGTH_SHORT).show()
+                    } else {
+                        val share = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(android.content.Intent.EXTRA_SUBJECT, "${profile.displayTitle()} log")
+                            putExtra(android.content.Intent.EXTRA_TEXT, text)
+                        }
+                        context.startActivity(android.content.Intent.createChooser(share, "Save session log"))
+                    }
+                }) {
+                    Text("Save log", fontWeight = FontWeight.SemiBold)
+                }
                 TextButton(onClick = { showSnippets = true }) {
                     Text("Snippets", fontWeight = FontWeight.SemiBold)
                 }
@@ -1641,12 +1656,12 @@ private val BINARY_EXTENSIONS = setOf(
     "pdf", "apk", "so", "exe", "dll", "bin", "iso", "img", "db", "sqlite",
 )
 
-private fun isLikelyTextFile(name: String): Boolean {
+internal fun isLikelyTextFile(name: String): Boolean {
     val ext = name.substringAfterLast('.', "").lowercase()
     return ext.isEmpty() || ext !in BINARY_EXTENSIONS
 }
 
-private fun sftpBadgeColor(isDir: Boolean, ext: String, primary: Color): Color {
+internal fun sftpBadgeColor(isDir: Boolean, ext: String, primary: Color): Color {
     if (isDir) return primary
     return when (ext) {
         "PY", "SH", "BASH", "ZSH" -> Color(0xFF22C55E)

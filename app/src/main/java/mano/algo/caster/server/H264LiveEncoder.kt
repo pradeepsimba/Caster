@@ -26,7 +26,7 @@ class H264LiveEncoder(
     private val context: Context,
     private val width: Int,
     private val height: Int,
-    private val bitrate: Int = 2_500_000,
+    private val bitrate: Int = 0,
     private val fps: Int = 30,
     private val projectionForAudio: MediaProjection? = null,
     private val captureMicAudio: Boolean = false,
@@ -38,7 +38,11 @@ class H264LiveEncoder(
         private set
 
     @Volatile private var running = false
+    @Volatile private var sentFirstFragment = false
+    private var encodedWidth = width
+    private var encodedHeight = height
     private val writerLock = Any()
+    private val writerOut = ByteArrayOutputStream(65536)
     private var writer: FragmentedMp4Writer? = null
     private var avcSps: List<ByteArray> = emptyList()
     private var avcPps: List<ByteArray> = emptyList()
@@ -49,13 +53,39 @@ class H264LiveEncoder(
 
     fun start(): Surface? {
         return runCatching {
-            val vFormat = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
+            val vCodec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+            val caps = runCatching {
+                vCodec.codecInfo.getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_AVC).videoCapabilities
+            }.getOrNull()
+            var encW = width and 1.inv()
+            var encH = height and 1.inv()
+            if (caps != null && !caps.isSizeSupported(encW, encH)) {
+                val maxW = caps.supportedWidths.upper
+                val maxH = caps.supportedHeights.upper
+                val scale = minOf(1f, maxW.toFloat() / encW, maxH.toFloat() / encH)
+                val wAlign = caps.widthAlignment.coerceAtLeast(2)
+                val hAlign = caps.heightAlignment.coerceAtLeast(2)
+                encW = (((encW * scale).toInt() / wAlign) * wAlign).coerceIn(caps.supportedWidths.lower, maxW)
+                encH = (((encH * scale).toInt() / hAlign) * hAlign).coerceIn(caps.supportedHeights.lower, maxH)
+            }
+            encodedWidth = encW
+            encodedHeight = encH
+            val encBitrate = if (bitrate > 0) {
+                bitrate
+            } else if (NetworkUtils.isHighBandwidthLan(context)) {
+                ((encW.toLong() * encH) * 4L).coerceIn(4_000_000L, 35_000_000L).toInt()
+            } else {
+                ((encW.toLong() * encH) * 2L).coerceIn(3_000_000L, 12_000_000L).toInt()
+            }
+            val vFormat = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, encW, encH).apply {
                 setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
-                setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
+                setInteger(MediaFormat.KEY_BIT_RATE, encBitrate)
                 setInteger(MediaFormat.KEY_FRAME_RATE, fps)
                 setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
+                }
             }
-            val vCodec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
             vCodec.configure(vFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
             val surface = vCodec.createInputSurface()
             vCodec.start()
@@ -144,11 +174,11 @@ class H264LiveEncoder(
     private fun tryInitWriterLocked() {
         if (writer != null || avcSps.isEmpty() || avcPps.isEmpty()) return
         if (hasAudioTrack && audioConfig.isEmpty()) return
-        val outBuf = ByteArrayOutputStream(8192)
+        writerOut.reset()
         writer = FragmentedMp4Writer(
-            out = outBuf,
-            width = width,
-            height = height,
+            out = writerOut,
+            width = encodedWidth,
+            height = encodedHeight,
             avcSps = avcSps,
             avcPps = avcPps,
             hasAudio = hasAudioTrack,
@@ -157,23 +187,23 @@ class H264LiveEncoder(
             audioSpecificConfig = audioConfig,
         ).also { w ->
             w.writeHeader()
-            LiveMirrorServer.initMp4Header(outBuf.toByteArray())
+            LiveMirrorServer.initMp4Header(writerOut.toByteArray())
         }
     }
 
-    private fun flushFragmentLocked(outBuf: ByteArrayOutputStream) {
+    private fun flushFragmentLocked() {
         val w = writer ?: return
         if (pendingVideo.isEmpty() && pendingAudio.isEmpty()) return
-        outBuf.reset()
-        w.writeFragment(pendingVideo, pendingAudio)
-        LiveMirrorServer.publishMp4Fragment(outBuf.toByteArray())
+        writerOut.reset()
+        w.writeFragment(pendingVideo.toList(), pendingAudio.toList())
+        val bytes = writerOut.toByteArray()
+        if (bytes.isNotEmpty()) LiveMirrorServer.publishMp4Fragment(bytes)
         pendingVideo.clear()
         pendingAudio.clear()
     }
 
     private fun drainVideo(codec: MediaCodec) {
         val bufInfo = MediaCodec.BufferInfo()
-        val outBuf = ByteArrayOutputStream(65536)
         var lastPtsUs = -1L
         while (running && LiveMirrorServer.active.value) {
             val idx = try {
@@ -212,11 +242,12 @@ class H264LiveEncoder(
                         tryInitWriterLocked()
                         if (writer != null) {
                             if (isSync && pendingVideo.isNotEmpty()) {
-                                flushFragmentLocked(outBuf)
+                                flushFragmentLocked()
                             }
                             pendingVideo.add(FragmentedMp4Writer.VideoSample(avcc, ticks, isSync))
-                            if (pendingVideo.size >= 15) {
-                                flushFragmentLocked(outBuf)
+                            if (pendingVideo.size >= 3 || !sentFirstFragment) {
+                                flushFragmentLocked()
+                                sentFirstFragment = true
                             }
                         }
                     }

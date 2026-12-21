@@ -22,3 +22,5 @@ keystore.properties
 *.log
 *.exe
 *.apk
+hs_err_pid*.log
+core.*

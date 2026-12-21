@@ -9,21 +9,27 @@
 <meta name="theme-color" content="#f6f7fb" media="(prefers-color-scheme: light)">
 <title>Caster</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%234f46e5'/%3E%3Cstop offset='.55' stop-color='%233b82f6'/%3E%3Cstop offset='1' stop-color='%230ea5e9'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='32' height='32' rx='8' fill='url(%23g)'/%3E%3Cpath d='M9 10v12l9-6z' fill='%23fff' stroke='%23fff' stroke-width='1.6' stroke-linejoin='round'/%3E%3Cpath d='M21 12.5a4.5 4.5 0 0 1 0 7' fill='none' stroke='%23fff' stroke-width='1.8' stroke-linecap='round'/%3E%3Cpath d='M24 9.5a8.6 8.6 0 0 1 0 13' fill='none' stroke='%23fff' stroke-opacity='.7' stroke-width='1.8' stroke-linecap='round'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="caster.css">
-  <link rel="manifest" href="manifest.webmanifest">
+<link rel="stylesheet" href="caster.css">
+<link rel="manifest" href="manifest.webmanifest">
 </head>
 <body>
 <header class="topbar">
-  <div class="brand"><span class="logo"><svg viewBox="0 0 24 24" aria-hidden="true" style="stroke-width:1.9"><path d="M6.3 7.4v9.2l7.2-4.6z" fill="currentColor"/><path d="M16.1 9.4a3.2 3.2 0 0 1 0 5.2"/><path d="M18.6 7.1a6.3 6.3 0 0 1 0 9.8" opacity=".75"/></svg></span>Caster</div>
-  <span class="chip" id="title" hidden></span>
-  <button class="btn" id="disconnectBtn" hidden>Disconnect</button>
-  <button class="btn" id="back" hidden>← Devices</button>
+  <div class="brand">
+    <span class="logo"><svg viewBox="0 0 24 24" aria-hidden="true" style="stroke-width:1.9"><path d="M6.3 7.4v9.2l7.2-4.6z" fill="currentColor"/><path d="M16.1 9.4a3.2 3.2 0 0 1 0 5.2"/><path d="M18.6 7.1a6.3 6.3 0 0 1 0 9.8" opacity=".75"/></svg></span>
+    <span class="brand-text">Caster</span>
+  </div>
+  <div class="topbar-actions">
+    <span class="chip" id="title" hidden></span>
+    <button class="btn topbar-btn" id="disconnectBtn" hidden>Disconnect</button>
+    <button class="btn topbar-btn" id="back" hidden>← Devices</button>
+  </div>
 </header>
 
-<main>
+<main class="app-shell">
   <!-- 1. Devices -->
   <section id="devices" hidden>
     <div class="card hero">
+      <div class="hero-badge">Local Wi-Fi Media Hub</div>
       <h2>Find your phone</h2>
       <p class="lead">Your phone and this screen must be on the same Wi-Fi (or this screen on the phone's hotspot).</p>
       <ol class="steps">
@@ -60,6 +66,7 @@
   <!-- 2. Pairing -->
   <section id="pair" hidden>
     <div class="card center" id="pairCard">
+      <div class="hero-badge">Device Pairing</div>
       <h2 id="pairHeading">Connect to your phone</h2>
       <p class="lead" id="pairPromptHint">Tap below to ask for approval on your phone.</p>
       <div style="margin:20px 0 8px"><button class="btn primary lg" id="askApprovalBtn">Ask approval</button></div>
@@ -82,49 +89,95 @@
     </div>
   </section>
 
-  <!-- 3. Videos -->
+  <!-- 3. Media Library -->
   <section id="videos" hidden>
-    <div class="toolbar">
-      <div class="search"><span class="icon"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4-4"/></svg></span>
-        <input id="filter" type="search" placeholder="Search videos" aria-label="Search videos"></div>
-      <select id="sort" aria-label="Sort by">
-        <option value="new">Newest</option><option value="name">Name</option><option value="long">Longest</option><option value="big">Largest</option>
-      </select>
-      <button class="btn" id="playAll" title="Play all visible media">Play all</button>
-      <button class="btn" id="shuffle" title="Play in random order">Shuffle</button>
-      <span class="vcount" id="videoCount"></span>
-      <button class="btn icon-btn" id="refresh" aria-label="Refresh list" title="Refresh">↻</button>
+    <div class="app-deck">
+      <div class="toolbar">
+        <div class="search">
+          <span class="icon"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4-4"/></svg></span>
+          <input id="filter" type="search" placeholder="Search library…" aria-label="Search videos">
+        </div>
+        <div class="toolbar-group">
+          <select id="sort" aria-label="Sort by">
+            <option value="new">Newest</option><option value="name">Name</option><option value="long">Longest</option><option value="big">Largest</option>
+          </select>
+          <button class="btn" id="playAll" title="Play all visible media">Play all</button>
+          <button class="btn" id="shuffle" title="Play in random order">Shuffle</button>
+          <span class="vcount" id="videoCount"></span>
+          <button class="btn icon-btn" id="refresh" aria-label="Refresh list" title="Refresh">↻</button>
+        </div>
+      </div>
+
+      <div class="app-nav-row">
+        <div class="tabs segmented" id="kindTabs" hidden>
+          <button class="chipbtn on" data-k="v">Videos</button>
+          <button class="chipbtn" data-k="a">Music</button>
+          <button class="chipbtn" data-k="i">Photos</button>
+        </div>
+
+        <div class="tabs actions-dock" id="casterExtrasBar">
+          <button class="chipbtn" id="btnPlaylists" type="button">Playlists</button>
+          <button class="chipbtn" id="btnWatchParty" type="button">Watch Party: Off</button>
+          <button class="chipbtn" id="btnWatchPartyLock" type="button" hidden>Host Lock: Off</button>
+          <button class="chipbtn" id="btnUploadPhone" type="button">Upload to phone</button>
+          <button class="chipbtn" id="btnInbox" type="button">Shared files</button>
+          <button class="chipbtn" id="btnDownloadZip" type="button">Download .zip</button>
+          <button class="chipbtn" id="btnPcApp" type="button" hidden>PC App</button>
+          <input type="file" id="uploadFileInput" multiple hidden />
+          <button class="chipbtn" id="btnSlideshow" type="button" hidden>Slideshow</button>
+          <select id="qualitySelect" class="chipbtn" aria-label="Video quality" title="Video quality">
+            <option value="0">Quality: Original</option>
+            <option value="2160">4K (2160p)</option>
+            <option value="1440">1440p</option>
+            <option value="1080">1080p</option>
+            <option value="720">720p</option>
+            <option value="480">480p</option>
+            <option value="360">360p</option>
+            <option value="240">240p</option>
+          </select>
+        </div>
+      </div>
+
+      <!-- Watch Party Live Strip -->
+      <div class="status-strip party-strip" id="partyReactBar" hidden>
+        <span class="party-live-pill"><span class="pulse-dot"></span>Watch Party</span>
+        <div class="party-emojis">
+          <button class="chipbtn party-react" type="button" data-e="🔥">🔥</button>
+          <button class="chipbtn party-react" type="button" data-e="😂">😂</button>
+          <button class="chipbtn party-react" type="button" data-e="😮">😮</button>
+          <button class="chipbtn party-react" type="button" data-e="❤️">❤️</button>
+        </div>
+        <div class="party-chat-wrap">
+          <input id="partyChatInput" type="text" placeholder="Message party…" maxlength="240" />
+          <button class="chipbtn on" id="partyChatSend" type="button">Send</button>
+        </div>
+      </div>
+
+      <!-- Upload Status Bar -->
+      <div class="upload-bar" id="uploadStatusBar" role="status" aria-live="polite" hidden>
+        <div class="upload-bar-head">
+          <div class="upload-bar-info">
+            <span class="upload-indicator" id="uploadIndicator"></span>
+            <span class="upload-title" id="uploadTitle">Uploading…</span>
+            <span class="upload-count" id="uploadCount"></span>
+          </div>
+          <div class="upload-bar-right">
+            <span class="upload-pct" id="uploadPct">0%</span>
+            <button class="chipbtn upload-ctrl" id="uploadCancelBtn" type="button">Cancel</button>
+            <button class="chipbtn upload-ctrl" id="uploadDismissBtn" type="button" hidden>Dismiss</button>
+          </div>
+        </div>
+        <div class="upload-progress-track">
+          <div class="upload-progress-fill" id="uploadProgressFill"></div>
+        </div>
+        <div class="upload-detail" id="uploadDetail"></div>
+      </div>
+
+      <div id="playlistDrawer" class="note app-drawer" hidden></div>
+      <div id="inboxDrawer" class="note app-drawer" hidden></div>
+      <div class="tabs folder-rail" id="folderTabs" hidden></div>
     </div>
-    <div class="tabs" id="kindTabs" hidden>
-      <button class="chipbtn on" data-k="v">Videos</button><button class="chipbtn" data-k="a">Music</button><button class="chipbtn" data-k="i">Photos</button>
-    </div>
-    <div class="tabs" id="casterExtrasBar">
-      <button class="chipbtn" id="btnPlaylists" type="button">Playlists</button>
-      <button class="chipbtn" id="btnWatchParty" type="button">Watch Party: Off</button>
-      <button class="chipbtn" id="btnWatchPartyLock" type="button" hidden>Host Lock: Off</button>
-      <span id="partyReactBar" hidden style="display:inline-flex;gap:4px;align-items:center">
-        <button class="chipbtn party-react" type="button" data-e="🔥">🔥</button>
-        <button class="chipbtn party-react" type="button" data-e="😂">😂</button>
-        <button class="chipbtn party-react" type="button" data-e="😮">😮</button>
-        <button class="chipbtn party-react" type="button" data-e="❤️">❤️</button>
-        <input id="partyChatInput" type="text" placeholder="Chat…" maxlength="240" style="width:140px;padding:4px 8px;border-radius:12px;border:1px solid #334155;background:#0f172a;color:#f8fafc;font-size:12px" />
-        <button class="chipbtn" id="partyChatSend" type="button">Send</button>
-      </span>
-      <button class="chipbtn" id="btnLiveMirror" type="button">Live Mirror</button>
-      <button class="chipbtn" id="btnUploadPhone" type="button">Upload to phone</button>
-      <button class="chipbtn" id="btnDownloadZip" type="button">Download .zip</button>
-      <button class="chipbtn" id="btnPcApp" type="button" hidden>PC App</button>
-      <input type="file" id="uploadFileInput" multiple hidden />
-      <button class="chipbtn" id="btnSlideshow" type="button" hidden>Slideshow</button>
-      <select id="qualitySelect" class="chipbtn" aria-label="Video quality" title="Video quality">
-        <option value="0">Quality: Original</option>
-        <option value="1080">1080p</option>
-        <option value="720">720p</option>
-        <option value="480">480p</option>
-      </select>
-    </div>
-    <div id="playlistDrawer" class="note" hidden style="padding:14px;border-radius:16px;background:rgba(17,21,34,.85);border:1px solid rgba(255,255,255,.10);margin:6px 0 14px"></div>
-    <div class="tabs" id="folderTabs" hidden></div>
+
     <p class="note" id="videoStatus" aria-live="polite"></p>
     <h3 class="section" id="continueHeading" hidden>Continue watching</h3>
     <div class="strip" id="continue" hidden></div>
@@ -135,8 +188,8 @@
 
 <div id="player">
   <video id="video" playsinline></video>
+  <canvas id="audioViz" hidden style="position:absolute;inset:0;width:100%;height:40%;top:30%;pointer-events:none;opacity:0.85"></canvas>
   <img id="photo" alt="" hidden>
-  <input type="file" id="subsFile" accept=".srt,.vtt,text/vtt" hidden>
   <div class="buffering" id="buffering" hidden></div>
   <div id="ytCenterFlash" aria-hidden="true"></div>
   <div class="yt-ripple left" id="ytRippleLeft" aria-hidden="true">« 10s</div>
@@ -148,7 +201,7 @@
     <div class="player-top">
       <button class="yt-btn pill" id="close" aria-label="Back">← Back</button>
       <span id="playerTitle"></span>
-        </div>
+    </div>
     <div class="player-bottom">
       <div class="seek" id="seek" tabindex="0" role="slider" aria-label="Seek">
         <div class="seek-buf" id="seekBuf"></div>
@@ -180,17 +233,22 @@
   <div id="settingsMenu" hidden>
     <button class="sm-row" id="smSpeed"><span>Playback speed</span><span class="sm-val" id="smSpeedVal">Normal</span></button>
     <button class="sm-row" id="smAudioTrack" hidden><span>Audio track</span><span class="sm-val" id="smAudioTrackVal">Default</span></button>
+    <button class="sm-row" id="smSubTrack" hidden><span>Subtitle track</span><span class="sm-val" id="smSubTrackVal">Default</span></button>
     <button class="sm-row" id="smSubSize" hidden><span>Subtitle size</span><span class="sm-val" id="smSubSizeVal">Medium</span></button>
     <button class="sm-row" id="smSubOffset" hidden><span>Subtitle sync</span><span class="sm-val" id="smSubOffsetVal">0.0s</span></button>
+    <button class="sm-row" id="smSleep"><span>Sleep timer</span><span class="sm-val" id="smSleepVal">Off</span></button>
+    <button class="sm-row" id="smAbLoop"><span>A–B loop</span><span class="sm-val" id="smAbLoopVal">Off</span></button>
+    <button class="sm-row" id="smViz"><span>Sound bars</span><span class="sm-val" id="smVizVal">Off</span></button>
+    <button class="sm-row" id="smCrossfade"><span>Smooth fade</span><span class="sm-val" id="smCrossfadeVal">Off</span></button>
     <div class="sm-sep" id="smDlSep" hidden></div>
     <a class="sm-row" id="downloadBtn" download hidden><span>Download video</span><span class="sm-val">↓</span></a>
   </div>
   <div id="queuePanel" hidden>
-    <div id="queueHeader"><span>Queue</span><button class="yt-btn" id="closeQueue" aria-label="Close queue">✕</button></div>
+    <div id="queueHeader"><span>Queue</span><div style="display:flex;gap:6px;align-items:center"><button class="yt-btn" id="repeatQueue" aria-label="Repeat mode" title="Repeat mode" style="font-size:11px;font-weight:700">Repeat: Off</button><button class="yt-btn" id="closeQueue" aria-label="Close queue">✕</button></div></div>
     <div id="queueList"></div>
   </div>
 </div>
 
-  <script src="caster.js" defer></script>
+<script src="caster.js" defer></script>
 </body>
 </html>

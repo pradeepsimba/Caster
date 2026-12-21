@@ -134,6 +134,7 @@ fun ServerDashboardPane(modifier: Modifier = Modifier) {
     var running by remember { mutableStateOf(false) }
     var deployRunning by remember { mutableStateOf(false) }
     var showRaw by remember { mutableStateOf(false) }
+    var presetJob by remember { mutableStateOf<Job?>(null) }
 
     BackHandler(enabled = selectedPreset != null && !running && !deployRunning) {
         selectedPreset = null
@@ -142,21 +143,26 @@ fun ServerDashboardPane(modifier: Modifier = Modifier) {
     }
 
     fun runPreset(preset: QuickPreset) {
-        scope.launch {
+        presetJob?.cancel()
+        presetJob = scope.launch {
             selectedPreset = preset
             running = true
             errorMessage = null
-            val res = SshSession.execCommand(
-                preset.command,
-                timeoutMs = if (preset == QuickPreset.DOCKER) 25_000 else 10_000,
-            )
-            res.onSuccess {
-                rawOutput = it
-            }.onFailure {
-                errorMessage = it.message ?: "Command failed"
-                rawOutput = ""
+            try {
+                val res = SshSession.execCommand(
+                    preset.command,
+                    timeoutMs = if (preset == QuickPreset.DOCKER) 25_000 else 10_000,
+                )
+                res.onSuccess {
+                    rawOutput = it
+                }.onFailure {
+                    if (it is CancellationException) throw it
+                    errorMessage = it.message ?: "Command failed"
+                    rawOutput = ""
+                }
+            } finally {
+                running = false
             }
-            running = false
         }
     }
 
@@ -179,8 +185,10 @@ fun ServerDashboardPane(modifier: Modifier = Modifier) {
                 val accent = presetAccent(preset)
                 Surface(
                     onClick = {
-                        if (!running && !deployRunning) {
+                        if (!deployRunning) {
                             if (preset == QuickPreset.DEPLOY) {
+                                presetJob?.cancel()
+                                running = false
                                 selectedPreset = QuickPreset.DEPLOY
                                 errorMessage = null
                             } else {
@@ -1264,7 +1272,7 @@ internal fun buildSingleDockerRefreshCommand(containerName: String): String {
     return "D=\$(mktemp -d 2>/dev/null || { mkdir -p /tmp/.caster_dk_\$\$ && echo /tmp/.caster_dk_\$\$; }); " +
         "docker ps -a --filter name=$quoted --format '{{.Names}}\\t{{.Image}}\\t{{.Status}}\\t{{.State}}\\t{{.Ports}}\\t\\t{{.ID}}' >\"\$D/ps\" 2>&1 & " +
         "docker stats --no-stream --format '{{.Name}}\\t{{.CPUPerc}}\\t{{.MemUsage}}\\t{{.MemPerc}}\\t{{.NetIO}}\\t{{.BlockIO}}\\t{{.PIDs}}' $quoted >\"\$D/stats\" 2>/dev/null & " +
-        "(printf -- '---CONTAINER:%s---\\n' $quoted; (docker exec -e COLUMNS=512 $quoted sh -c 'top -H -b -n 1 2>/dev/null || top -b -n 1 2>/dev/null' 2>/dev/null || docker exec $quoted top -H -b -n 1 2>/dev/null) | head -n 30) >\"\$D/top\" & " +
+        "(printf -- '---CONTAINER:%s---\\n' $quoted; (docker exec -e COLUMNS=512 $quoted sh -c 'top -H -b -n 1 2>/dev/null || top -b -n 1 2>/dev/null' 2>/dev/null || docker exec $quoted top -H -b -n 1 2>/dev/null || docker top $quoted -eo pid,user,pcpu,pmem,args 2>/dev/null || docker top $quoted 2>/dev/null) | head -n 30) >\"\$D/top\" & " +
         "wait; echo \"===PS===\"; cat \"\$D/ps\" 2>/dev/null; " +
         "echo \"===STATS===\"; cat \"\$D/stats\" 2>/dev/null; " +
         "echo \"===TOP===\"; cat \"\$D/top\" 2>/dev/null; rm -rf \"\$D\""
@@ -1857,7 +1865,7 @@ private fun DockerContainerCard(
                 }
             }
 
-            // Top 5 High-Usage Processes from `top -H`
+            // Top 3 High-Usage Processes from `top -H`
             if (isUp && container.topProcesses.isNotEmpty()) {
                 DockerTopProcessesPanel(container.topProcesses)
             }
@@ -1953,12 +1961,12 @@ private fun DockerTopProcessesPanel(processes: List<QuickDockerProcess>) {
     Surface(
         shape = RoundedCornerShape(12.dp),
         color = QuickBg.copy(alpha = 0.9f),
-        border = BorderStroke(1.dp, QuickAccent.copy(alpha = 0.24f)),
+        border = BorderStroke(1.dp, QuickAccent.copy(alpha = 0.22f)),
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(
-            modifier = Modifier.padding(11.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(7.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1972,7 +1980,7 @@ private fun DockerTopProcessesPanel(processes: List<QuickDockerProcess>) {
                     Surface(
                         shape = RoundedCornerShape(5.dp),
                         color = QuickAccent.copy(alpha = 0.16f),
-                        border = BorderStroke(1.dp, QuickAccent.copy(alpha = 0.4f)),
+                        border = BorderStroke(1.dp, QuickAccent.copy(alpha = 0.35f)),
                     ) {
                         Text(
                             text = "TOP ${processes.size}",
@@ -1983,14 +1991,14 @@ private fun DockerTopProcessesPanel(processes: List<QuickDockerProcess>) {
                         )
                     }
                     Text(
-                        text = "Processes (top -H)",
+                        text = "Processes",
                         color = QuickText,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold,
                     )
                 }
                 Text(
-                    text = "CPU ↓",
+                    text = "CPU · MEM",
                     color = QuickMuted,
                     fontSize = 10.sp,
                     fontFamily = FontFamily.Monospace,
@@ -2000,109 +2008,67 @@ private fun DockerTopProcessesPanel(processes: List<QuickDockerProcess>) {
             processes.forEachIndexed { index, proc ->
                 val cpuColor = usageColor(proc.cpuPercent.roundToInt())
                 val rankColor = if (index == 0 && proc.cpuPercent >= 25f) cpuColor else QuickMuted
-                val relFraction = (proc.cpuPercent / maxCpu).coerceIn(0.03f, 1f)
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = QuickChipBg.copy(alpha = 0.65f),
-                    modifier = Modifier.fillMaxWidth(),
+                val relFraction = (proc.cpuPercent / maxCpu).coerceIn(0.04f, 1f)
+                val displayName = remember(proc.command) { formatDockerProcessName(proc.command) }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(QuickChipBg.copy(alpha = 0.55f))
+                        .padding(horizontal = 9.dp, vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
-                    Column(
-                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 7.dp),
-                        verticalArrangement = Arrangement.spacedBy(5.dp),
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Row(
-                                modifier = Modifier.weight(1f),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    text = "#${index + 1}",
-                                    color = rankColor,
-                                    fontSize = 10.sp,
-                                    fontFamily = FontFamily.Monospace,
-                                    fontWeight = FontWeight.Bold,
-                                )
-                                Text(
-                                    text = proc.command,
-                                    color = Color.White,
-                                    fontSize = 11.sp,
-                                    fontFamily = FontFamily.Monospace,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f),
-                                )
-                            }
-                            Spacer(Modifier.width(6.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                StatusBadge(
-                                    text = "${String.format(Locale.US, "%.1f", proc.cpuPercent)}%",
-                                    color = cpuColor,
-                                )
-                                proc.memPercent?.let { mem ->
-                                    StatusBadge(
-                                        text = "${String.format(Locale.US, "%.1f", mem)}%M",
-                                        color = QuickAccent,
-                                    )
-                                }
-                            }
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                text = "PID ${proc.pid}",
-                                color = QuickMuted,
+                                text = "#${index + 1}",
+                                color = rankColor,
                                 fontSize = 10.sp,
                                 fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.Bold,
                             )
-                            if (proc.user.isNotBlank()) {
-                                Text(
-                                    text = proc.user,
-                                    color = QuickMuted,
-                                    fontSize = 10.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            if (proc.state.isNotBlank()) {
-                                Text(
-                                    text = proc.state,
-                                    color = if (proc.state.startsWith("R", ignoreCase = true)) {
-                                        Color(0xFF86EFAC)
-                                    } else {
-                                        QuickMuted
-                                    },
-                                    fontSize = 10.sp,
-                                    fontFamily = FontFamily.Monospace,
-                                )
-                            }
-                            if (proc.resMem.isNotBlank()) {
-                                Text(
-                                    text = "RES ${proc.resMem}",
-                                    color = QuickMuted,
-                                    fontSize = 10.sp,
-                                    fontFamily = FontFamily.Monospace,
+                            Text(
+                                text = displayName.ifEmpty { proc.command },
+                                color = Color.White,
+                                fontSize = 11.5.sp,
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                        Spacer(Modifier.width(6.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            StatusBadge(
+                                text = "${String.format(Locale.US, "%.1f", proc.cpuPercent)}%",
+                                color = cpuColor,
+                            )
+                            proc.memPercent?.takeIf { it >= 0.1f }?.let { mem ->
+                                StatusBadge(
+                                    text = "${String.format(Locale.US, "%.1f", mem)}%M",
+                                    color = QuickAccent,
                                 )
                             }
                         }
-                        LinearProgressIndicator(
-                            progress = { relFraction },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(3.dp)
-                                .clip(RoundedCornerShape(2.dp)),
-                            color = cpuColor,
-                            trackColor = QuickBg,
-                        )
                     }
+                    LinearProgressIndicator(
+                        progress = { relFraction },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(2.5.dp)
+                            .clip(RoundedCornerShape(2.dp)),
+                        color = cpuColor,
+                        trackColor = QuickBg,
+                    )
                 }
             }
         }

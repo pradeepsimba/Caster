@@ -123,6 +123,8 @@ import mano.algo.caster.remote.TelnetSession
 import mano.algo.caster.remote.VncSession
 import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private enum class AppTab(val label: String) {
@@ -269,18 +271,20 @@ fun CasterApp() {
         }
         PinLock.leftAt = 0L
     }
-    // Load preferences, encrypted stores, and system Wi-Fi callback off the main thread for instant cold start.
+    // Load preferences, encrypted stores, and system Wi-Fi callback concurrently off the main thread for faster cold start.
     LaunchedEffect(context) {
         withContext(Dispatchers.IO) {
-            ShareSettings.init(context)
-            PairingManager.init(context)
-            TvRemote.init(context)
-            ResumeStore.init(context)
-            WatchLog.init(context)
-            ConnectionStore.init(context)
-            mano.algo.caster.server.PlaylistStore.init(context)
-            mano.algo.caster.tv.TvMacroStore.init(context)
-            WifiWatcher.refresh(context)
+            coroutineScope {
+                launch { ShareSettings.init(context) }
+                launch { PairingManager.init(context) }
+                launch { TvRemote.init(context) }
+                launch { ResumeStore.init(context) }
+                launch { WatchLog.init(context) }
+                launch { ConnectionStore.init(context) }
+                launch { mano.algo.caster.server.PlaylistStore.init(context) }
+                launch { mano.algo.caster.tv.TvMacroStore.init(context) }
+                launch { WifiWatcher.refresh(context) }
+            }
         }
     }
 
@@ -429,8 +433,8 @@ fun CasterApp() {
     // Notification dropdown is opened only when the user clicks the notification icon.
     var showAlertsMenu by remember { mutableStateOf(false) }
 
-    // Locked: nothing of the app shows until the PIN is typed.
-    if (pinSet && !unlocked) {
+    // Locked: when "Connect-only" is off, block the entire app until unlocked.
+    if (pinSet && !unlocked && !PinLock.isConnectOnly(context)) {
         FullScreenPage { LockScreen(attempt = { PinLock.attempt(context, it) }, onUnlocked = { PinLock.unlocked = true; unlocked = true }) }
         return
     }
@@ -925,33 +929,37 @@ fun CasterApp() {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(scheme.background)
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(scheme.primary.copy(alpha = 0.14f), scheme.background),
+                            ),
+                        )
                         .windowInsetsPadding(
                             WindowInsets.statusBars.union(
                                 WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal),
                             ),
                         )
-                        .padding(start = 20.dp, end = 16.dp, top = 10.dp, bottom = 8.dp),
+                        .padding(start = 20.dp, end = 16.dp, top = 12.dp, bottom = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(34.dp)
-                            .clip(RoundedCornerShape(11.dp))
-                            .background(Brush.linearGradient(listOf(Indigo40, WebDavCyan))),
+                            .size(38.dp)
+                            .clip(RoundedCornerShape(13.dp))
+                            .background(Brush.linearGradient(listOf(scheme.primary, WebDavCyan))),
                         contentAlignment = Alignment.Center,
                     ) {
                         Image(
                             painter = painterResource(R.drawable.ic_caster_logo),
                             contentDescription = null,
-                            modifier = Modifier.size(20.dp),
+                            modifier = Modifier.size(22.dp),
                         )
                     }
                     Text(
                         "Caster",
                         style = MaterialTheme.typography.headlineSmall,
-                        fontWeight = FontWeight.Bold,
+                        fontWeight = FontWeight.ExtraBold,
                         modifier = Modifier.weight(1f),
                     )
                     val alerts = remember(notificationsOn, localNetworkOk) {
@@ -1109,8 +1117,8 @@ fun CasterApp() {
                         .padding(horizontal = 24.dp, vertical = 10.dp),
                 ) {
                     Surface(
-                        shape = RoundedCornerShape(18.dp),
-                        color = scheme.surfaceContainerHigh.copy(alpha = 0.96f),
+                        shape = RoundedCornerShape(30.dp),
+                        color = scheme.surfaceContainerHigh.copy(alpha = 0.97f),
                         border = BorderStroke(
                             1.dp,
                             Brush.horizontalGradient(
@@ -1120,11 +1128,11 @@ fun CasterApp() {
                                 ),
                             ),
                         ),
-                        shadowElevation = 18.dp,
-                        modifier = Modifier.fillMaxWidth().height(54.dp),
+                        shadowElevation = 24.dp,
+                        modifier = Modifier.fillMaxWidth().height(62.dp),
                     ) {
                         Row(
-                            modifier = Modifier.fillMaxSize().padding(horizontal = 6.dp),
+                            modifier = Modifier.fillMaxSize().padding(horizontal = 7.dp),
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -1150,11 +1158,11 @@ fun CasterApp() {
                                 Box(
                                     modifier = Modifier
                                         .weight(if (selected) 1.45f else 1f)
-                                        .height(40.dp)
-                                        .clip(RoundedCornerShape(13.dp))
+                                        .height(46.dp)
+                                        .clip(RoundedCornerShape(23.dp))
                                         .then(
                                             if (selected) {
-                                                Modifier.background(Brush.horizontalGradient(listOf(Indigo40, WebDavCyan)))
+                                                Modifier.background(Brush.horizontalGradient(listOf(scheme.primary, WebDavCyan)))
                                             } else Modifier,
                                         )
                                         .clickable {
@@ -1210,7 +1218,10 @@ fun CasterApp() {
             state = pagerState,
             userScrollEnabled = !fullScreenSession,
             verticalAlignment = Alignment.Top,
-            modifier = Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding),
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .consumeWindowInsets(padding),
         ) { page ->
             when (AppTab.entries[page]) {
                 AppTab.SHARE -> HomeScreen(
@@ -1263,7 +1274,10 @@ fun CasterApp() {
                     onLimitScreen = { limitFor = it.clientId },
                 )
 
-                AppTab.REMOTE -> Column(modifier = Modifier.fillMaxSize()) {
+                // The remote keeps its original look (palette, shapes, type); the rest of the app uses the Aurora style.
+                AppTab.REMOTE -> mano.algo.caster.ui.theme.CasterTheme(legacy = true) {
+                  Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                  Column(modifier = Modifier.fillMaxSize()) {
                     LaunchedEffect(activeTab) {
                         if (activeTab == AppTab.REMOTE) {
                             if (BluetoothHidController.hasConnectPermission(context)) {
@@ -1331,11 +1345,20 @@ fun CasterApp() {
                             modifier = Modifier.weight(1f).imePadding(),
                         )
                     }
+                  }
+                  }
                 }
 
-                AppTab.CONNECT -> ConnectionsScreen(
-                    onBack = null,
-                )
+                AppTab.CONNECT -> {
+                    if (pinSet && !unlocked && PinLock.isConnectOnly(context)) {
+                        LockScreen(
+                            attempt = { PinLock.attempt(context, it) },
+                            onUnlocked = { PinLock.unlocked = true; unlocked = true },
+                        )
+                    } else {
+                        ConnectionsScreen(onBack = null)
+                    }
+                }
 
                 AppTab.TOOLS -> ToolsScreen(
                     onOpenSettings = { showSettings = true },

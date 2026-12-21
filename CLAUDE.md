@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-Caster: an Android app (Kotlin, Jetpack Compose, Material 3; package `mano.algo.caster`, minSdk 24, targetSdk 37, single `:app` module) that shares the phone's videos over the local Wi-Fi. A browser or TV opens the phone's address, asks to pair, and the phone owner approves it. It also casts to Chromecast and works as a remote for Fire TV, Android TV, Samsung, LG and ADB-enabled TVs.
+Caster: an Android app (Kotlin, Jetpack Compose, Material 3; package `mano.algo.caster`, minSdk 26, targetSdk 37, single `:app` module) that shares the phone's videos over the local Wi-Fi. A browser or TV opens the phone's address, asks to pair, and the phone owner approves it. It also casts to Chromecast and works as a remote for Fire TV, Android TV, Samsung, LG and ADB-enabled TVs.
 
 ## Commands
 

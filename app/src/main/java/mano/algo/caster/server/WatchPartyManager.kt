@@ -67,17 +67,47 @@ object WatchPartyManager {
     private val _state = MutableStateFlow(WatchPartyState())
     val state: StateFlow<WatchPartyState> = _state.asStateFlow()
 
+    private val updateLock = Object()
+    @Volatile private var version = 0L
+
+    private fun publish(next: WatchPartyState) {
+        synchronized(updateLock) {
+            _state.value = next
+            version++
+            updateLock.notifyAll()
+        }
+    }
+
+    /** Blocks until the party state changes from [lastVersion] or [timeoutMs] elapses. */
+    fun waitForUpdate(lastVersion: Long, timeoutMs: Long, stillOpen: () -> Boolean): Pair<Long, WatchPartyState> {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        synchronized(updateLock) {
+            while (version == lastVersion && stillOpen()) {
+                val remain = deadline - System.currentTimeMillis()
+                if (remain <= 0L) break
+                try {
+                    updateLock.wait(minOf(remain, 1_000L))
+                } catch (_: InterruptedException) {
+                    break
+                }
+            }
+            return version to _state.value
+        }
+    }
+
     fun start(mediaId: Long, kind: String, mediaName: String, hostLabel: String, positionSec: Double = 0.0, hostLocked: Boolean = false) {
-        _state.value = WatchPartyState(
-            active = true,
-            mediaId = mediaId,
-            kind = kind,
-            mediaName = mediaName,
-            positionSec = positionSec.coerceAtLeast(0.0),
-            playing = true,
-            hostLabel = hostLabel,
-            hostLocked = hostLocked,
-            updatedAtMs = System.currentTimeMillis(),
+        publish(
+            WatchPartyState(
+                active = true,
+                mediaId = mediaId,
+                kind = kind,
+                mediaName = mediaName,
+                positionSec = positionSec.coerceAtLeast(0.0),
+                playing = true,
+                hostLabel = hostLabel,
+                hostLocked = hostLocked,
+                updatedAtMs = System.currentTimeMillis(),
+            ),
         )
     }
 
@@ -91,10 +121,12 @@ object WatchPartyManager {
         val current = _state.value
         if (!current.active) return false
         if (current.hostLocked && !canControl(current, callerLabel)) return false
-        _state.value = current.copy(
-            hostLocked = locked,
-            hostLabel = if (locked) callerLabel else current.hostLabel,
-            updatedAtMs = System.currentTimeMillis(),
+        publish(
+            current.copy(
+                hostLocked = locked,
+                hostLabel = if (locked) callerLabel else current.hostLabel,
+                updatedAtMs = System.currentTimeMillis(),
+            ),
         )
         return true
     }
@@ -109,15 +141,17 @@ object WatchPartyManager {
     ): Boolean {
         val current = _state.value
         if (current.active && !canControl(current, hostLabel)) return false
-        _state.value = current.copy(
-            active = true,
-            mediaId = mediaId ?: current.mediaId,
-            kind = kind ?: current.kind,
-            mediaName = mediaName ?: current.mediaName,
-            positionSec = positionSec.coerceAtLeast(0.0),
-            playing = playing,
-            hostLabel = if (current.hostLocked) current.hostLabel else (hostLabel ?: current.hostLabel),
-            updatedAtMs = System.currentTimeMillis(),
+        publish(
+            current.copy(
+                active = true,
+                mediaId = mediaId ?: current.mediaId,
+                kind = kind ?: current.kind,
+                mediaName = mediaName ?: current.mediaName,
+                positionSec = positionSec.coerceAtLeast(0.0),
+                playing = playing,
+                hostLabel = if (current.hostLocked) current.hostLabel else (hostLabel ?: current.hostLabel),
+                updatedAtMs = System.currentTimeMillis(),
+            ),
         )
         return true
     }
@@ -128,10 +162,12 @@ object WatchPartyManager {
         val current = _state.value
         val clean = emoji.trim().take(8)
         if (!current.active || clean.isEmpty()) return false
-        _state.value = current.copy(
-            lastReaction = clean,
-            reactionBy = byLabel,
-            reactionAtMs = System.currentTimeMillis(),
+        publish(
+            current.copy(
+                lastReaction = clean,
+                reactionBy = byLabel,
+                reactionAtMs = System.currentTimeMillis(),
+            ),
         )
         return true
     }
@@ -147,14 +183,14 @@ object WatchPartyManager {
             atMs = System.currentTimeMillis(),
         )
         val updated = (current.chat + msg).takeLast(50)
-        _state.value = current.copy(chat = updated)
+        publish(current.copy(chat = updated))
         return true
     }
 
     fun stop(callerLabel: String = "Phone"): Boolean {
         val current = _state.value
         if (current.active && !canControl(current, callerLabel)) return false
-        _state.value = WatchPartyState()
+        publish(WatchPartyState())
         return true
     }
 }

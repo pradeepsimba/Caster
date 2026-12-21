@@ -26,7 +26,6 @@ import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
-import fi.iki.elonen.NanoHTTPD
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -103,6 +102,7 @@ class MediaServerService : Service() {
     private var boundRequestedName = ""
     private var boundUseHttps = false
     private var mdns: MdnsResponder? = null
+    private var nsd: NsdAdvertiser? = null
     private var upnp: UpnpServer? = null
 
     private var wakeLock: PowerManager.WakeLock? = null
@@ -122,6 +122,7 @@ class MediaServerService : Service() {
         WatchLog.init(this)
         PairingManager.reset()
         ShareSettings.init(this)
+        ShareSchedule.init(this)
         createNotificationChannel()
         watchPairingRequests()
         watchMediaPlayback()
@@ -289,13 +290,8 @@ class MediaServerService : Service() {
             val candidates = (wanted..minOf(wanted + PORT_FALLBACKS, ShareSettings.MAX_PORT)) + 0
             for (candidatePort in candidates) {
                 val candidate = LocalMediaServer(this@MediaServerService, host, candidatePort)
-                if (useHttps) {
-                    runCatching {
-                        candidate.makeSecure(mano.algo.caster.security.SelfSignedCert.sslServerSocketFactory(), null)
-                    }.onFailure { Log.w(TAG, "HTTPS setup failed, falling back to HTTP", it) }
-                }
                 try {
-                    candidate.start(NanoHTTPD.SOCKET_READ_TIMEOUT, false)
+                    candidate.start(useHttps)
                 } catch (e: IOException) {
                     Log.w(TAG, "Port $candidatePort unavailable on $host", e)
                     continue
@@ -307,6 +303,7 @@ class MediaServerService : Service() {
                 boundRequestedName = wantedName
                 boundUseHttps = useHttps
                 val name = startMdns(ip!!, wantedName)
+                nsd = NsdAdvertiser(this@MediaServerService).also { it.start(wantedName, port) }
                 upnp?.stop()
                 upnp = runCatching {
                     UpnpServer(ip, port, ShareSettings.instanceId).also { it.start() }
@@ -332,15 +329,18 @@ class MediaServerService : Service() {
     private fun stopServerLocked(async: Boolean = false) {
         val oldMdns = mdns
         mdns = null
+        val oldNsd = nsd
+        nsd = null
         val oldUpnp = upnp
         upnp = null
         val oldServer = server
         server = null
         boundHost = null
         boundUseHttps = false
-        if (oldMdns == null && oldUpnp == null && oldServer == null) return
+        if (oldMdns == null && oldNsd == null && oldUpnp == null && oldServer == null) return
         val closeAll = {
             runCatching { oldMdns?.stop() }
+            runCatching { oldNsd?.stop() }
             runCatching { oldUpnp?.stop() }
             runCatching { oldServer?.stop() }
             Unit

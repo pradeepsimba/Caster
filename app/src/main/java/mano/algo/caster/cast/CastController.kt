@@ -120,6 +120,8 @@ object CastController {
     @Volatile private var userStopping = false
     @Volatile private var autoReconnectAttempts = 0
     private const val MAX_AUTO_RECONNECT = 3
+    @Volatile private var transcodeFallbackId: Long? = null
+    @Volatile private var transcodeFallbackStage: Int = 0 // 0=auto, 1=transcode original, 2=transcode 1080p
 
     private var appContext: Context? = null
     private var router: MediaRouter? = null
@@ -251,6 +253,17 @@ object CastController {
         val status = c.mediaStatus
         val failed = status?.playerState == MediaStatus.PLAYER_STATE_IDLE &&
             status.idleReason == MediaStatus.IDLE_REASON_ERROR
+        val currentItem = _playlist.value.getOrNull(_currentIndex.value)
+        val ctx = appContext
+        if (failed && currentItem != null && currentItem.kind == "v" && ctx != null && lastBaseUrl.isNotBlank()) {
+            val nextStage = if (transcodeFallbackId == currentItem.id) transcodeFallbackStage + 1 else 1
+            if (nextStage <= 2) {
+                transcodeFallbackId = currentItem.id
+                transcodeFallbackStage = nextStage
+                load(ctx, currentItem.id, currentItem.name, lastBaseUrl, currentItem.kind, startPositionSec = null)
+                return
+            }
+        }
         val title = c.mediaInfo?.metadata?.getString(MediaMetadata.KEY_TITLE)
         val isMuted = runCatching { castContext?.sessionManager?.currentCastSession?.isMute }.getOrNull() ?: _state.value.muted
         val posSec = (c.approximateStreamPosition / 1000L).toInt().coerceAtLeast(0)
@@ -344,18 +357,57 @@ object CastController {
             else -> Triple(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, "video/mp4", MediaMetadata.MEDIA_TYPE_MOVIE)
         }
         val uri = ContentUris.withAppendedId(contentUri, id)
-        val mime = runCatching { context.contentResolver.getType(uri) }.getOrNull() ?: fallbackMime
-        val subUrl = if (kind == "v" && runCatching { SubtitleFinder.find(context, uri) }.getOrNull() != null) {
-            baseUrl + "api/sub/" + id + query
-        } else null
+        val rawMime = runCatching { context.contentResolver.getType(uri) }.getOrNull() ?: fallbackMime
+        val stage = if (kind == "v" && transcodeFallbackId == id) transcodeFallbackStage else 0
+        val needsTranscode = kind == "v" && (stage > 0 || needsTranscodeForCast(context, uri, rawMime))
+        val mime = if (needsTranscode) "video/mp4" else rawMime
+        val videoQuery = when {
+            stage >= 2 -> "$query&transcode=1&q=1080"
+            needsTranscode -> "$query&transcode=1"
+            else -> query
+        }
+        val hasSub = kind == "v" && (
+            runCatching { SubtitleFinder.find(context, uri) }.getOrNull() != null ||
+                SubtitleFinder.hasEmbeddedSubtitle(context, uri)
+            )
+        val subUrl = if (hasSub) baseUrl + "api/sub/" + id + query else null
         return ResolvedMedia(
-            contentUrl = baseUrl + "video/" + id + query,
+            contentUrl = baseUrl + "video/" + id + videoQuery,
             thumbUrl = baseUrl + "api/thumb/" + id + query,
             mime = mime,
             metadataType = metadataType,
             title = name,
             subtitleUrl = subUrl,
         )
+    }
+
+    /** Returns true if the container or its codecs aren't universally supported for direct Chromecast playback. */
+    private fun needsTranscodeForCast(context: Context, uri: Uri, rawMime: String): Boolean {
+        if (rawMime !in setOf("video/mp4", "video/webm")) return true
+        val extractor = android.media.MediaExtractor()
+        return try {
+            extractor.setDataSource(context, uri, null)
+            val okVideo = if (rawMime == "video/webm") {
+                setOf("video/x-vnd.on2.vp8", "video/x-vnd.on2.vp9")
+            } else {
+                setOf("video/avc")
+            }
+            val okAudio = if (rawMime == "video/webm") {
+                setOf("audio/vorbis", "audio/opus")
+            } else {
+                setOf("audio/mp4a-latm", "audio/mpeg")
+            }
+            for (i in 0 until extractor.trackCount) {
+                val trackMime = extractor.getTrackFormat(i).getString(android.media.MediaFormat.KEY_MIME) ?: continue
+                if (trackMime.startsWith("video/") && trackMime !in okVideo) return true
+                if (trackMime.startsWith("audio/") && trackMime !in okAudio) return true
+            }
+            false
+        } catch (_: Exception) {
+            false
+        } finally {
+            runCatching { extractor.release() }
+        }
     }
 
     /** Everything the Chromecast needs to fetch one item: the address (with the pass), a picture, and subtitles when there are any. */
@@ -412,6 +464,10 @@ object CastController {
 
     /** Hands the Chromecast the address of the selected media and starts it (where it was stopped, when that is known). */
     private fun load(context: Context, id: Long, name: String, baseUrl: String, kind: String = "v", startPositionSec: Int? = null) {
+        if (transcodeFallbackId != id) {
+            transcodeFallbackId = null
+            transcodeFallbackStage = 0
+        }
         val direct = directSession
         if (client == null && direct == null) return
         val token = PairingManager.issueLocal(TOKEN_LABEL)
@@ -929,6 +985,12 @@ object CastController {
     /** Seeks to an absolute [positionMs] milliseconds on the active Chromecast stream. */
     fun seekTo(positionMs: Long) {
         val clampedMs = positionMs.coerceAtLeast(0L)
+        MultiCastSync.updateHost(
+            mediaTitle = _state.value.title.orEmpty(),
+            positionMs = clampedMs,
+            playing = _state.value.playing,
+            targetCount = if (_state.value.device != null) 1 else 0,
+        )
         _state.value = _state.value.copy(positionSec = (clampedMs / 1000L).toInt())
         directSession?.let { s ->
             background.launch { runCatching { s.seek(clampedMs / 1000.0) } }

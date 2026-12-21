@@ -22,7 +22,7 @@ android {
 
     defaultConfig {
         applicationId = "mano.algo.caster"
-        minSdk = 24
+        minSdk = 26
         targetSdk = 37
         versionCode = 1
         versionName = "1.0"
@@ -67,7 +67,17 @@ android {
     buildFeatures {
         compose = true
     }
+    testOptions {
+        unitTests.all {
+            // The JDK's G1 collector segfaulted now and then while the Netty-based server tests ran; the serial one is steady.
+            it.jvmArgs("-XX:+UseSerialGC")
+        }
+    }
     packaging {
+        resources {
+            // Netty and Ktor jars each carry these; they are only build metadata.
+            excludes += setOf("META-INF/INDEX.LIST", "META-INF/io.netty.versions.properties", "META-INF/DEPENDENCIES", "META-INF/LICENSE*", "META-INF/NOTICE*")
+        }
         jniLibs {
             keepDebugSymbols += "**/libandroidx.graphics.path.so"
         }
@@ -86,7 +96,8 @@ dependencies {
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.kotlinx.coroutines.android)
-    implementation(libs.nanohttpd)
+    implementation("io.ktor:ktor-server-netty-jvm:3.2.3")
+    implementation("io.ktor:ktor-server-websockets-jvm:3.2.3")
     implementation(libs.zxing.core)
     implementation(libs.androidx.profileinstaller)
     implementation(libs.play.services.cast.framework)
@@ -95,6 +106,7 @@ dependencies {
     implementation(libs.dadb)
     implementation(libs.jsch)
     implementation(libs.smbj)
+    implementation(libs.okhttp)
     testImplementation(libs.junit)
     androidTestImplementation(platform(libs.androidx.compose.bom))
     androidTestImplementation(libs.androidx.compose.ui.test.junit4)

@@ -79,6 +79,7 @@ object SshSession {
 
     private var generation = 0L
     private var jschSession: Session? = null
+    private var activeJumpSession: Session? = null
     private var shellChannel: ChannelShell? = null
     private var shellOut: OutputStream? = null
     private var sftpChannel: ChannelSftp? = null
@@ -122,7 +123,20 @@ object SshSession {
                     jsch.addIdentity(normalizedProfile.id, pem.toByteArray(Charsets.UTF_8), null, pass)
                 }
 
-                val session = jsch.getSession(effectiveUser, normalizedProfile.host, normalizedProfile.port)
+                val ctxJump = ConnectionStore.appContext?.let { SshProxyJump.getForProfile(it, normalizedProfile.id) }
+                val (connectHost, connectPort) = if (ctxJump != null) {
+                    val (_, localPort) = openProxyJumpTunnel(
+                        jsch = jsch,
+                        jumpSpec = ctxJump,
+                        jumpPassword = normalizedProfile.password,
+                        targetHost = normalizedProfile.host,
+                        targetPort = normalizedProfile.port,
+                    )
+                    "127.0.0.1" to localPort
+                } else {
+                    normalizedProfile.host to normalizedProfile.port
+                }
+                val session = jsch.getSession(effectiveUser, connectHost, connectPort)
                 if (normalizedProfile.authMethod == AuthMethod.PASSWORD) {
                     session.setPassword(normalizedProfile.password.toByteArray(Charsets.UTF_8))
                 }
@@ -186,10 +200,34 @@ object SshSession {
         }
     }
 
-    /** Clears the stored TOFU host key for [profile] and reconnects. */
-    fun trustNewHostKey(profile: ConnectionProfile) {
-        ConnectionStore.appContext?.let { SshKnownHosts.removeHost(it, profile.host.trim(), profile.port) }
-        connect(profile)
+    /**
+     * Opens an SSH ProxyJump (bastion) tunnel via [jumpSpec] to [targetHost]:[targetPort].
+     * Returns the connected jump [Session] and the loopback port bound for the target connection.
+     */
+    fun openProxyJumpTunnel(
+        jsch: JSch,
+        jumpSpec: JumpHostSpec,
+        jumpPassword: String,
+        targetHost: String,
+        targetPort: Int,
+        timeoutMs: Int = 10_000,
+    ): Pair<Session, Int> {
+        val jumpUser = jumpSpec.username.ifBlank { "root" }
+        val jumpSession = jsch.getSession(jumpUser, jumpSpec.host, jumpSpec.port)
+        if (jumpPassword.isNotEmpty()) {
+            jumpSession.setPassword(jumpPassword.toByteArray(Charsets.UTF_8))
+        }
+        jumpSession.userInfo = SshUserInfo(password = jumpPassword, passphrase = "")
+        jumpSession.setConfig(
+            Properties().apply {
+                put("StrictHostKeyChecking", if (ConnectionStore.appContext != null) "yes" else "no")
+                put("GSSAPIAuthentication", "no")
+            },
+        )
+        jumpSession.connect(timeoutMs)
+        val localPort = jumpSession.setPortForwardingL(0, targetHost, targetPort)
+        activeJumpSession = jumpSession
+        return jumpSession to localPort
     }
 
     private fun startReader(
@@ -208,6 +246,7 @@ object SshSession {
                     if (read <= 0) break
                     val chunk = String(buf, 0, read)
                     buffer.append(chunk)
+                    SessionLog.append(profile.id, chunk)
                     _terminal.value = buffer.snapshot()
                 }
             } catch (_: Throwable) {
@@ -467,6 +506,7 @@ object SshSession {
                 val tmp = ByteArray(8192)
                 val start = System.currentTimeMillis()
                 val batch = StringBuilder()
+                var pollDelayMs = 2L
                 while (true) {
                     coroutineContext.ensureActive()
                     batch.setLength(0)
@@ -491,7 +531,12 @@ object SshSession {
                         timedOut = true
                         break
                     }
-                    if (!readAny) delay(25)
+                    if (readAny) {
+                        pollDelayMs = 2L
+                    } else {
+                        delay(pollDelayMs)
+                        pollDelayMs = (pollDelayMs * 2).coerceAtMost(15L)
+                    }
                 }
             } finally {
                 runCatching { ch.disconnect() }
@@ -528,6 +573,8 @@ object SshSession {
         runCatching { sftpChannel?.disconnect() }
         sftpChannel = null
         runCatching { jschSession?.disconnect() }
+        runCatching { activeJumpSession?.disconnect() }
+        activeJumpSession = null
         jschSession = null
     }
 

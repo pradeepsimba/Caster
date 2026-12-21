@@ -20,6 +20,7 @@ object PinLock {
     private const val KEY_BLOCKED_ELAPSED = "blocked_elapsed"
     private const val KEY_BLOCKED_BOOT = "blocked_boot"
     private const val KEY_BIOMETRIC = "biometric"
+    private const val KEY_CONNECT_ONLY = "connect_only"
     private const val MAX_WAIT_MS = 5 * 60_000L
     const val MIN_LENGTH = 4
     const val MAX_LENGTH = 8
@@ -124,6 +125,14 @@ object PinLock {
 
     fun setBiometricEnabled(context: Context, enabled: Boolean) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_BIOMETRIC, enabled).apply()
+    }
+
+    /** When true, only the Connect tab requires PIN/biometric unlock while Share/Remote/Tools stay open. */
+    fun isConnectOnly(context: Context): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_CONNECT_ONLY, false)
+
+    fun setConnectOnly(context: Context, connectOnly: Boolean) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_CONNECT_ONLY, connectOnly).apply()
     }
 
     fun canUseBiometric(context: Context): Boolean {
