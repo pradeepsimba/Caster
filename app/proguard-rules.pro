@@ -39,6 +39,10 @@
 -dontwarn org.apache.logging.log4j.spi.ExtendedLogger
 -dontwarn org.apache.logging.log4j.spi.ExtendedLoggerWrapper
 # Netty (under the Ktor server) creates channels by reflection and updates fields through atomic field updaters by name.
+# Keep io.netty.buffer.** intact so R8 does not rewrite AbstractByteBufAllocator / ByteBuf hierarchies into
+# bytecode rejected by ART's verifier (VerifyError / NoClassDefFoundError on ByteBufAllocator at server start).
+-keep class io.netty.buffer.** { *; }
+-dontwarn com.oracle.svm.core.annotate.**
 -keep class io.netty.channel.socket.nio.** { <init>(...); }
 -keep class io.netty.channel.ReflectiveChannelFactory { *; }
 -keepclassmembers class io.netty.** {

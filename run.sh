@@ -49,6 +49,9 @@ done
 
 chmod +x gradlew
 
+APP_ID="mano.algo.caster.debug"
+ACTIVITY_COMPONENT="$APP_ID/mano.algo.caster.MainActivity"
+
 build_and_launch() {
     echo "Building debug APK..."
     ./gradlew :app:assembleDebug || return 1
@@ -72,8 +75,8 @@ build_and_launch() {
         fi
 
         # In case the app was uninstalled for current user but preserved in multi-user / guest profile
-        if [ "$INSTALL_OK" -eq 0 ] && ! adb -s "$SERIAL" shell pm path mano.algo.caster >/dev/null 2>&1; then
-            adb -s "$SERIAL" shell pm install-existing --user current mano.algo.caster >/dev/null 2>&1 || true
+        if [ "$INSTALL_OK" -eq 0 ] && ! adb -s "$SERIAL" shell pm path "$APP_ID" >/dev/null 2>&1; then
+            adb -s "$SERIAL" shell pm install-existing --user current "$APP_ID" >/dev/null 2>&1 || true
         fi
 
         # Clean up temporary APK
@@ -89,14 +92,14 @@ build_and_launch() {
     echo "App successfully installed!"
 
     adb -s "$SERIAL" logcat -c
-    adb -s "$SERIAL" shell am start -n mano.algo.caster/.MainActivity || return 1
+    adb -s "$SERIAL" shell am start -n "$ACTIVITY_COMPONENT" || return 1
 }
 
 tail_logs() {
     # Errors-only log of the app (Ctrl+C stops it). Waits for the app process to start.
     local PID=""
     for i in 1 2 3 4 5 6 7 8 9 10; do
-        PID=$(adb -s "$SERIAL" shell pidof mano.algo.caster | tr -d '\r' | awk '{print $1}')
+        PID=$(adb -s "$SERIAL" shell pidof "$APP_ID" | tr -d '\r' | awk '{print $1}')
         [ -n "$PID" ] && break
         sleep 1
     done
@@ -105,13 +108,13 @@ tail_logs() {
         adb -s "$SERIAL" logcat '*:E'
         return
     fi
-    echo "Errors from mano.algo.caster (pid $PID). Ctrl+C to stop."
+    echo "Errors from $APP_ID (pid $PID). Ctrl+C to stop."
     # If the app is restarted (a crash, or the system ends it), follow the new process too.
     while true; do
         adb -s "$SERIAL" logcat --pid="$PID" '*:E'
         sleep 1
         local NEW
-        NEW=$(adb -s "$SERIAL" shell pidof mano.algo.caster | tr -d '\r' | awk '{print $1}')
+        NEW=$(adb -s "$SERIAL" shell pidof "$APP_ID" | tr -d '\r' | awk '{print $1}')
         [ -z "$NEW" ] && { echo "The app is no longer running."; break; }
         PID="$NEW"
     done

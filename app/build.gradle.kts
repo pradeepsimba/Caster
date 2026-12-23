@@ -54,6 +54,11 @@ android {
     }
 
     buildTypes {
+        debug {
+            // Separate package ID and version label so debug and release can stay installed side by side.
+            applicationIdSuffix = ".debug"
+            versionNameSuffix = "-debug"
+        }
         release {
             // R8: shrinks and optimises code and resources for a smaller, faster-starting release app.
             optimization {
