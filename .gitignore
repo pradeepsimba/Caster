@@ -3,7 +3,7 @@
 .gradle/
 .kotlin/
 build/
-/captures/
+/Android/captures/
 .externalNativeBuild/
 .cxx/
 .idea/
@@ -14,12 +14,12 @@ local.properties
 
 # Prebuilt native output the app build does not link
 # (include/ and lib/*.a are needed by app/src/main/cpp/CMakeLists.txt, so they stay)
-app/src/main/cpp/prebuilt/*/bin/
-app/src/main/cpp/prebuilt/*/objects-*/
-app/src/main/cpp/prebuilt/*/*.a
-app/src/main/cpp/prebuilt/*/lib/*.so
-app/src/main/cpp/prebuilt/*/lib/engines-3/
-app/src/main/cpp/prebuilt/*/lib/ossl-modules/
+Android/app/src/main/cpp/prebuilt/*/bin/
+Android/app/src/main/cpp/prebuilt/*/objects-*/
+Android/app/src/main/cpp/prebuilt/*/*.a
+Android/app/src/main/cpp/prebuilt/*/lib/*.so
+Android/app/src/main/cpp/prebuilt/*/lib/engines-3/
+Android/app/src/main/cpp/prebuilt/*/lib/ossl-modules/
 
 # Python
 __pycache__/
@@ -53,4 +53,3 @@ keystore.properties
 
 # Local tool settings
 .claude/
-/pc-remote/applications/

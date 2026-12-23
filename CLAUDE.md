@@ -6,9 +6,15 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 Caster: an Android app (Kotlin, Jetpack Compose, Material 3; package `mano.algo.caster`, minSdk 26, targetSdk 37, single `:app` module) that shares the phone's videos over the local Wi-Fi. A browser or TV opens the phone's address, asks to pair, and the phone owner approves it. It also casts to Chromecast and works as a remote for Fire TV, Android TV, Samsung, LG and ADB-enabled TVs.
 
+## Repository layout
+
+- `Android/`: the Caster app (everything below, including the Gradle project; run all Gradle commands from this folder).
+- `JavaFX/`: the PC app (Java 25 + JavaFX, native helper `psfe`). Run its Gradle commands from this folder with JDK 25 (`JAVA_HOME`); see `JavaFX/README.md`.
+- `docs/`: the web player, served by GitHub Pages and bundled into the APK assets (`../../docs` from `Android/app`).
+
 ## Commands
 
-Run from the repo root (on Windows use `gradlew` / `gradlew.bat`).
+Run from `Android/` (on Windows use `gradlew` / `gradlew.bat`).
 
 - Unit tests: `./gradlew :app:testDebugUnitTest`
 - One test class / method: `./gradlew :app:testDebugUnitTest --tests "mano.algo.caster.server.PairingManagerTest"` (add `.methodName` for a single test)
@@ -19,7 +25,7 @@ Run from the repo root (on Windows use `gradlew` / `gradlew.bat`).
 
 "Recheck everything" in this project means: re-read the changes, then run unit tests + lint + a debug build.
 
-Release signing reads `keystore.properties` (`storeFile`, `storePassword`, `keyAlias`, `keyPassword`) at the repo root. `app/build.gradle.kts` creates the signing config whenever that file exists, so `assembleRelease` fails with "Keystore file not found" if the key named there is missing. Do not create or alter keys or secrets.
+Release signing reads `keystore.properties` (`storeFile`, `storePassword`, `keyAlias`, `keyPassword`) in `Android/`. `app/build.gradle.kts` creates the signing config whenever that file exists, so `assembleRelease` fails with "Keystore file not found" if the key named there is missing. Do not create or alter keys or secrets.
 
 ## Working rules for this repo
 
@@ -43,7 +49,7 @@ The app is a foreground service running an HTTP server, a Compose UI that contro
 
 **Casting (`cast/`)** — `CastController` wraps the Google Cast SDK + MediaRouter: the Chromecast fetches the file from the phone's server (so casting needs sharing on and the same Wi-Fi). `DlnaRendererClient` discovers UPnP/DLNA `MediaRenderer:1` TVs via SSDP and pushes URLs via `AVTransport:1`. `ShareIntake` handles "share a video to Caster".
 
-**Remote Connections & PC Remote (`remote/`, `pc-remote/`)** — `ConnectionsScreen` supports SSH (`SshSession` with TOFU host-key verification in `SshKnownHosts`, SFTP editor, quick dashboard), RDP (`RdpSession` backed by `FreeRdpNative` / FreeRDP 3 for `arm64-v8a` only with `RdpKnownHosts` TOFU certificate verification, bidirectional `cliprdr` text clipboard sync with Unicode-typing fallback, OpenSL ES `rdpsnd`/`audin` audio, drive redirection, and display resize), VNC (`VncSession`), Telnet (`TelnetSession`), FTP, SMB (`smbj`), and WebDAV. `PcRemoteController` unifies Bluetooth HID, Wi-Fi PC App (`PcWifiController` + `pc-remote/src/caster_pc_remote/` for Windows/Linux/macOS with encrypted `config.json`, `X-Caster-Key` auth, HTTPS support, WebRTC via `webrtc_server.py`, and `/pc-media/list` reverse streaming), and Wi-Fi USB Dongle.
+**Remote Connections & PC Remote (`remote/`)** — `ConnectionsScreen` supports SSH (`SshSession` with TOFU host-key verification in `SshKnownHosts`, SFTP editor, quick dashboard), RDP (`RdpSession` backed by `FreeRdpNative` / FreeRDP 3 for `arm64-v8a` only with `RdpKnownHosts` TOFU certificate verification, bidirectional `cliprdr` text clipboard sync with Unicode-typing fallback, OpenSL ES `rdpsnd`/`audin` audio, drive redirection, and display resize), VNC (`VncSession`), Telnet (`TelnetSession`), FTP, SMB (`smbj`), and WebDAV. `PcRemoteController` unifies Bluetooth HID, Wi-Fi PC App (`PcWifiController` + the Java PC app in `JavaFX/` for Windows/Linux/macOS, `X-Caster-Key` auth), and Wi-Fi USB Dongle. The Java PC app in `JavaFX/` (`PS.caster`) speaks the protocol. Beyond the touchpad, `ui/PcRemoteTools.kt` (`PcToolsCard`) adds tilt-to-move, PC camera view, brightness, blank screen, open link, task manager, app launcher and run-command: phone→PC commands `sys:brightness_up|brightness_down|blank`, `url:`, `app:`, `kill:`, `run:<id>:`; the PC answers on `GET /api/pc-remote/features` (what the phone is looking at) and `POST /api/pc-remote/data` (`PcTools`); the camera reuses the live-view route via `"src":"webcam"` in the screen config.
 
 **UI (`ui/`, `ui/viewmodel/`)** — 4-tab Compose app (`SHARE`, `REMOTE`, `CONNECT`, `TOOLS`) in `CasterApp` (`HomeScreen`, `RemoteScreen`, `PcTouchpadScreen` + `PcTouchpadExtras`, `ConnectionsScreen`, `ToolsScreen`, plus full-screen `SettingsScreen`, `HistoryScreen`, and media pickers). `ui/viewmodel/` contains `PcRemoteViewModel` (wired in `PcTouchpadScreen`), `ConnectionsViewModel` (wired in `ConnectionsScreen` for protocol filter, search query, editor dialog, and delete confirmation), and `ToolsViewModel` (wired in `ToolsScreen` for active tool/host inspection, busy state, and speed-test status). The phone's IP/port/`.local` address is shown only in Settings (and carried by the QR code in `QrCode.kt`); keep it out of other screens, notifications and messages.
 
