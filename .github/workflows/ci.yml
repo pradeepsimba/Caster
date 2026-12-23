@@ -9,6 +9,9 @@ on:
 jobs:
   android:
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: Android
     steps:
       - uses: actions/checkout@v4
 
@@ -20,6 +23,8 @@ jobs:
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
+        with:
+          build-root-directory: Android
 
       - name: Unit tests
         run: ./gradlew :app:testDebugUnitTest --no-daemon
@@ -29,19 +34,3 @@ jobs:
 
       - name: Assemble debug APK
         run: ./gradlew :app:assembleDebug --no-daemon
-
-  pc-remote:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.14"
-
-      - name: Syntax-check Python modules
-        run: python -m py_compile pc-remote/src/caster_pc_remote/*.py
-
-      - name: Run Python unit tests
-        run: python -m unittest discover -s pc-remote/tests -v

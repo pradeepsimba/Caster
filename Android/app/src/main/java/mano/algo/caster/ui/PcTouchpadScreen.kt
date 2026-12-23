@@ -1588,6 +1588,8 @@ fun PcTouchpadScreen(
         if (remoteMode == PcRemoteController.Mode.WIFI_FILE) {
             Spacer(Modifier.height(10.dp))
             PcPresentationAndSystemCard(viewModel = pcRemoteVm, isConnected = isConnected)
+            Spacer(Modifier.height(10.dp))
+            PcToolsCard(isConnected = isConnected)
         }
         Spacer(Modifier.height(6.dp))
     }

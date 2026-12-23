@@ -346,6 +346,28 @@ object PcWifiFileBridge {
         enqueue("sys:$action")
     }
 
+    /** `url:<link>`: the PC app opens it in its browser (it only accepts http/https). */
+    fun sendOpenUrl(url: String) {
+        enqueue("url:${oneLine(url)}")
+    }
+
+    /** `app:<name>`: starts an application by the name the PC listed for it. */
+    fun sendLaunchApp(name: String) {
+        enqueue("app:${oneLine(name)}")
+    }
+
+    /** `kill:<pid>`: force-closes a process of the PC's task manager list. */
+    fun sendKillProcess(pid: Long) {
+        enqueue("kill:$pid")
+    }
+
+    /** `run:<id>:<command line>`: the PC runs it once and posts the output back under [id] (if the PC allows it). */
+    fun sendRunCommand(id: String, command: String) {
+        enqueue("run:$id:${oneLine(command)}")
+    }
+
+    private fun oneLine(text: String): String = text.replace("\r", " ").replace("\n", " ")
+
     fun sendMouseScroll(wheel: Int) {
         if (wheel == 0) return
         enqueue("s:$wheel")

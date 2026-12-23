@@ -127,7 +127,7 @@ if [ "$WATCH" -eq 0 ]; then
 fi
 
 snapshot() {
-    find app/src docs app/build.gradle.kts build.gradle.kts gradle/libs.versions.toml \
+    find app/src ../docs app/build.gradle.kts build.gradle.kts gradle/libs.versions.toml \
         -type f -printf '%T@ %s %p\n' 2>/dev/null | sort
 }
 

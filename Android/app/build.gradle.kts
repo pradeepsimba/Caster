@@ -79,7 +79,7 @@ android {
     }
     sourceSets {
         // docs/ is both the GitHub Pages folder and the copy of the page bundled into the app.
-        getByName("main").assets.directories.add("../docs")
+        getByName("main").assets.directories.add("../../docs")
     }
     buildFeatures {
         compose = true
@@ -137,6 +137,8 @@ dependencies {
     implementation(libs.okhttp)
     implementation(libs.stream.webrtc)
     testImplementation(libs.junit)
+    // the android.jar stubs of org.json throw in plain JVM unit tests
+    testImplementation("org.json:json:20240303")
     androidTestImplementation(platform(libs.androidx.compose.bom))
     androidTestImplementation(libs.androidx.compose.ui.test.junit4)
     androidTestImplementation(libs.androidx.espresso.core)

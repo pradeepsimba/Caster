@@ -26,7 +26,7 @@ object PcReverseStream {
     private val _pcStatsJson = MutableStateFlow("")
     val pcStatsJson: StateFlow<String> = _pcStatsJson.asStateFlow()
 
-    private val _screenConfigJson = MutableStateFlow("""{"max_width":854,"quality":60,"fps":15,"fmt":"WEBP","monitor":1}""")
+    private val _screenConfigJson = MutableStateFlow("""{"max_width":854,"quality":60,"fps":15,"fmt":"WEBP","monitor":1,"src":"screen"}""")
     val screenConfigJson: StateFlow<String> = _screenConfigJson.asStateFlow()
 
     data class WebRtcSignal(val pcId: String, val sdp: String = "", val sdpType: String = "", val error: String? = null)
@@ -271,14 +271,45 @@ object PcReverseStream {
         runCatching { pc?.close() }
     }
 
-    fun updateScreenConfig(maxWidth: Int, quality: Int, fps: Int, fmt: String = "WEBP", monitor: Int = 1) {
-        val safeFmt = if (fmt.equals("WEBP", ignoreCase = true)) "WEBP" else "JPEG"
-        val safeFps = fps.coerceIn(1, 30)
-        val safeW = maxWidth.coerceIn(320, 1920)
-        val safeQ = quality.coerceIn(20, 95)
-        val safeMon = monitor.coerceAtLeast(1)
+    private data class ScreenParams(
+        val maxWidth: Int = 854,
+        val quality: Int = 60,
+        val fps: Int = 15,
+        val fmt: String = "WEBP",
+        val monitor: Int = 1,
+        val source: String = "screen",
+    )
+
+    @Volatile private var screenParams = ScreenParams()
+
+    private fun publishScreenConfig() {
+        val p = screenParams
         _screenConfigJson.value =
-            """{"max_width":$safeW,"quality":$safeQ,"fps":$safeFps,"fmt":"$safeFmt","monitor":$safeMon}"""
+            """{"max_width":${p.maxWidth},"quality":${p.quality},"fps":${p.fps},"fmt":"${p.fmt}","monitor":${p.monitor},"src":"${p.source}"}"""
+    }
+
+    /** Keeps the picture source ("screen" or "webcam") that [setScreenSource] chose. */
+    fun updateScreenConfig(maxWidth: Int, quality: Int, fps: Int, fmt: String = "WEBP", monitor: Int = 1) {
+        screenParams = screenParams.copy(
+            maxWidth = maxWidth.coerceIn(320, 1920),
+            quality = quality.coerceIn(20, 95),
+            fps = fps.coerceIn(1, 30),
+            fmt = if (fmt.equals("WEBP", ignoreCase = true)) "WEBP" else "JPEG",
+            monitor = monitor.coerceAtLeast(1),
+        )
+        publishScreenConfig()
+    }
+
+    private val _screenSource = MutableStateFlow("screen")
+
+    /** What the PC sends to the live view: "screen" or "webcam". Older PC apps ignore it and keep sending the screen. */
+    val screenSource: StateFlow<String> = _screenSource.asStateFlow()
+
+    fun setScreenSource(source: String) {
+        val safe = if (source == "webcam") "webcam" else "screen"
+        screenParams = screenParams.copy(source = safe)
+        _screenSource.value = safe
+        publishScreenConfig()
     }
 
     fun updatePcStats(json: String) {

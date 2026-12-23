@@ -214,6 +214,23 @@ class LocalMediaServer(
                     jsonText(mano.algo.caster.remote.PcReverseStream.pcStatsJson.value.ifBlank { "{}" })
                 }
             }
+            path == "/api/pc-remote/features" -> jsonText(mano.algo.caster.remote.PcTools.featuresJson())
+            path == "/api/pc-remote/data" -> {
+                if (session.method == Method.Post) {
+                    val len = session.headers["content-length"]?.trim()?.toIntOrNull() ?: 0
+                    if (len in 1..mano.algo.caster.remote.PcTools.MAX_DATA_BYTES) {
+                        val buf = ByteArray(len)
+                        var read = 0
+                        while (read < len) {
+                            val r = session.inputStream.read(buf, read, len - read)
+                            if (r <= 0) break
+                            read += r
+                        }
+                        if (read > 0) mano.algo.caster.remote.PcTools.onData(String(buf, 0, read, Charsets.UTF_8))
+                    }
+                }
+                jsonText("""{"ok":true}""")
+            }
             path == "/api/pc-remote/screen" -> {
                 if (session.method == Method.Post) {
                     val len = session.headers["content-length"]?.trim()?.toIntOrNull() ?: 0
@@ -1494,6 +1511,8 @@ startWebRtc();
             "/api/pc-remote/screen",
             "/api/pc-remote/pc-audio",
             "/api/pc-remote/stats",
+            "/api/pc-remote/features",
+            "/api/pc-remote/data",
             "/api/clipboard",
             "/api/upload",
         )
@@ -1501,6 +1520,7 @@ startWebRtc();
             "/api/pc-remote/screen",
             "/api/pc-remote/pc-audio",
             "/api/pc-remote/stats",
+            "/api/pc-remote/data",
             "/api/inbox/delete",
             "/api/clipboard",
             "/api/upload",

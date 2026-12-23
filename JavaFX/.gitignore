@@ -1,0 +1,41 @@
+# --- Gradle / build output ---
+.gradle/
+build/
+out/
+*.class
+*.jar
+!gradle/wrapper/gradle-wrapper.jar
+# local jars in libs/ are checked in on purpose (bundled third-party libraries)
+!libs/*.jar
+
+# --- native library (psfe, CMake + Qt) ---
+psfe/build/
+# psfe/apps/*.exe and psfe/lb/*.dll are PREBUILT helper binaries whose sources are not in this repo - keep them tracked
+
+# --- IDE ---
+.idea/
+*.iml
+.vscode/
+.classpath
+.project
+.settings/
+.factorypath
+
+# --- runtime files the app writes into its working directory ---
+player[1-6].json
+app.txt
+ram.txt
+cpu.txt
+process.txt
+
+# --- logs and local tool output ---
+*.log
+aqtinstall.log
+hs_err_pid*.log
+
+# --- OS / editor ---
+.DS_Store
+Thumbs.db
+desktop.ini
+*~
+*.swp
