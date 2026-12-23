@@ -67,7 +67,6 @@ import mano.algo.caster.server.MediaServerService
 import mano.algo.caster.server.PairingManager
 import mano.algo.caster.server.ServerState
 import mano.algo.caster.server.ShareSchedule
-import mano.algo.caster.server.ShareScheduleConfig
 import mano.algo.caster.server.ShareSettings
 import mano.algo.caster.tv.TvRemote
 import mano.algo.caster.ui.theme.AccentPreset

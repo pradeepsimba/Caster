@@ -39,6 +39,8 @@ object TelnetSession {
     private const val OPT_NAWS = 31
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    /** One thread of work, so typed characters reach the server in the order they were typed. */
+    private val writer = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
     private val generation = AtomicInteger(0)
 
     private val _state = MutableStateFlow<State>(State.Idle)
@@ -80,15 +82,38 @@ object TelnetSession {
                 ConnectionStore.markConnected(profile.id)
                 _state.value = State.Connected(profile)
 
-                val raw = ByteArray(4096)
+                val chunk = ByteArray(4096)
                 val clean = ByteArray(4096)
+                val decoder = Charsets.UTF_8.newDecoder()
+                    .onMalformedInput(java.nio.charset.CodingErrorAction.REPLACE)
+                    .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPLACE)
+                var heldCommand = ByteArray(0) // an IAC sequence cut off by the end of a packet
+                var heldText = ByteArray(0)    // the first bytes of a character cut off the same way
                 while (mine == generation.get()) {
-                    val n = input.read(raw)
-                    if (n < 0) break
+                    val read = input.read(chunk)
+                    if (read < 0) break
+                    val raw = heldCommand + chunk.copyOf(read)
+                    heldCommand = ByteArray(0)
+                    val n = raw.size
+                    val clean = ByteArray(n)
                     var cleanLen = 0
                     var i = 0
                     while (i < n) {
                         val b = raw[i].toInt() and 0xFF
+                        if (b == IAC) {
+                            val whole = when {
+                                i + 1 >= n -> false
+                                (raw[i + 1].toInt() and 0xFF) in WILL..DONT -> i + 2 < n
+                                (raw[i + 1].toInt() and 0xFF) == SB -> (i + 2 until n - 1).any {
+                                    (raw[it].toInt() and 0xFF) == IAC && (raw[it + 1].toInt() and 0xFF) == SE
+                                }
+                                else -> true
+                            }
+                            if (!whole && n - i < 512) {
+                                heldCommand = raw.copyOfRange(i, n)
+                                break
+                            }
+                        }
                         if (b == IAC && i + 1 < n) {
                             val cmd = raw[i + 1].toInt() and 0xFF
                             when {
@@ -116,7 +141,12 @@ object TelnetSession {
                         }
                     }
                     if (cleanLen > 0) {
-                        buffer.append(String(clean, 0, cleanLen, Charsets.UTF_8))
+                        val bytes = java.nio.ByteBuffer.wrap(heldText + clean.copyOf(cleanLen))
+                        val chars = java.nio.CharBuffer.allocate(bytes.remaining())
+                        decoder.decode(bytes, chars, false)
+                        heldText = ByteArray(bytes.remaining()).also { bytes.get(it) }
+                        chars.flip()
+                        buffer.append(chars.toString())
                         _terminal.value = buffer.snapshot()
                     }
                 }
@@ -162,7 +192,7 @@ object TelnetSession {
 
     fun send(text: String) {
         val output = out ?: return
-        scope.launch {
+        writer.launch {
             runCatching {
                 synchronized(writeLock) {
                     output.write(text.toByteArray(Charsets.UTF_8))

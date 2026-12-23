@@ -39,8 +39,8 @@ if [ -z "$ANDROID_HOME" ] && [ -d "/home/prasanth/android-sdk" ]; then
     export ANDROID_HOME="/home/prasanth/android-sdk"
 fi
 
-# Match build_apk.sh's JDK so both scripts share the same Gradle daemon and configuration cache.
-for jdk in "$HOME/.gradle/jdks/"*25* "$HOME/.gradle/jdks/"*21*; do
+# Match build_apk.sh's JDK and gradle-daemon-jvm.properties (toolchainVersion=25).
+for jdk in "$HOME/.gradle/jdks/"*25* "/usr/lib/jvm/java-21-openjdk-amd64" "$HOME/.gradle/jdks/"*21*; do
     if [ -x "$jdk/bin/java" ]; then
         export JAVA_HOME="$jdk"
         break
@@ -62,13 +62,17 @@ build_and_launch() {
 
     # Push APK to device temp storage for fast, silent local installation (bypasses wireless streaming hangs & prompts)
     TMP_APK="/data/local/tmp/app-debug.apk"
+    INSTALL_OK=0
     if adb -s "$SERIAL" push "$APK_PATH" "$TMP_APK"; then
         # Install for current user with replace, test allow, and auto-grant permissions
         INSTALL_OUT=$(adb -s "$SERIAL" shell "pm install -r -t -d -g --user current $TMP_APK" 2>&1)
         echo "$INSTALL_OUT"
+        if echo "$INSTALL_OUT" | grep -q "Success"; then
+            INSTALL_OK=1
+        fi
 
         # In case the app was uninstalled for current user but preserved in multi-user / guest profile
-        if ! adb -s "$SERIAL" shell pm path mano.algo.caster >/dev/null 2>&1; then
+        if [ "$INSTALL_OK" -eq 0 ] && ! adb -s "$SERIAL" shell pm path mano.algo.caster >/dev/null 2>&1; then
             adb -s "$SERIAL" shell pm install-existing --user current mano.algo.caster >/dev/null 2>&1 || true
         fi
 
@@ -78,8 +82,8 @@ build_and_launch() {
         echo "adb push failed; falling back to direct adb install..."
     fi
 
-    if ! adb -s "$SERIAL" shell pm path mano.algo.caster >/dev/null 2>&1; then
-        echo "Direct pm install did not complete. Retrying adb install fallback..."
+    if [ "$INSTALL_OK" -eq 0 ]; then
+        echo "Direct pm install did not succeed. Retrying adb install fallback..."
         adb -s "$SERIAL" install -r -t -d -g "$APK_PATH" || return 1
     fi
     echo "App successfully installed!"

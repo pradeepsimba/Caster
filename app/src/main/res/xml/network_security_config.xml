@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Caster talks plain http on the home network only: its own server, and the Fire TV's wake-up call. -->
+<!-- Android domain-config cannot scope cleartext to dynamic LAN IPs/mDNS hosts.
+     Caster requires cleartext HTTP for local-network protocols (its own server,
+     Chromecast Eureka info, DLNA renderers, Fire TV wake-up, TV probing, and PC Remote pairing). -->
 <network-security-config>
     <base-config cleartextTrafficPermitted="true" />
 </network-security-config>

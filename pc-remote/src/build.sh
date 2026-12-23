@@ -43,11 +43,7 @@ fi
 EOF
 chmod 0755 "$DEB_STAGE/DEBIAN/postinst"
 
-cp "$ROOT_DIR/caster_pc_remote/__init__.py" "$DEB_STAGE/usr/lib/$PKG_NAME/caster_pc_remote/"
-cp "$ROOT_DIR/caster_pc_remote/app.py" "$DEB_STAGE/usr/lib/$PKG_NAME/caster_pc_remote/"
-cp "$ROOT_DIR/caster_pc_remote/input_backend.py" "$DEB_STAGE/usr/lib/$PKG_NAME/caster_pc_remote/"
-cp "$ROOT_DIR/caster_pc_remote/qr.py" "$DEB_STAGE/usr/lib/$PKG_NAME/caster_pc_remote/"
-cp "$ROOT_DIR/caster_pc_remote/screen_capture.py" "$DEB_STAGE/usr/lib/$PKG_NAME/caster_pc_remote/"
+cp "$ROOT_DIR/caster_pc_remote/"*.py "$DEB_STAGE/usr/lib/$PKG_NAME/caster_pc_remote/"
 cp "$ROOT_DIR/caster_pc_remote/caster.png" "$DEB_STAGE/usr/lib/$PKG_NAME/caster_pc_remote/"
 cp "$ROOT_DIR/caster_pc_remote/caster.ico" "$DEB_STAGE/usr/lib/$PKG_NAME/caster_pc_remote/"
 cp "$ROOT_DIR/caster_pc_remote/caster.png" "$DEB_STAGE/usr/share/icons/hicolor/128x128/apps/$PKG_NAME.png"
@@ -75,5 +71,5 @@ elif command -v wine >/dev/null 2>&1 && wine pyinstaller --version >/dev/null 2>
     wine pyinstaller --noconfirm --distpath "$DIST_DIR" --workpath "$ROOT_DIR/build_win" "$ROOT_DIR/windows/caster_pc_remote.spec"
     echo "Built Windows .exe via Wine: $DIST_DIR/CasterPcRemote.exe"
 else
-    echo "Skipping .exe build on Linux host (run pc_application\\windows\\build_windows.bat on Windows with PyInstaller to produce CasterPcRemote.exe)."
+    echo "Skipping .exe build on Linux host (run pc-remote\\src\\windows\\build_windows.bat on Windows with PyInstaller to produce CasterPcRemote.exe)."
 fi

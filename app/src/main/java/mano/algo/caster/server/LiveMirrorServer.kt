@@ -70,6 +70,9 @@ object LiveMirrorServer {
         }
     }
 
+    /** True while the running mirror has no H.264 encoder, so `/api/live.mp4` would never deliver anything. */
+    @Volatile var mp4Unavailable = false
+
     /** Returns a progressive Fragmented MP4 [InputStream] for `/api/live.mp4`. */
     fun openMp4Stream(stillAllowed: () -> Boolean): InputStream {
         return object : InputStream() {

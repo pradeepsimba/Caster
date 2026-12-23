@@ -1,5 +1,7 @@
 package mano.algo.caster.ui
 
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Dispatchers
 import android.graphics.BitmapFactory
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
@@ -43,7 +45,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -74,6 +75,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
 import mano.algo.caster.cast.CastController
 import mano.algo.caster.remote.ConnectionProfile
+import mano.algo.caster.remote.ConnectionStore
 import mano.algo.caster.remote.FtpClient
 import mano.algo.caster.remote.RemoteFileEntry
 import mano.algo.caster.remote.RemoteProtocol
@@ -104,20 +106,25 @@ fun RemoteFilesScreen(
     var pathHistory by remember { mutableStateOf<List<String>>(emptyList()) }
     var entries by remember { mutableStateOf<List<RemoteFileEntry>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
+    var connected by remember(profile.id) { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var isGridView by rememberSaveable { mutableStateOf(true) }
     var editingEntry by remember { mutableStateOf<RemoteFileEntry?>(null) }
     var viewingEntry by remember { mutableStateOf<RemoteFileEntry?>(null) }
     var pendingDelete by remember { mutableStateOf<RemoteFileEntry?>(null) }
     var showQueue by remember { mutableStateOf(false) }
+    var copyEntry by remember { mutableStateOf<RemoteFileEntry?>(null) }
+    val allProfiles by ConnectionStore.profiles.collectAsStateWithLifecycle()
+    val copyTargets = allProfiles.filter { dest ->
+        dest.id != profile.id && dest.protocol in setOf(RemoteProtocol.WEBDAV, RemoteProtocol.FTP, RemoteProtocol.SMB)
+    }
     val transferTasks by TransferQueue.tasks.collectAsStateWithLifecycle()
 
     val uploadPicker = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.GetContent(),
     ) { uri ->
         if (uri != null) {
-            val name = uri.lastPathSegment?.substringAfterLast('/')?.ifBlank { null }
-                ?: "upload_${System.currentTimeMillis()}"
+            val name = resolveDisplayName(context, uri)
             TransferQueue.enqueueUpload(context, profile, currentPath, uri, name)
             Toast.makeText(context, "Queued upload: $name", Toast.LENGTH_SHORT).show()
         }
@@ -136,6 +143,7 @@ fun RemoteFilesScreen(
             res.onSuccess {
                 entries = it
                 currentPath = path
+                connected = true
             }.onFailure {
                 error = it.message ?: it.javaClass.simpleName
             }
@@ -158,6 +166,11 @@ fun RemoteFilesScreen(
     fun openViewer(entry: RemoteFileEntry) {
         editingEntry = null
         viewingEntry = entry
+    }
+
+    /** Text files go straight to the editor; pictures and other files get the preview. */
+    fun openFile(entry: RemoteFileEntry) {
+        if (isLikelyTextFile(entry.name)) openTextEditor(entry) else openViewer(entry)
     }
 
     fun castWebDavMedia(entry: RemoteFileEntry) {
@@ -209,11 +222,19 @@ fun RemoteFilesScreen(
             },
             modifier = modifier,
             readText = {
-                when (profile.protocol) {
-                    RemoteProtocol.WEBDAV -> WebDavClient.downloadText(profile, entry.path)
-                    RemoteProtocol.FTP -> FtpClient.downloadText(profile, entry.path)
-                    RemoteProtocol.SMB -> SmbClient.downloadText(profile, entry.path)
-                    else -> Result.failure(IllegalStateException("Unsupported"))
+                // The same limits as SFTP: saving a huge or binary file from a text box would damage it.
+                if (entry.sizeBytes > MAX_EDIT_BYTES) {
+                    Result.failure(IllegalStateException("File too large to edit (${entry.sizeBytes / 1024} KB). Download it instead."))
+                } else {
+                    when (profile.protocol) {
+                        RemoteProtocol.WEBDAV -> WebDavClient.downloadText(profile, entry.path)
+                        RemoteProtocol.FTP -> FtpClient.downloadText(profile, entry.path)
+                        RemoteProtocol.SMB -> SmbClient.downloadText(profile, entry.path)
+                        else -> Result.failure(IllegalStateException("Unsupported"))
+                    }.mapCatching { text ->
+                        if (text.take(4096).contains('\u0000')) error("Binary file cannot be edited as text.")
+                        text
+                    }
                 }
             },
             writeText = { text ->
@@ -228,19 +249,65 @@ fun RemoteFilesScreen(
         return
     }
 
+    copyEntry?.let { source ->
+        AlertDialog(
+            onDismissRequest = { copyEntry = null },
+            title = { Text("Copy to another server") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    copyTargets.forEach { dest ->
+                        TextButton(
+                            onClick = {
+                                copyEntry = null
+                                TransferQueue.enqueueRemoteCopy(
+                                    sourceProfile = profile,
+                                    sourcePath = source.path,
+                                    destProfile = dest,
+                                    destDir = "/",
+                                    fileName = source.name,
+                                )
+                                Toast.makeText(context, "Copying to ${dest.displayTitle()}", Toast.LENGTH_SHORT).show()
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text("${dest.displayTitle()} (${dest.protocol.name})")
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { copyEntry = null }) { Text("Cancel") }
+            },
+        )
+    }
+
     viewingEntry?.let { entry ->
         RemoteFileViewerScreen(
             profile = profile,
             entry = entry,
             onClose = { viewingEntry = null },
-            onEdit = { openTextEditor(entry) },
             onDownload = {
                 TransferQueue.enqueueDownload(context, profile, entry.path, entry.name)
                 Toast.makeText(context, "Queued download: ${entry.name}", Toast.LENGTH_SHORT).show()
             },
+            onCopy = if (copyTargets.isNotEmpty()) {
+                { copyEntry = entry }
+            } else null,
             onCast = if (profile.protocol == RemoteProtocol.WEBDAV && isMediaFile(entry.name)) {
                 { castWebDavMedia(entry) }
             } else null,
+            modifier = modifier,
+        )
+        return
+    }
+
+    // No file header or path bar until the server has answered once.
+    if (!connected) {
+        RemoteConnectScreen(
+            profile = profile,
+            error = error.takeUnless { loading },
+            onRetry = { loadDir(currentPath) },
+            onClose = onClose,
             modifier = modifier,
         )
         return
@@ -397,7 +464,7 @@ fun RemoteFilesScreen(
                         val openPrimary: () -> Unit = {
                             when {
                                 entry.isDir -> navigateTo(entry.path)
-                                else -> openViewer(entry)
+                                else -> openFile(entry)
                             }
                         }
                         RemoteFileGridCard(
@@ -406,6 +473,9 @@ fun RemoteFilesScreen(
                             onOpen = openPrimary,
                             onView = { openViewer(entry) },
                             onEdit = { openTextEditor(entry) },
+                            onCopy = if (copyTargets.isNotEmpty()) {
+                                { copyEntry = entry }
+                            } else null,
                             onDownload = {
                                 TransferQueue.enqueueDownload(context, profile, entry.path, entry.name)
                                 Toast.makeText(context, "Queued download: ${entry.name}", Toast.LENGTH_SHORT).show()
@@ -424,7 +494,7 @@ fun RemoteFilesScreen(
                         val openPrimary: () -> Unit = {
                             when {
                                 entry.isDir -> navigateTo(entry.path)
-                                else -> openViewer(entry)
+                                else -> openFile(entry)
                             }
                         }
                         RemoteFileListRow(
@@ -433,6 +503,9 @@ fun RemoteFilesScreen(
                             onOpen = openPrimary,
                             onView = { openViewer(entry) },
                             onEdit = { openTextEditor(entry) },
+                            onCopy = if (copyTargets.isNotEmpty()) {
+                                { copyEntry = entry }
+                            } else null,
                             onDownload = {
                                 TransferQueue.enqueueDownload(context, profile, entry.path, entry.name)
                                 Toast.makeText(context, "Queued download: ${entry.name}", Toast.LENGTH_SHORT).show()
@@ -523,6 +596,19 @@ fun RemoteFilesScreen(
     }
 }
 
+private const val MAX_EDIT_BYTES = 512 * 1024
+
+/** Decodes a picture small enough to draw: a full-size camera photo would not fit in memory. */
+private fun decodeScaled(bytes: ByteArray, maxSide: Int = 2048): android.graphics.Bitmap? {
+    val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+    var sample = 1
+    while (maxOf(options.outWidth, options.outHeight) / sample > maxSide) sample *= 2
+    options.inJustDecodeBounds = false
+    options.inSampleSize = sample
+    return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+}
+
 private fun isMediaFile(name: String): Boolean {
     val n = name.lowercase()
     return n.endsWith(".mp4") || n.endsWith(".mkv") || n.endsWith(".webm") || n.endsWith(".mp3") || n.endsWith(".m4a")
@@ -539,51 +625,38 @@ private fun RemoteFileViewerScreen(
     profile: ConnectionProfile,
     entry: RemoteFileEntry,
     onClose: () -> Unit,
-    onEdit: () -> Unit,
     onDownload: () -> Unit,
+    onCopy: (() -> Unit)?,
     onCast: (() -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
     val scheme = MaterialTheme.colorScheme
     val isImg = remember(entry.name) { isImageFile(entry.name) }
-    val isText = remember(entry.name) { isLikelyTextFile(entry.name) }
 
-    var loading by remember(entry.path) { mutableStateOf(isImg || isText) }
+    var loading by remember(entry.path) { mutableStateOf(isImg) }
     var error by remember(entry.path) { mutableStateOf<String?>(null) }
     var imageBitmap by remember(entry.path) { mutableStateOf<ImageBitmap?>(null) }
-    var textContent by remember(entry.path) { mutableStateOf<String?>(null) }
 
     BackHandler(onBack = onClose)
 
     LaunchedEffect(entry.path) {
-        if (!isImg && !isText) {
+        if (!isImg) {
             loading = false
             return@LaunchedEffect
         }
         loading = true
         error = null
-        if (isImg) {
-            val res = when (profile.protocol) {
-                RemoteProtocol.WEBDAV -> WebDavClient.downloadBytes(profile, entry.path)
-                RemoteProtocol.FTP -> FtpClient.downloadBytes(profile, entry.path)
-                RemoteProtocol.SMB -> SmbClient.downloadBytes(profile, entry.path)
-                else -> Result.failure(IllegalStateException("Unsupported"))
-            }
-            res.onSuccess { bytes ->
-                val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
-                if (bmp != null) imageBitmap = bmp else error = "Could not decode image"
-            }.onFailure { err ->
-                error = err.message ?: "Failed to load image"
-            }
-        } else {
-            val res = when (profile.protocol) {
-                RemoteProtocol.WEBDAV -> WebDavClient.downloadText(profile, entry.path)
-                RemoteProtocol.FTP -> FtpClient.downloadText(profile, entry.path)
-                RemoteProtocol.SMB -> SmbClient.downloadText(profile, entry.path)
-                else -> Result.failure(IllegalStateException("Unsupported"))
-            }
-            res.onSuccess { textContent = it }
-                .onFailure { err -> error = err.message ?: "Failed to load file" }
+        val res = when (profile.protocol) {
+            RemoteProtocol.WEBDAV -> WebDavClient.downloadBytes(profile, entry.path)
+            RemoteProtocol.FTP -> FtpClient.downloadBytes(profile, entry.path)
+            RemoteProtocol.SMB -> SmbClient.downloadBytes(profile, entry.path)
+            else -> Result.failure(IllegalStateException("Unsupported"))
+        }
+        res.onSuccess { bytes ->
+            val bmp = withContext(Dispatchers.Default) { decodeScaled(bytes) }?.asImageBitmap()
+            if (bmp != null) imageBitmap = bmp else error = "Could not decode image"
+        }.onFailure { err ->
+            error = err.message ?: "Failed to load image"
         }
         loading = false
     }
@@ -614,54 +687,13 @@ private fun RemoteFileViewerScreen(
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    if (isText) {
-                        TextButton(onClick = onEdit) { Text("Edit") }
-                    }
                     if (onCast != null) {
                         IconButton(onClick = onCast) {
                             Icon(Icons.Filled.PlayArrow, contentDescription = "Cast", tint = scheme.primary)
                         }
                     }
-                    val localCtx = LocalContext.current
-                    var showCopyPicker by remember { mutableStateOf(false) }
-                    val otherServers = remember(profile.id) {
-                        mano.algo.caster.remote.ConnectionStore.profiles.value.filter { dest ->
-                            dest.id != profile.id && dest.protocol in setOf(RemoteProtocol.WEBDAV, RemoteProtocol.FTP, RemoteProtocol.SMB)
-                        }
-                    }
-                    if (otherServers.isNotEmpty()) {
-                        TextButton(onClick = { showCopyPicker = true }) { Text("Copy to") }
-                    }
-                    if (showCopyPicker) {
-                        AlertDialog(
-                            onDismissRequest = { showCopyPicker = false },
-                            title = { Text("Copy to another server") },
-                            text = {
-                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    otherServers.forEach { dest ->
-                                        TextButton(
-                                            onClick = {
-                                                showCopyPicker = false
-                                                TransferQueue.enqueueRemoteCopy(
-                                                    sourceProfile = profile,
-                                                    sourcePath = entry.path,
-                                                    destProfile = dest,
-                                                    destDir = "/",
-                                                    fileName = entry.name,
-                                                )
-                                                Toast.makeText(localCtx, "Copying to ${dest.displayTitle()}", Toast.LENGTH_SHORT).show()
-                                            },
-                                            modifier = Modifier.fillMaxWidth(),
-                                        ) {
-                                            Text("${dest.displayTitle()} (${dest.protocol.name})")
-                                        }
-                                    }
-                                }
-                            },
-                            confirmButton = {
-                                TextButton(onClick = { showCopyPicker = false }) { Text("Cancel") }
-                            },
-                        )
+                    if (onCopy != null) {
+                        TextButton(onClick = onCopy) { Text("Copy to") }
                     }
                     TextButton(onClick = onDownload) { Text("Save") }
                 }
@@ -691,17 +723,6 @@ private fun RemoteFileViewerScreen(
                     contentDescription = entry.name,
                     contentScale = ContentScale.Fit,
                     modifier = Modifier.fillMaxSize().padding(12.dp),
-                )
-                textContent != null -> Text(
-                    text = textContent!!,
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 12.sp,
-                    color = scheme.onBackground,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .verticalScroll(rememberScrollState())
-                        .horizontalScroll(rememberScrollState())
-                        .padding(14.dp),
                 )
                 else -> Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -737,6 +758,7 @@ private fun RemoteFileGridCard(
     onOpen: () -> Unit,
     onView: () -> Unit,
     onEdit: () -> Unit,
+    onCopy: (() -> Unit)?,
     onDownload: () -> Unit,
     onCast: () -> Unit,
     onDelete: () -> Unit,
@@ -773,6 +795,7 @@ private fun RemoteFileGridCard(
                     onOpen = onOpen,
                     onView = onView,
                     onEdit = onEdit,
+                    onCopy = onCopy,
                     onDownload = onDownload,
                     onCast = onCast,
                     onDelete = onDelete,
@@ -844,6 +867,7 @@ private fun RemoteFileListRow(
     onOpen: () -> Unit,
     onView: () -> Unit,
     onEdit: () -> Unit,
+    onCopy: (() -> Unit)?,
     onDownload: () -> Unit,
     onCast: () -> Unit,
     onDelete: () -> Unit,
@@ -933,6 +957,7 @@ private fun RemoteFileListRow(
                     onOpen = onOpen,
                     onView = onView,
                     onEdit = onEdit,
+                    onCopy = onCopy,
                     onDownload = onDownload,
                     onCast = onCast,
                     onDelete = onDelete,
@@ -951,6 +976,7 @@ private fun RemoteFileEntryMenu(
     onOpen: () -> Unit,
     onView: () -> Unit,
     onEdit: () -> Unit,
+    onCopy: (() -> Unit)?,
     onDownload: () -> Unit,
     onCast: () -> Unit,
     onDelete: () -> Unit,
@@ -963,10 +989,12 @@ private fun RemoteFileEntryMenu(
                 onClick = { onDismiss(); onOpen() },
             )
         } else {
-            DropdownMenuItem(
-                text = { Text("View") },
-                onClick = { onDismiss(); onView() },
-            )
+            if (!isLikelyTextFile(entry.name)) {
+                DropdownMenuItem(
+                    text = { Text("View") },
+                    onClick = { onDismiss(); onView() },
+                )
+            }
             DropdownMenuItem(
                 text = { Text("Edit") },
                 onClick = { onDismiss(); onEdit() },
@@ -975,6 +1003,12 @@ private fun RemoteFileEntryMenu(
                 text = { Text("Download") },
                 onClick = { onDismiss(); onDownload() },
             )
+            if (onCopy != null) {
+                DropdownMenuItem(
+                    text = { Text("Copy to…") },
+                    onClick = { onDismiss(); onCopy() },
+                )
+            }
             if (canCast) {
                 DropdownMenuItem(
                     text = { Text("Cast to TV") },
@@ -986,5 +1020,55 @@ private fun RemoteFileEntryMenu(
             text = { Text("Delete", color = scheme.error) },
             onClick = { onDismiss(); onDelete() },
         )
+    }
+}
+
+/** Shown while the first connection is being made, and when it fails. */
+@Composable
+private fun RemoteConnectScreen(
+    profile: ConnectionProfile,
+    error: String?,
+    onRetry: () -> Unit,
+    onClose: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val scheme = MaterialTheme.colorScheme
+    Box(modifier = modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+        Column(
+            modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            if (error == null) {
+                CircularProgressIndicator(strokeWidth = 3.dp)
+                Text("Connecting…", style = MaterialTheme.typography.titleMedium)
+            } else {
+                Text("Couldn't connect", style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center)
+            }
+            Text(
+                text = "${profile.displayTitle()}\n${profile.protocol.label} · ${profile.host}:${profile.port}",
+                style = MaterialTheme.typography.bodySmall,
+                color = scheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+            )
+            if (error != null) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = MaterialTheme.shapes.medium,
+                    color = scheme.surfaceContainerLow,
+                    border = BorderStroke(1.dp, scheme.outlineVariant),
+                ) {
+                    Text(
+                        text = error,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = scheme.error,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(16.dp),
+                    )
+                }
+                Button(onClick = onRetry, modifier = Modifier.fillMaxWidth()) { Text("Try again") }
+            }
+            TextButton(onClick = onClose) { Text(if (error == null) "Cancel" else "Back") }
+        }
     }
 }

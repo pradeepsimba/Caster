@@ -385,6 +385,13 @@ fun SshTerminalScreen(
                                 Spacer(Modifier.width(8.dp))
                                 Text("Retry")
                             }
+                            if (state.reason.startsWith("Host key changed")) {
+                                androidx.compose.material3.OutlinedButton(
+                                    onClick = { SshSession.trustNewHostKey(profile) },
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier.fillMaxWidth().height(46.dp),
+                                ) { Text("Trust the new key") }
+                            }
                         }
                     }
                 }
@@ -1392,7 +1399,7 @@ private fun SftpPane(
     }
 }
 
-private fun resolveDisplayName(context: Context, uri: Uri): String {
+internal fun resolveDisplayName(context: Context, uri: Uri): String {
     context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
         if (cursor.moveToFirst()) {
             val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
@@ -1653,7 +1660,7 @@ private val BINARY_EXTENSIONS = setOf(
     "mp4", "mkv", "avi", "mov", "webm", "mp3", "wav", "flac", "ogg", "m4a",
     "jpg", "jpeg", "png", "gif", "webp", "bmp", "ico",
     "zip", "tar", "gz", "bz2", "xz", "7z", "rar",
-    "pdf", "apk", "so", "exe", "dll", "bin", "iso", "img", "db", "sqlite",
+    "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "odt", "ods", "jar", "class", "dat", "ttf", "otf", "apk", "so", "exe", "dll", "bin", "iso", "img", "db", "sqlite",
 )
 
 internal fun isLikelyTextFile(name: String): Boolean {

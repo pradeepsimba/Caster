@@ -7,32 +7,7 @@ import subprocess
 SYS = platform.system()
 
 # Full HID A-Z (0x04..0x1D) + navigation keys
-KEYSYM_MAP = {
-    **{0x04 + i: 0x0061 + i for i in range(26)},
-    0x28: 0xFF0D,
-    0x29: 0xFF1B,
-    0x2A: 0xFF08,
-    0x2B: 0xFF09,
-    0x2C: 0x0020,
-    0x3E: 0xFFC2,
-    0x4B: 0xFF55,
-    0x4E: 0xFF56,
-    0x4F: 0xFF53,
-    0x50: 0xFF51,
-    0x51: 0xFF54,
-    0x52: 0xFF52,
-}
 
-MEDIA_KEYSYM = {
-    0xCD: 0x1008FF14,
-    0xB5: 0x1008FF17,
-    0xB6: 0x1008FF16,
-    0xE9: 0x1008FF13,
-    0xEA: 0x1008FF11,
-    0xE2: 0x1008FF12,
-}
-
-MOD_KEYSYMS = [(1, 0xFFE3), (2, 0xFFE1), (4, 0xFFE9), (8, 0xFFEB)]
 
 WIN_KMAP = {
     **{0x04 + i: 0x41 + i for i in range(26)},
@@ -186,7 +161,7 @@ class WindowsBackend:
 
     def system_action(self, action: str):
         if action == "lock":
-            ctypes.windll.user32.LockWorkStation()
+            self.ctypes.windll.user32.LockWorkStation()
         elif action == "sleep":
             subprocess.Popen(["rundll32.exe", "powrprof.dll,SetSuspendState", "0,1,0"])
         elif action == "shutdown":

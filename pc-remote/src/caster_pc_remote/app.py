@@ -664,6 +664,13 @@ class RemoteClient:
             except Exception:
                 pass
 
+    def _execute_safely(self, cmd):
+        # One bad or unsupported command must not end the thread that carries all remote control.
+        try:
+            execute_command(self.backend, cmd)
+        except Exception as exc:
+            print(f"Command failed: {exc}", file=sys.stderr)
+
     def _run_ws(self, host: str, port: int, is_https: bool, auth_key: str, phone_name: str, base_url: str) -> bool:
         """Runs the phone's command WebSocket until it ends. False when the phone doesn't offer one (use long-polling)."""
         from .ws_client import WsClient, WsError
@@ -692,7 +699,10 @@ class RemoteClient:
                     continue
                 if cmds:
                     for cmd in cmds:
-                        execute_command(self.backend, cmd)
+                        if isinstance(cmd, dict) and cmd.get("type") == "webrtc_offer":
+                            self._handle_webrtc_offer(ws, cmd)
+                            continue
+                        self._execute_safely(cmd)
                     self.cmd_count += len(cmds)
                     self.on_cmd_count(self.cmd_count)
         except (WsError, OSError):
@@ -700,8 +710,32 @@ class RemoteClient:
                 self.on_status(f"Reconnecting · {phone_name}", False)
                 time.sleep(0.6)
         finally:
+            if getattr(self, "_webrtc", None) is not None:
+                self._webrtc.close()
+                self._webrtc = None
             ws.close()
         return True
+
+    def _handle_webrtc_offer(self, ws, cmd: dict):
+        try:
+            from .webrtc_server import WebRtcSessionManager, WEBRTC_AVAILABLE
+
+            if not WEBRTC_AVAILABLE:
+                ws.send_text(json.dumps({"type": "webrtc_error", "error": "unavailable"}))
+                return
+            if getattr(self, "_webrtc", None) is None:
+                if getattr(self, "_capturer", None) is None:
+                    self._capturer = ScreenCapturer()
+                self._webrtc = WebRtcSessionManager(self._capturer, self.backend)
+            sdp = str(cmd.get("sdp", ""))
+            sdp_type = str(cmd.get("sdpType", "offer"))
+            ans = self._webrtc.handle_offer_sync(sdp, sdp_type)
+            ws.send_text(json.dumps({"type": "webrtc_answer", "sdp": ans["sdp"], "sdpType": ans["type"]}))
+        except Exception as exc:
+            try:
+                ws.send_text(json.dumps({"type": "webrtc_error", "error": str(exc)}))
+            except Exception:
+                pass
 
     def _run_loop(self, base_url: str, phone_name: str, auth_key: str):
         parsed = urllib.parse.urlparse(base_url)
@@ -756,7 +790,7 @@ class RemoteClient:
                 cmds = data.get("commands", [])
                 if cmds:
                     for cmd in cmds:
-                        execute_command(self.backend, cmd)
+                        self._execute_safely(cmd)
                     self.cmd_count += len(cmds)
                     self.on_cmd_count(self.cmd_count)
             except Exception:

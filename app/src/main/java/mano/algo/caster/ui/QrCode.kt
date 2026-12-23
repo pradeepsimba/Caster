@@ -6,10 +6,12 @@ import android.content.ContentValues
 import android.content.Context
 import android.graphics.Bitmap
 import android.media.MediaScannerConnection
+import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import android.widget.Toast
+import androidx.core.content.FileProvider
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -24,7 +26,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -96,6 +97,19 @@ internal fun saveQrToDownloads(context: Context, text: String, sizePx: Int = 512
         MediaScannerConnection.scanFile(context, arrayOf(outFile.absolutePath), arrayOf("image/png"), null)
         "Saved ${outFile.name}"
     }
+}
+
+/** Renders a PNG QR code for [text] into app cache and returns a content [Uri] safe to share. */
+internal fun createShareableQrUri(context: Context, text: String, sizePx: Int = 512): Result<Uri> = runCatching {
+    val bmp = qrAndroidBitmap(text, sizePx)
+    val shareDir = java.io.File(context.cacheDir, "qr_share").apply {
+        check(exists() || mkdirs()) { "Could not create share directory" }
+    }
+    val outFile = java.io.File(shareDir, "caster_qr.png")
+    outFile.outputStream().use { out ->
+        check(bmp.compress(Bitmap.CompressFormat.PNG, 100, out)) { "Failed to encode PNG" }
+    }
+    FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", outFile)
 }
 
 /**

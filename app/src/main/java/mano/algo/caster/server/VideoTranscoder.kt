@@ -1,6 +1,7 @@
 package mano.algo.caster.server
 
 import android.content.Context
+import android.media.AudioFormat
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaExtractor
@@ -30,6 +31,8 @@ import kotlin.concurrent.withLock
  */
 object VideoTranscoder {
     private const val TAG = "VideoTranscoder"
+    private const val COPY_REORDER_WINDOW = 8
+    private const val COPY_REORDER_SHIFT_TICKS = 22_500L // 250 ms at the 90 kHz video timescale
     private const val FRAGMENT_MIN_TICKS = 90_000L // ~1s fragments for fast startup
     private const val FRAGMENT_MAX_TICKS = 270_000L // ~3s max if keyframes are sparse
 
@@ -82,6 +85,11 @@ object VideoTranscoder {
         return pipe.inputStream
     }
 
+    /** True when this phone has a decoder for [format] (some phones have none for AC-3, DTS or TrueHD). */
+    private fun canDecode(format: MediaFormat): Boolean =
+        runCatching { android.media.MediaCodecList(android.media.MediaCodecList.REGULAR_CODECS).findDecoderForFormat(format) != null }
+            .getOrDefault(true)
+
     private fun runTranscode(
         context: Context,
         uri: Uri,
@@ -107,6 +115,7 @@ object VideoTranscoder {
             var videoFormat: MediaFormat? = null
             var audioTrack = -1
             var audioFormat: MediaFormat? = null
+            var audioRank = -1
 
             for (i in 0 until extractor.trackCount) {
                 val fmt = extractor.getTrackFormat(i)
@@ -118,9 +127,19 @@ object VideoTranscoder {
                     if (audioTrackIndex >= 0 && i == audioTrackIndex) {
                         audioTrack = i
                         audioFormat = fmt
-                    } else if (audioTrackIndex < 0 && (audioTrack < 0 || mime == MediaFormat.MIMETYPE_AUDIO_AAC)) {
-                        audioTrack = i
-                        audioFormat = fmt
+                    } else if (audioTrackIndex < 0) {
+                        // Without a choice: AAC (copied as is) first, then any track this phone can decode. A first track the
+                        // phone cannot decode (AC-3, DTS, TrueHD are often missing) would otherwise leave the video silent.
+                        val rank = when {
+                            mime == MediaFormat.MIMETYPE_AUDIO_AAC -> 2
+                            canDecode(fmt) -> 1
+                            else -> 0
+                        }
+                        if (audioTrack < 0 || rank > audioRank) {
+                            audioTrack = i
+                            audioFormat = fmt
+                            audioRank = rank
+                        }
                     }
                 }
             }
@@ -163,10 +182,10 @@ object VideoTranscoder {
                 } else 30
                 val highBandwidth = NetworkUtils.isHighBandwidthLan(context)
                 val bitsPerPixelScale = when {
-                    highBandwidth && fps > 30 -> 6L
-                    highBandwidth -> 4L
-                    fps > 30 -> 3L
-                    else -> 2L
+                    highBandwidth && fps > 30 -> 8L
+                    highBandwidth -> 6L
+                    fps > 30 -> 5L
+                    else -> 4L
                 }
                 val maxBandBitrate = if (highBandwidth) 45_000_000L else 16_000_000L
                 val srcBitrate = if (videoFormat.containsKey(MediaFormat.KEY_BIT_RATE)) {
@@ -175,7 +194,8 @@ object VideoTranscoder {
                 var targetBitrate = ((outWidth.toLong() * outHeight) * bitsPerPixelScale)
                     .coerceIn(1_500_000L, maxBandBitrate)
                 if (srcBitrate > 0L && !needsDownscale) {
-                    targetBitrate = minOf(targetBitrate, (srcBitrate * 115L / 100L).coerceAtLeast(1_500_000L))
+                    // H.264 needs roughly 2x the bits of HEVC/VP9 for the same picture, so never go below 3x the source.
+                    targetBitrate = minOf(targetBitrate, (srcBitrate * 3L).coerceAtLeast(3_000_000L))
                 }
                 val bitrate = targetBitrate.toInt()
                 val baseFmt = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, outWidth, outHeight).apply {
@@ -221,7 +241,14 @@ object VideoTranscoder {
             var audioSampleRate = 44100
             var audioChannels = 2
             var decodedAudioChannels = 2
+            var decodedPcmEncoding = AudioFormat.ENCODING_PCM_16BIT
             var audioSpecConfig = ByteArray(0)
+            var loggedAudioFmt = false
+            var loggedFirstPcm = false
+            var audioRateCheckBytes = 0L
+            var audioRateFirstPtsUs = -1L
+            var audioRateLastPtsUs = -1L
+            var autoDetectedFloat = false
 
             if (hasAudio && audioFormat != null) {
                 val audioMime = audioFormat.getString(MediaFormat.KEY_MIME) ?: ""
@@ -321,7 +348,9 @@ object VideoTranscoder {
                         (firstAudioPtsUs - firstVideoPtsUs).coerceAtMost(2_000_000L)
                     } else 0L
                     val vOff = vGapUs * FragmentedMp4Writer.VIDEO_TIMESCALE / 1_000_000L
-                    val aOff = aGapUs * audioSampleRate / 1_000_000L
+                    // Copied video is presented COPY_REORDER_SHIFT_TICKS later (room for B-frame reordering); audio follows.
+                    val copyShift = if (videoPassthrough) COPY_REORDER_SHIFT_TICKS * audioSampleRate / FragmentedMp4Writer.VIDEO_TIMESCALE else 0L
+                    val aOff = aGapUs * audioSampleRate / 1_000_000L + copyShift
                     writer = FragmentedMp4Writer(
                         out = out,
                         width = if (videoPassthrough) srcWidth else outWidth,
@@ -346,6 +375,16 @@ object VideoTranscoder {
                 }
             }
 
+            fun addVideoSample(avcc: ByteArray, durTicks: Long, isSync: Boolean, cts: Int) {
+                // Flush previous fragment right before a sync frame so each fragment starts with an IDR frame
+                if (isSync && pendingVideoTicks >= FRAGMENT_MIN_TICKS) {
+                    flushFragmentIfReady(force = true)
+                }
+                pendingVideo.add(FragmentedMp4Writer.VideoSample(avcc, durTicks, isSync, cts))
+                pendingVideoTicks += durTicks
+                totalVideoTicks += durTicks
+            }
+
             fun pushVideoSample(avcc: ByteArray, ptsUs: Long, isSync: Boolean) {
                 if (firstVideoPtsUs < 0) firstVideoPtsUs = ptsUs
                 val targetTicks = ((ptsUs - firstVideoPtsUs) * FragmentedMp4Writer.VIDEO_TIMESCALE / 1_000_000L)
@@ -355,13 +394,44 @@ object VideoTranscoder {
                 } else {
                     (targetTicks - totalVideoTicks).coerceIn(300L, 30_000L)
                 }
-                // Flush previous fragment right before a sync frame so each fragment starts with an IDR frame
-                if (isSync && pendingVideoTicks >= FRAGMENT_MIN_TICKS) {
-                    flushFragmentIfReady(force = true)
+                addVideoSample(avcc, durTicks, isSync, 0)
+            }
+
+            // Source video that is copied as-is (H.264) keeps its B-frames. MediaExtractor hands the frames over in decode
+            // order with presentation times, so the decode times are rebuilt from those times (the i-th decoded frame gets
+            // the i-th smallest presentation time) and each frame carries its composition offset. Treating presentation
+            // times as decode times (what this did before) made frame pacing uneven, which looked like lag.
+            val reorderQueue = java.util.ArrayDeque<Triple<ByteArray, Long, Boolean>>()
+            val reorderTimes = java.util.PriorityQueue<Long>()
+            var prevCopy: Triple<ByteArray, Long, Boolean>? = null
+            var prevCopyDts = 0L
+            var prevCopyCts = 0
+            var lastCopyDur = 3750L
+            fun emitCopied() {
+                val sample = reorderQueue.removeFirst()
+                var dts = reorderTimes.poll() ?: sample.second
+                val before = prevCopy
+                if (before != null) {
+                    if (dts <= prevCopyDts) dts = prevCopyDts + 1
+                    val dur = (dts - prevCopyDts).coerceIn(1L, 90_000L)
+                    lastCopyDur = dur
+                    addVideoSample(before.first, dur, before.third, prevCopyCts)
                 }
-                pendingVideo.add(FragmentedMp4Writer.VideoSample(avcc, durTicks, isSync))
-                pendingVideoTicks += durTicks
-                totalVideoTicks += durTicks
+                prevCopy = sample
+                prevCopyDts = dts
+                prevCopyCts = (sample.second + COPY_REORDER_SHIFT_TICKS - dts).coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
+            }
+            fun pushCopiedSample(avcc: ByteArray, ptsUs: Long, isSync: Boolean) {
+                if (firstVideoPtsUs < 0) firstVideoPtsUs = ptsUs
+                val ticks = ((ptsUs - firstVideoPtsUs) * FragmentedMp4Writer.VIDEO_TIMESCALE / 1_000_000L).coerceAtLeast(0L)
+                reorderQueue.addLast(Triple(avcc, ticks, isSync))
+                reorderTimes.add(ticks)
+                if (reorderQueue.size > COPY_REORDER_WINDOW) emitCopied()
+            }
+            fun finishCopiedSamples() {
+                while (reorderQueue.isNotEmpty()) emitCopied()
+                prevCopy?.let { addVideoSample(it.first, lastCopyDur, it.third, prevCopyCts) }
+                prevCopy = null
             }
 
             fun pushAudioSample(raw: ByteArray, ptsUs: Long) {
@@ -422,7 +492,7 @@ object VideoTranscoder {
                                 readBuf.get(raw)
                                 val avcc = FragmentedMp4Writer.annexBToAvcc(raw)
                                 val isSync = (extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0
-                                pushVideoSample(avcc, pts, isSync)
+                                pushCopiedSample(avcc, pts, isSync)
                             }
                             extractor.advance()
                             progress = true
@@ -518,9 +588,12 @@ object VideoTranscoder {
                             if ((info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0 && info.size > 0) {
                                 buf.position(info.offset)
                                 buf.limit(info.offset + info.size)
-                                val (sps, pps) = FragmentedMp4Writer.extractSpsPps(buf, null)
-                                if (sps.isNotEmpty() && avcSps.isEmpty()) avcSps = sps
-                                if (pps.isNotEmpty() && avcPps.isEmpty()) avcPps = pps
+                                // This is the H.264 SPS/PPS, never the audio config.
+                                if (avcSps.isEmpty() || avcPps.isEmpty()) {
+                                    val (sps, pps) = FragmentedMp4Writer.extractSpsPps(buf.slice(), null)
+                                    if (sps.isNotEmpty()) avcSps = sps
+                                    if (pps.isNotEmpty()) avcPps = pps
+                                }
                             } else if ((info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0 && info.size > 0) {
                                 buf.position(info.offset)
                                 buf.limit(info.offset + info.size)
@@ -557,6 +630,13 @@ object VideoTranscoder {
                                     decodedAudioChannels = fmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
                                     audioChannels = decodedAudioChannels.coerceIn(1, 2)
                                 }
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && fmt.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
+                                    decodedPcmEncoding = fmt.getInteger(MediaFormat.KEY_PCM_ENCODING)
+                                }
+                                if (!loggedAudioFmt) {
+                                    loggedAudioFmt = true
+                                    Log.i(TAG, "AUD_DEC_FORMAT sr=$audioSampleRate srcCh=$decodedAudioChannels dstCh=$audioChannels pcmEnc=$decodedPcmEncoding fmt=$fmt")
+                                }
                                 ensureAudioEncoder()
                                 progress = true
                             } else if (outIdx >= 0) {
@@ -566,12 +646,38 @@ object VideoTranscoder {
                                     decBuf.limit(info.offset + info.size)
                                     val rawPcm = ByteArray(info.size)
                                     decBuf.get(rawPcm)
-                                    val pcm = if (decodedAudioChannels > audioChannels) {
-                                        downmixPcm16(rawPcm, decodedAudioChannels, audioChannels)
-                                    } else {
-                                        rawPcm
+                                    val ptsUs = info.presentationTimeUs.coerceAtLeast(0L)
+                                    if (!loggedFirstPcm) {
+                                        loggedFirstPcm = true
+                                        val hex = rawPcm.take(16).joinToString("") { "%02x".format(it) }
+                                        Log.i(TAG, "AUD_FIRST_PCM size=${rawPcm.size} ptsUs=$ptsUs pcmEnc=$decodedPcmEncoding srcCh=$decodedAudioChannels hex=$hex")
                                     }
-                                    pcmQueue.addLast(PcmChunk(pcm, info.presentationTimeUs.coerceAtLeast(0L)))
+                                    if (decodedPcmEncoding != AudioFormat.ENCODING_PCM_FLOAT && !autoDetectedFloat) {
+                                        if (audioRateFirstPtsUs < 0L) {
+                                            audioRateFirstPtsUs = ptsUs
+                                            audioRateLastPtsUs = ptsUs
+                                        } else if (ptsUs > audioRateLastPtsUs) {
+                                            audioRateLastPtsUs = ptsUs
+                                        }
+                                        audioRateCheckBytes += rawPcm.size
+                                        val elapsedUs = audioRateLastPtsUs - audioRateFirstPtsUs
+                                        if (elapsedUs >= 200_000L && audioSampleRate > 0 && decodedAudioChannels > 0) {
+                                            val expected16 = audioSampleRate.toDouble() * 2.0 * decodedAudioChannels * (elapsedUs / 1_000_000.0)
+                                            if (audioRateCheckBytes > expected16 * 1.75) {
+                                                autoDetectedFloat = true
+                                                Log.w(TAG, "AUD_FLOAT_DETECTED bytes=$audioRateCheckBytes expected16=${expected16.toLong()} elapsedUs=$elapsedUs — treating PCM as 32-bit float")
+                                            }
+                                        }
+                                    }
+                                    val isFloat = decodedPcmEncoding == AudioFormat.ENCODING_PCM_FLOAT || autoDetectedFloat
+                                    val pcm = when {
+                                        isFloat -> floatPcmToPcm16(rawPcm, decodedAudioChannels, audioChannels)
+                                        decodedAudioChannels > audioChannels -> downmixPcm16(rawPcm, decodedAudioChannels, audioChannels)
+                                        else -> rawPcm
+                                    }
+                                    if (pcm.isNotEmpty()) {
+                                        pcmQueue.addLast(PcmChunk(pcm, ptsUs))
+                                    }
                                 }
                                 dec.releaseOutputBuffer(outIdx, false)
                                 progress = true
@@ -597,7 +703,9 @@ object VideoTranscoder {
                             encBuf.clear()
                             val head = pcmQueue.first()
                             val avail = head.data.size - pcmOffset
-                            val toCopy = minOf(avail, encBuf.remaining())
+                            val frameBytes = (2 * audioChannels).coerceAtLeast(2)
+                            val rawCopy = minOf(avail, encBuf.remaining())
+                            val toCopy = if (rawCopy >= frameBytes) rawCopy - (rawCopy % frameBytes) else rawCopy
                             val bytesPerSec = (audioSampleRate.toLong() * 2L * audioChannels.toLong()).coerceAtLeast(1L)
                             val chunkPtsUs = head.ptsUs + (pcmOffset.toLong() * 1_000_000L) / bytesPerSec
                             encBuf.put(head.data, pcmOffset, toCopy)
@@ -633,9 +741,9 @@ object VideoTranscoder {
                             if ((info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0 && info.size > 0) {
                                 buf.position(info.offset)
                                 buf.limit(info.offset + info.size)
-                                val (sps, pps) = FragmentedMp4Writer.extractSpsPps(buf, null)
-                                if (sps.isNotEmpty() && avcSps.isEmpty()) avcSps = sps
-                                if (pps.isNotEmpty() && avcPps.isEmpty()) avcPps = pps
+                                if (info.size >= 2) {
+                                    audioSpecConfig = ByteArray(info.size).also { buf.get(it) }
+                                }
                             } else if ((info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0 && info.size > 0) {
                                 buf.position(info.offset)
                                 buf.limit(info.offset + info.size)
@@ -668,6 +776,7 @@ object VideoTranscoder {
             }
 
                 Log.i(TAG, "Transcode finished: videoTicks=$totalVideoTicks audioTicks=$totalAudioTicks sps=${avcSps.size} pps=${avcPps.size} hasAudio=$hasAudio aacCfg=${audioSpecConfig.size} writer=${writer != null}")
+            finishCopiedSamples()
             flushFragmentIfReady(force = true)
         } finally {
             runCatching { videoDecoder?.stop() }
@@ -684,26 +793,78 @@ object VideoTranscoder {
         }
     }
 
-    /** Downmixes interleaved 16-bit LE PCM from [srcCh] (e.g. 5.1) to [dstCh] (1 or 2). */
+    /**
+     * Smooth soft limiter preserving quiet dialogue loudness while preventing harsh digital clipping
+     * when summing 5.1/7.1 channels. Linear up to ~0.75, then smoothly approaches ±1.0.
+     */
+    private fun softLimit(x: Float): Float {
+        if (x in -0.75f..0.75f) return x
+        val sign = if (x >= 0f) 1f else -1f
+        val excess = (kotlin.math.abs(x) - 0.75f) / 0.25f
+        return sign * (0.75f + 0.25f * (excess / (1f + excess))).coerceAtMost(1f)
+    }
+
+    /** Converts interleaved 32-bit LE float PCM from [srcCh] to 16-bit LE PCM [dstCh] (1 or 2) with ITU-R downmix. */
+    private fun floatPcmToPcm16(pcm: ByteArray, srcCh: Int, dstCh: Int): ByteArray {
+        val sampleCount = pcm.size / (4 * srcCh)
+        if (sampleCount <= 0) return ByteArray(0)
+        val inBuf = ByteBuffer.wrap(pcm).order(ByteOrder.LITTLE_ENDIAN)
+        val out = ByteArray(sampleCount * 2 * dstCh)
+        val outBuf = ByteBuffer.wrap(out).order(ByteOrder.LITTLE_ENDIAN)
+        val norm = when {
+            srcCh >= 5 -> 0.85f
+            srcCh >= 3 -> 0.90f
+            else -> 1.0f
+        }
+        for (i in 0 until sampleCount) {
+            val fl = inBuf.getFloat()
+            val fr = if (srcCh >= 2) inBuf.getFloat() else fl
+            val c = if (srcCh >= 3) inBuf.getFloat() else 0f
+            val lfe = if (srcCh >= 4) inBuf.getFloat() else 0f
+            val ls = if (srcCh >= 5) inBuf.getFloat() else 0f
+            val rs = if (srcCh >= 6) inBuf.getFloat() else 0f
+            for (ch in 6 until srcCh) inBuf.getFloat()
+            if (dstCh == 1) {
+                val mono = softLimit(((fl + fr) * 0.5f + c * 0.707f + (ls + rs) * 0.35f + lfe * 0.1f) * norm)
+                outBuf.putShort((mono * 32767f).toInt().toShort())
+            } else {
+                val l = softLimit((fl + c * 0.707f + ls * 0.707f) * norm)
+                val r = softLimit((fr + c * 0.707f + rs * 0.707f) * norm)
+                outBuf.putShort((l * 32767f).toInt().toShort())
+                outBuf.putShort((r * 32767f).toInt().toShort())
+            }
+        }
+        return out
+    }
+
+    /** Downmixes interleaved 16-bit LE PCM from [srcCh] (e.g. 5.1) to [dstCh] (1 or 2) with ITU-R downmix. */
     private fun downmixPcm16(pcm: ByteArray, srcCh: Int, dstCh: Int): ByteArray {
         val sampleCount = pcm.size / (2 * srcCh)
         if (sampleCount <= 0) return ByteArray(0)
         val inBuf = ByteBuffer.wrap(pcm).order(ByteOrder.LITTLE_ENDIAN)
         val out = ByteArray(sampleCount * 2 * dstCh)
         val outBuf = ByteBuffer.wrap(out).order(ByteOrder.LITTLE_ENDIAN)
+        val norm = when {
+            srcCh >= 5 -> 0.85f
+            srcCh >= 3 -> 0.90f
+            else -> 1.0f
+        }
         for (i in 0 until sampleCount) {
-            val fl = inBuf.getShort().toInt()
-            val fr = if (srcCh >= 2) inBuf.getShort().toInt() else fl
-            val c = if (srcCh >= 3) inBuf.getShort().toInt() else 0
-            for (ch in 3 until srcCh) inBuf.getShort()
+            val fl = inBuf.getShort().toFloat() / 32768f
+            val fr = if (srcCh >= 2) inBuf.getShort().toFloat() / 32768f else fl
+            val c = if (srcCh >= 3) inBuf.getShort().toFloat() / 32768f else 0f
+            val lfe = if (srcCh >= 4) inBuf.getShort().toFloat() / 32768f else 0f
+            val ls = if (srcCh >= 5) inBuf.getShort().toFloat() / 32768f else 0f
+            val rs = if (srcCh >= 6) inBuf.getShort().toFloat() / 32768f else 0f
+            for (ch in 6 until srcCh) inBuf.getShort()
             if (dstCh == 1) {
-                val mono = ((fl + fr) / 2 + c / 2).coerceIn(-32768, 32767).toShort()
-                outBuf.putShort(mono)
+                val mono = softLimit(((fl + fr) * 0.5f + c * 0.707f + (ls + rs) * 0.35f + lfe * 0.1f) * norm)
+                outBuf.putShort((mono * 32767f).toInt().toShort())
             } else {
-                val l = (fl + (c * 7) / 10).coerceIn(-32768, 32767).toShort()
-                val r = (fr + (c * 7) / 10).coerceIn(-32768, 32767).toShort()
-                outBuf.putShort(l)
-                outBuf.putShort(r)
+                val l = softLimit((fl + c * 0.707f + ls * 0.707f) * norm)
+                val r = softLimit((fr + c * 0.707f + rs * 0.707f) * norm)
+                outBuf.putShort((l * 32767f).toInt().toShort())
+                outBuf.putShort((r * 32767f).toInt().toShort())
             }
         }
         return out

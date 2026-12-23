@@ -1,26 +1,55 @@
+# Gradle / Android Studio
 *.iml
-.gradle
-/local.properties
-/.idea
-/.idea/caches
-/.idea/libraries
-/.idea/modules.xml
-/.idea/workspace.xml
-/.idea/navEditor.xml
-/.idea/assetWizardSettings.xml
-.DS_Store
-/build
-/captures
-.externalNativeBuild
-.cxx
+.gradle/
+.kotlin/
+build/
+/captures/
+.externalNativeBuild/
+.cxx/
+.idea/
 local.properties
-.claude
-.kotlin
-key
-gradlew
-keystore.properties
+
+# Native build scratch (FreeRDP / OpenSSL sources and object files), any folder
+.freerdp-build/
+
+# Prebuilt native output the app build does not link
+# (include/ and lib/*.a are needed by app/src/main/cpp/CMakeLists.txt, so they stay)
+app/src/main/cpp/prebuilt/*/bin/
+app/src/main/cpp/prebuilt/*/objects-*/
+app/src/main/cpp/prebuilt/*/*.a
+app/src/main/cpp/prebuilt/*/lib/*.so
+app/src/main/cpp/prebuilt/*/lib/engines-3/
+app/src/main/cpp/prebuilt/*/lib/ossl-modules/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# Logs, temp and crash files
 *.log
-*.exe
+*.tmp
+*.bak
+*.orig
+*.rej
+*.swp
+*~
+.DS_Store
+hs_err_pid*
+replay_pid*
+core.[0-9]*
+*.hprof
+
+# Secrets and signing
+key/
+keystore.properties
+*.jks
+*.keystore
+
+# Binaries
 *.apk
-hs_err_pid*.log
-core.*
+*.aab
+*.exe
+
+# Local tool settings
+.claude/

@@ -607,7 +607,7 @@ fun RemoteScreen(
         .sortedWith(compareBy({ it.deviceLabel.lowercase() }, { it.deviceId }))
 
     val targets = buildList {
-        if (castState.device != null) add(RemoteTarget.Cast(castState))
+        if (castState.device != null && !castState.connecting) add(RemoteTarget.Cast(castState))
         liveRemotes.forEach { add(RemoteTarget.Web(it)) }
         if (state is TvRemote.State.Connected) add(RemoteTarget.Tv(state.host, state.link))
     }
@@ -3534,6 +3534,7 @@ private fun RockerHalfHitArea(
     onStep: (repeating: Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val currentOnStep by rememberUpdatedState(onStep)
     val haptic = LocalHapticFeedback.current
     val scheme = MaterialTheme.colorScheme
     val scope = rememberCoroutineScope()
@@ -3551,11 +3552,11 @@ private fun RockerHalfHitArea(
                     onPress = {
                         pressed = true
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onStep(false)
+                        currentOnStep(false)
                         val held = scope.launch {
                             delay(350)
                             while (true) {
-                                onStep(true)
+                                currentOnStep(true)
                                 delay(150)
                             }
                         }
@@ -3584,6 +3585,7 @@ private fun CircleRemoteButton(
     contentColor: Color = MaterialTheme.colorScheme.onSurface,
     content: @Composable () -> Unit,
 ) {
+    val currentOnClick by rememberUpdatedState(onClick)
     val haptic = LocalHapticFeedback.current
     var pressed by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(if (pressed) 0.92f else 1f, tween(80), label = "circlePress")
@@ -3606,7 +3608,7 @@ private fun CircleRemoteButton(
                     },
                     onTap = {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onClick()
+                        currentOnClick()
                     },
                 )
             },
@@ -3627,6 +3629,8 @@ private fun BottomPillButton(
     containerColor: Color = MaterialTheme.colorScheme.surfaceContainerHigh,
     content: @Composable () -> Unit,
 ) {
+    val currentOnClick by rememberUpdatedState(onClick)
+    val currentOnLongPress by rememberUpdatedState(onLongPress)
     val haptic = LocalHapticFeedback.current
     val scheme = MaterialTheme.colorScheme
     var pressed by remember { mutableStateOf(false) }
@@ -3651,12 +3655,12 @@ private fun BottomPillButton(
                     },
                     onTap = {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onClick()
+                        currentOnClick()
                     },
-                    onLongPress = onLongPress?.let { lp ->
+                    onLongPress = onLongPress?.let { _ ->
                         {
                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            lp()
+                            currentOnLongPress?.invoke()
                         }
                     },
                 )

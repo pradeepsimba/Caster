@@ -1,5 +1,6 @@
 package mano.algo.caster.server
 
+import mano.algo.caster.security.AutoBackupReceiver
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -98,6 +99,9 @@ class WifiReceiver : BroadcastReceiver() {
         val app = context.applicationContext
         if (intent.action == Intent.ACTION_BOOT_COMPLETED || intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) {
             WifiWatcher.refresh(app)
+            // Alarms do not survive a reboot or an update.
+            val days = AutoBackupReceiver.intervalDays(app)
+            if (days > 0) AutoBackupReceiver.schedule(app, days)
             return
         }
         val prefs = app.getSharedPreferences(WifiWatcher.PREFS, Context.MODE_PRIVATE)

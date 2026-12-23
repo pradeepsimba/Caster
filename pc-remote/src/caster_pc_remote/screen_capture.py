@@ -273,6 +273,48 @@ class ScreenCapturer:
     def _max_height(self) -> int:
         return int(self.max_width * 9 / 16)
 
+    def _fit_image(self, img):
+        w, h = img.size
+        max_h = self._max_height()
+        if w > self.max_width or h > max_h:
+            scale = min(self.max_width / max(1, w), max_h / max(1, h))
+            img = img.resize((max(2, int(w * scale) & ~1), max(2, int(h * scale) & ~1)))
+        return img.convert("RGB")
+
+    def grab_image(self):
+        """Returns a resized RGB PIL Image directly when possible, avoiding JPEG round-trips."""
+        # 1. Pillow ImageGrab (Windows, macOS, X11)
+        try:
+            from PIL import ImageGrab
+
+            return self._fit_image(ImageGrab.grab())
+        except Exception:
+            pass
+
+        # 2. mss
+        try:
+            import mss
+            from PIL import Image
+
+            with mss.mss() as sct:
+                idx = self.monitor_index if self.monitor_index < len(sct.monitors) else 1
+                shot = sct.grab(sct.monitors[idx])
+                img = Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX")
+                return self._fit_image(img)
+        except Exception:
+            pass
+
+        # 3. Fallback to encoded frame (Wayland portal / CLI tools)
+        raw = self.grab_jpeg()
+        if not raw:
+            return None
+        try:
+            from PIL import Image
+
+            return self._fit_image(Image.open(io.BytesIO(raw)))
+        except Exception:
+            return None
+
     def grab_jpeg(self) -> bytes | None:
         # 1. Wayland PipeWire portal
         if os.environ.get("XDG_SESSION_TYPE") == "wayland" or os.environ.get("WAYLAND_DISPLAY"):
@@ -345,36 +387,3 @@ class ScreenCapturer:
     def stop(self):
         if self._wayland is not None:
             self._wayland.stop()
-
-
-def grab_h264_chunk(width: int = 854, fps: int = 15, duration_sec: float = 1.0) -> bytes | None:
-    """Optional zero-latency H.264 Annex-B encoder helper using ffmpeg (when installed).
-
-    Returns raw H.264 bytes or None if ffmpeg/capture source is unavailable.
-    """
-    ffmpeg = shutil.which("ffmpeg")
-    if not ffmpeg:
-        return None
-    w = max(320, min(1920, int(width)))
-    f = max(1, min(30, int(fps)))
-    d = max(0.2, min(5.0, float(duration_sec)))
-    if os.name == "nt":
-        src = ["-f", "gdigrab", "-i", "desktop"]
-    elif os.environ.get("DISPLAY"):
-        src = ["-f", "x11grab", "-i", os.environ["DISPLAY"]]
-    else:
-        return None
-    cmd = [
-        ffmpeg, "-loglevel", "error",
-        "-framerate", str(f),
-        *src,
-        "-t", f"{d:.2f}",
-        "-vf", f"scale={w}:-2",
-        "-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency",
-        "-f", "h264", "pipe:1",
-    ]
-    try:
-        out = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=d + 3.0)
-        return out.stdout if out.returncode == 0 and out.stdout else None
-    except Exception:
-        return None

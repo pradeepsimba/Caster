@@ -20,6 +20,7 @@ object VncProtocol {
 
     const val ENC_RAW = 0
     const val ENC_COPY_RECT = 1
+    const val ENC_ZRLE = 16
     const val ENC_DESKTOP_SIZE = -223
 
     const val MSG_FRAMEBUFFER_UPDATE = 0
@@ -72,7 +73,7 @@ object VncProtocol {
         return buf.array()
     }
 
-    fun buildSetEncodings(encodings: IntArray = intArrayOf(ENC_RAW, ENC_COPY_RECT, ENC_DESKTOP_SIZE)): ByteArray {
+    fun buildSetEncodings(encodings: IntArray = intArrayOf(ENC_ZRLE, ENC_COPY_RECT, ENC_DESKTOP_SIZE, ENC_RAW)): ByteArray {
         val buf = ByteBuffer.allocate(4 + encodings.size * 4).order(ByteOrder.BIG_ENDIAN)
         buf.put(2.toByte()) // message-type = 2
         buf.put(0.toByte())
@@ -120,6 +121,101 @@ object VncProtocol {
         return buf.array()
     }
 
+    /**
+     * Decodes a single ZRLE tile payload (RFC 6143 §7.7.6) for 32bpp depth-24 little-endian RGB
+     * (3-byte CPIXEL: blue, green, red) into [outPixels] (ARGB_8888).
+     * Returns the updated read offset within [data].
+     */
+    fun decodeZrleTile(data: ByteArray, startOffset: Int, tw: Int, th: Int, outPixels: IntArray): Int {
+        var pos = startOffset
+        fun readU8(): Int = data[pos++].toInt() and 0xFF
+        fun readCpixel(): Int {
+            val b = readU8()
+            val g = readU8()
+            val r = readU8()
+            return (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+        }
+
+        val subenc = readU8()
+        val palSize = subenc and 0x7F
+        val rle = (subenc and 0x80) != 0
+        val count = tw * th
+
+        if (palSize == 0 && !rle) {
+            // Raw CPIXEL tile
+            for (i in 0 until count) outPixels[i] = readCpixel()
+            return pos
+        }
+        if (palSize == 1 && !rle) {
+            // Solid color tile
+            val c = readCpixel()
+            outPixels.fill(c, 0, count)
+            return pos
+        }
+        if (palSize in 2..16 && !rle) {
+            // Packed palette tile
+            val palette = IntArray(palSize) { readCpixel() }
+            val bitsPerPixel = when {
+                palSize == 2 -> 1
+                palSize <= 4 -> 2
+                else -> 4
+            }
+            val mask = (1 shl bitsPerPixel) - 1
+            for (y in 0 until th) {
+                var bits = 0
+                var bitsLeft = 0
+                for (x in 0 until tw) {
+                    if (bitsLeft == 0) {
+                        bits = readU8()
+                        bitsLeft = 8
+                    }
+                    bitsLeft -= bitsPerPixel
+                    val idx = (bits ushr bitsLeft) and mask
+                    outPixels[y * tw + x] = if (idx < palSize) palette[idx] else 0xFF000000.toInt()
+                }
+            }
+            return pos
+        }
+        if (palSize == 0 && rle) {
+            // Plain RLE tile
+            var i = 0
+            while (i < count) {
+                val c = readCpixel()
+                var runLen = 1
+                var lenByte: Int
+                do {
+                    lenByte = readU8()
+                    runLen += lenByte
+                } while (lenByte == 255)
+                val end = minOf(count, i + runLen)
+                while (i < end) outPixels[i++] = c
+            }
+            return pos
+        }
+        if (palSize in 2..127 && rle) {
+            // Palette RLE tile
+            val palette = IntArray(palSize) { readCpixel() }
+            var i = 0
+            while (i < count) {
+                val idxByte = readU8()
+                val idx = idxByte and 0x7F
+                val c = if (idx < palSize) palette[idx] else 0xFF000000.toInt()
+                var runLen = 1
+                if ((idxByte and 0x80) != 0) {
+                    var lenByte: Int
+                    do {
+                        lenByte = readU8()
+                        runLen += lenByte
+                    } while (lenByte == 255)
+                }
+                val end = minOf(count, i + runLen)
+                while (i < end) outPixels[i++] = c
+            }
+            return pos
+        }
+        throw IllegalStateException("Unsupported ZRLE subencoding $subenc")
+    }
+
     /** Maps a Unicode character or special key to X11 keysym. */
     fun charToKeysym(c: Char): Int = when (c) {
         '\n', '\r' -> 0xFF0D
@@ -139,5 +235,4 @@ object VncProtocol {
         return out
     }
 
-    fun readInt(dis: DataInputStream): Int = dis.readInt()
 }

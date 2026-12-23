@@ -215,8 +215,13 @@ object FileDropManager {
             val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "Caster")
             if (!dir.exists() && !dir.mkdirs()) throw IOException("Could not create Downloads/Caster")
             val dest = uniqueFile(dir, safeName)
-            dest.outputStream().use { out ->
-                written = copyBounded(input, out, expectedBytes)
+            try {
+                dest.outputStream().use { out ->
+                    written = copyBounded(input, out, expectedBytes)
+                }
+            } catch (e: Throwable) {
+                dest.delete()
+                throw e
             }
             location = dest.absolutePath
             savedUri = android.net.Uri.fromFile(dest).toString()
@@ -247,6 +252,7 @@ object FileDropManager {
             out.write(buf, 0, n)
             total += n
         }
+        if (expectedBytes > 0L && total < expectedBytes) throw IOException("Upload was cut off at $total of $expectedBytes bytes")
         return total
     }
 

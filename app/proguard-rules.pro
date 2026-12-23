@@ -46,3 +46,15 @@
 }
 -keepnames class io.netty.** { *; }
 -dontwarn java.lang.management.**
+
+# Google Cast manifest-declared options provider (loaded by reflection).
+-keep class mano.algo.caster.cast.CastOptionsProvider { *; }
+
+# Native FreeRDP JNI bridge and callback interface (invoked from libfreerdp_jni.so).
+-keep class mano.algo.caster.remote.FreeRdpNative { *; }
+-keep interface mano.algo.caster.remote.FreeRdpNative$Callback { *; }
+-keep class * implements mano.algo.caster.remote.FreeRdpNative$Callback { *; }
+
+# WebRTC native JNI bindings.
+-keep class org.webrtc.** { *; }
+-dontwarn org.webrtc.**

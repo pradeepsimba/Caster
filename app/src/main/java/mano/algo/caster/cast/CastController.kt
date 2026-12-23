@@ -1,5 +1,9 @@
 package mano.algo.caster.cast
 
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.async
+import kotlinx.coroutines.CoroutineExceptionHandler
 import android.content.ContentUris
 import android.content.Context
 import android.net.Uri
@@ -59,6 +63,7 @@ object CastController {
         val muted: Boolean = false,
         val positionSec: Int = 0,
         val durationSec: Int = 0,
+        val connecting: Boolean = false,
     )
 
     data class CastItem(val id: Long, val name: String, val kind: String = "v")
@@ -122,6 +127,7 @@ object CastController {
     private const val MAX_AUTO_RECONNECT = 3
     @Volatile private var transcodeFallbackId: Long? = null
     @Volatile private var transcodeFallbackStage: Int = 0 // 0=auto, 1=transcode original, 2=transcode 1080p
+    @Volatile private var selectedAudioTrackIndex: Int = -1
 
     private var appContext: Context? = null
     private var router: MediaRouter? = null
@@ -266,8 +272,9 @@ object CastController {
         }
         val title = c.mediaInfo?.metadata?.getString(MediaMetadata.KEY_TITLE)
         val isMuted = runCatching { castContext?.sessionManager?.currentCastSession?.isMute }.getOrNull() ?: _state.value.muted
-        val posSec = (c.approximateStreamPosition / 1000L).toInt().coerceAtLeast(0)
-        val durSec = ((c.mediaInfo?.streamDuration ?: 0L) / 1000L).toInt().coerceAtLeast(0)
+        val offset = offsetOf(c.mediaInfo?.contentId)
+        val posSec = (c.approximateStreamPosition / 1000L).toInt().coerceAtLeast(0) + offset
+        val durSec = ((c.mediaInfo?.streamDuration ?: 0L) / 1000L).toInt().coerceAtLeast(0).let { if (it > 0) it + offset else 0 }
         _state.value = _state.value.copy(
             title = title ?: _state.value.title,
             kind = _currentKind.value,
@@ -284,7 +291,7 @@ object CastController {
         )
     }
 
-    private fun hasActiveConnection(): Boolean = client != null || directSession != null
+    private fun hasActiveConnection(): Boolean = client != null || (directSession != null && !_state.value.connecting)
 
     /**
      * Starts [name] on the connected Chromecast. [baseUrl] is the media server's address (an IP, because a
@@ -347,9 +354,13 @@ object CastController {
         val metadataType: Int,
         val title: String,
         val subtitleUrl: String?,
+        /** Length of the whole video in ms when it is a converted stream (the Chromecast cannot learn it from the stream), else 0. */
+        val convertedDurationMs: Long = 0L,
     )
 
-    private fun resolveMedia(context: Context, id: Long, name: String, baseUrl: String, token: String, kind: String): ResolvedMedia {
+    private fun resolveMedia(
+        context: Context, id: Long, name: String, baseUrl: String, token: String, kind: String, startSec: Int = 0,
+    ): ResolvedMedia {
         val query = "?t=" + Uri.encode(token) + "&k=" + Uri.encode(kind)
         val (contentUri, fallbackMime, metadataType) = when (kind) {
             "i" -> Triple(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, "image/jpeg", MediaMetadata.MEDIA_TYPE_PHOTO)
@@ -359,13 +370,17 @@ object CastController {
         val uri = ContentUris.withAppendedId(contentUri, id)
         val rawMime = runCatching { context.contentResolver.getType(uri) }.getOrNull() ?: fallbackMime
         val stage = if (kind == "v" && transcodeFallbackId == id) transcodeFallbackStage else 0
-        val needsTranscode = kind == "v" && (stage > 0 || needsTranscodeForCast(context, uri, rawMime))
+        val audioIdx = if (kind == "v") selectedAudioTrackIndex else -1
+        val needsTranscode = kind == "v" && (stage > 0 || audioIdx >= 0 || needsTranscodeForCast(context, uri, rawMime))
         val mime = if (needsTranscode) "video/mp4" else rawMime
+        val audioParam = if (audioIdx >= 0) "&audio=$audioIdx" else ""
+        val startParam = if (needsTranscode && startSec > 0) "&start=$startSec" else ""
         val videoQuery = when {
-            stage >= 2 -> "$query&transcode=1&q=1080"
-            needsTranscode -> "$query&transcode=1"
+            stage >= 2 -> "$query&transcode=1&q=1080$audioParam$startParam"
+            needsTranscode -> "$query&transcode=1$audioParam$startParam"
             else -> query
         }
+        val convertedDurationMs = if (needsTranscode) videoDurationMs(context, uri) else 0L
         val hasSub = kind == "v" && (
             runCatching { SubtitleFinder.find(context, uri) }.getOrNull() != null ||
                 SubtitleFinder.hasEmbeddedSubtitle(context, uri)
@@ -378,7 +393,20 @@ object CastController {
             metadataType = metadataType,
             title = name,
             subtitleUrl = subUrl,
+            convertedDurationMs = convertedDurationMs,
         )
+    }
+
+    private fun videoDurationMs(context: Context, uri: Uri): Long {
+        val r = android.media.MediaMetadataRetriever()
+        return try {
+            r.setDataSource(context, uri)
+            r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+        } catch (_: Exception) {
+            0L
+        } finally {
+            runCatching { r.release() }
+        }
     }
 
     /** Returns true if the container or its codecs aren't universally supported for direct Chromecast playback. */
@@ -411,8 +439,8 @@ object CastController {
     }
 
     /** Everything the Chromecast needs to fetch one item: the address (with the pass), a picture, and subtitles when there are any. */
-    private fun mediaInfo(context: Context, id: Long, name: String, baseUrl: String, token: String, kind: String = "v"): MediaInfo {
-        val m = resolveMedia(context, id, name, baseUrl, token, kind)
+    private fun mediaInfo(context: Context, id: Long, name: String, baseUrl: String, token: String, kind: String = "v", startSec: Int = 0): MediaInfo {
+        val m = resolveMedia(context, id, name, baseUrl, token, kind, startSec)
         val metadata = MediaMetadata(m.metadataType).apply {
             putString(MediaMetadata.KEY_TITLE, m.title)
             addImage(WebImage(Uri.parse(m.thumbUrl)))
@@ -421,6 +449,10 @@ object CastController {
             .setStreamType(MediaInfo.STREAM_TYPE_BUFFERED)
             .setContentType(m.mime)
             .setMetadata(metadata)
+        // A converted stream doesn't say how long it is; tell the Chromecast (what is left after where this stream begins).
+        if (m.convertedDurationMs > 0) {
+            builder.setStreamDuration((m.convertedDurationMs - startSec * 1000L).coerceAtLeast(1L))
+        }
         if (m.subtitleUrl != null) {
             builder.setMediaTracks(
                 listOf(
@@ -437,8 +469,8 @@ object CastController {
         return builder.build()
     }
 
-    private fun directMediaJson(context: Context, id: Long, name: String, baseUrl: String, token: String, kind: String = "v"): JSONObject {
-        val m = resolveMedia(context, id, name, baseUrl, token, kind)
+    private fun directMediaJson(context: Context, id: Long, name: String, baseUrl: String, token: String, kind: String = "v", startSec: Int = 0): JSONObject {
+        val m = resolveMedia(context, id, name, baseUrl, token, kind, startSec)
         val metadata = JSONObject()
             .put("metadataType", m.metadataType)
             .put("title", m.title)
@@ -448,6 +480,7 @@ object CastController {
             .put("streamType", "BUFFERED")
             .put("contentType", m.mime)
             .put("metadata", metadata)
+        if (m.convertedDurationMs > 0) media.put("duration", ((m.convertedDurationMs - startSec * 1000L).coerceAtLeast(1L)) / 1000.0)
         if (m.subtitleUrl != null) {
             val track = JSONObject()
                 .put("trackId", SUBTITLE_TRACK)
@@ -479,22 +512,31 @@ object CastController {
             totalCount = _playlist.value.size.coerceAtLeast(1),
         )
         background.launch {
-            val resumeSec = startPositionSec?.takeIf { it > 0 } ?: if (kind == "v") ResumeStore.get(id)?.positionSec else null
+            // An explicit position (a seek, even to 0) wins; otherwise carry on from where this video was left.
+            val resumeSec = if (startPositionSec != null) startPositionSec.takeIf { it > 0 }
+            else if (kind == "v") ResumeStore.get(id)?.positionSec else null
             if (direct != null) {
-                val media = directMediaJson(context, id, name, baseUrl, token, kind)
+                val media = directMediaJson(context, id, name, baseUrl, token, kind, resumeSec ?: 0)
                 val tracks = if (kind == "v" && media.has("tracks")) longArrayOf(SUBTITLE_TRACK) else null
-                direct.load(media, autoplay = true, currentTimeSec = resumeSec?.toDouble(), activeTrackIds = tracks)
+                // A converted stream already begins at resumeSec: the Chromecast starts it from its own 0.
+                val begin = if (offsetOf(media.optString("contentId")) > 0) null else resumeSec?.toDouble()
+                direct.load(media, autoplay = true, currentTimeSec = begin, activeTrackIds = tracks)
             } else {
-                val info = mediaInfo(context, id, name, baseUrl, token, kind)
+                val info = mediaInfo(context, id, name, baseUrl, token, kind, resumeSec ?: 0)
                 val request = MediaLoadRequestData.Builder().setMediaInfo(info).setAutoplay(true)
-                resumeSec?.let { request.setCurrentTime(it * 1000L) }
+                if (offsetOf(info.contentId) == 0) resumeSec?.let { request.setCurrentTime(it * 1000L) }
                 if (kind == "v" && !info.mediaTracks.isNullOrEmpty()) request.setActiveTrackIds(longArrayOf(SUBTITLE_TRACK))
                 withContext(Dispatchers.Main) { client?.load(request.build()) }
             }
         }
     }
 
-    private val background = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val background = CoroutineScope(
+        SupervisorJob() + Dispatchers.IO + CoroutineExceptionHandler { _, e ->
+            // A direct (socket) session throws when the Wi-Fi link drops; report it instead of closing the app.
+            _state.value = _state.value.copy(error = "Lost the connection to the Chromecast (${e.message ?: e.javaClass.simpleName}).")
+        },
+    )
 
     /** At most this many items go to the Chromecast's queue at once (a long list is slow to hand over). */
     const val QUEUE_MAX = 20
@@ -511,7 +553,7 @@ object CastController {
         startPositionSec: Int?,
     ): Boolean {
         val direct = directSession
-        if (client == null && direct == null) {
+        if (client == null && (direct == null || _state.value.connecting)) {
             _state.value = _state.value.copy(error = "Not connected to a Chromecast. Choose one first.")
             return false
         }
@@ -535,37 +577,37 @@ object CastController {
         background.launch {
             if (direct != null) {
                 val arr = JSONArray()
-                clamped.forEachIndexed { idx, item ->
-                    val media = directMediaJson(context, item.id, item.name, baseUrl, token, item.kind)
+                clamped.parallelByFour { idx, item ->
+                    val resumeSec = if (idx == start && startPositionSec != null && startPositionSec > 0) {
+                        startPositionSec
+                    } else if (item.kind == "v") {
+                        ResumeStore.get(item.id)?.positionSec
+                    } else null
+                    val media = directMediaJson(context, item.id, item.name, baseUrl, token, item.kind, resumeSec ?: 0)
                     val qItem = JSONObject()
                         .put("media", media)
                         .put("autoplay", true)
                         .put("preloadTime", 20.0)
-                    val resumeSec = if (idx == start && startPositionSec != null && startPositionSec > 0) {
-                        startPositionSec
-                    } else if (item.kind == "v") {
-                        ResumeStore.get(item.id)?.positionSec
-                    } else null
-                    resumeSec?.let { qItem.put("startTime", it.toDouble()) }
+                    if (offsetOf(media.optString("contentId")) == 0) resumeSec?.let { qItem.put("startTime", it.toDouble()) }
                     if (item.kind == "v" && media.has("tracks")) {
                         qItem.put("activeTrackIds", JSONArray().put(SUBTITLE_TRACK))
                     }
-                    arr.put(qItem)
-                }
+                    qItem
+                }.forEach(arr::put)
                 direct.queueLoad(arr, start)
             } else {
-                val queueItems = clamped.mapIndexed { idx, item ->
-                    val info = mediaInfo(context, item.id, item.name, baseUrl, token, item.kind)
+                val queueItems = clamped.parallelByFour { idx, item ->
                     val resumeSec = if (idx == start && startPositionSec != null && startPositionSec > 0) {
                         startPositionSec
                     } else if (item.kind == "v") {
                         ResumeStore.get(item.id)?.positionSec
                     } else null
+                    val info = mediaInfo(context, item.id, item.name, baseUrl, token, item.kind, resumeSec ?: 0)
                     MediaQueueItem.Builder(info)
                         .setAutoplay(true)
                         .setPreloadTime(20.0)
                         .apply {
-                            resumeSec?.let { setStartTime(it.toDouble()) }
+                            if (offsetOf(info.contentId) == 0) resumeSec?.let { setStartTime(it.toDouble()) }
                             if (item.kind == "v" && !info.mediaTracks.isNullOrEmpty()) {
                                 setActiveTrackIds(longArrayOf(SUBTITLE_TRACK))
                             }
@@ -578,6 +620,13 @@ object CastController {
             }
         }
         return true
+    }
+
+    /** Maps in order, four at a time: preparing one item opens the video file, which is slow one by one. */
+    private suspend fun <T, R> List<T>.parallelByFour(transform: (Int, T) -> R): List<R> = coroutineScope {
+        withIndex().chunked(4).flatMap { group ->
+            group.map { (i, item) -> async { transform(i, item) } }.awaitAll()
+        }
     }
 
     /** Jumps to [index] in the current Chromecast playlist. */
@@ -636,14 +685,27 @@ object CastController {
         val state = c.playerState
         // Not while loading: the position is still 0 then, and would wipe the point being resumed from.
         if (durationMs <= 0 || (state != MediaStatus.PLAYER_STATE_PLAYING && state != MediaStatus.PLAYER_STATE_PAUSED)) return@ProgressListener
-        val posSec = (progressMs / 1000L).toInt().coerceAtLeast(0)
-        val durSec = (durationMs / 1000L).toInt().coerceAtLeast(0)
+        val offset = offsetOf(c.mediaInfo?.contentId)
+        val posSec = (progressMs / 1000L).toInt().coerceAtLeast(0) + offset
+        val durSec = (durationMs / 1000L).toInt().coerceAtLeast(0) + offset
         _state.value = _state.value.copy(positionSec = posSec, durationSec = durSec)
         val id = c.mediaInfo?.contentId?.let { VIDEO_ID.find(it)?.groupValues?.get(1)?.toLongOrNull() } ?: return@ProgressListener
         ResumeStore.record(id, posSec, durSec)
     }
 
     private val VIDEO_ID = Regex("/video/(\\d+)")
+    private val START_PARAM = Regex("[?&]start=(\\d+)")
+
+    /**
+     * A converted (transcoded) video is a stream with no fixed byte positions, so the Chromecast cannot jump inside it: a seek
+     * makes it wait for bytes that never come. Instead the phone starts a new stream at the wanted second (`&start=`), and the
+     * Chromecast's own clock then counts from that second. This is how far into the video such a stream begins.
+     */
+    private fun offsetOf(contentId: String?): Int = contentId?.let { START_PARAM.find(it)?.groupValues?.get(1)?.toIntOrNull() } ?: 0
+
+    private fun isConverted(contentId: String?): Boolean = contentId?.contains("transcode=1") == true
+
+    @Volatile private var directContentId: String? = null
     private const val SUBTITLE_TRACK = 1L
 
     // --- Chromecasts used before, and the ones in range now ---------------------------------------------------------
@@ -780,7 +842,7 @@ object CastController {
         }
         userStopping = false
         saveDirectHost(device.id, device.host)
-        _state.value = State(device = device.name, deviceId = device.id)
+        _state.value = State(device = device.name, deviceId = device.id, connecting = true)
         val appId = DirectCastSession.receiverAppId(context.applicationContext)
         val everConnected = java.util.concurrent.atomic.AtomicBoolean(false)
         lateinit var session: DirectCastSession
@@ -790,6 +852,8 @@ object CastController {
             onStatus = { status ->
                 if (directSession !== session) return@DirectCastSession
                 autoReconnectAttempts = 0
+                status.contentId?.let { directContentId = it }
+                val offset = offsetOf(status.contentId ?: directContentId)
                 _state.value = _state.value.copy(
                     title = status.title ?: _state.value.title,
                     kind = _currentKind.value,
@@ -797,13 +861,13 @@ object CastController {
                     totalCount = _playlist.value.size,
                     muted = status.muted,
                     playing = status.playing,
-                    positionSec = status.positionSec,
-                    durationSec = if (status.durationSec > 0) status.durationSec else _state.value.durationSec,
+                    positionSec = status.positionSec + offset,
+                    durationSec = if (status.durationSec > 0) status.durationSec + offset else _state.value.durationSec,
                     error = status.error,
                 )
                 if (status.recordResume) {
                     val id = status.contentId?.let { VIDEO_ID.find(it)?.groupValues?.get(1)?.toLongOrNull() }
-                    if (id != null) ResumeStore.record(id, status.positionSec, status.durationSec)
+                    if (id != null) ResumeStore.record(id, status.positionSec + offset, status.durationSec + offset)
                 }
             },
             onClosed = { err ->
@@ -838,8 +902,10 @@ object CastController {
         directSession = session
         background.launch {
             if (session.connect()) {
+                if (directSession !== session) return@launch
                 everConnected.set(true)
                 autoReconnectAttempts = 0
+                _state.value = _state.value.copy(connecting = false, error = null)
                 rememberDevice(device.id, device.name)
                 val pending = pendingReconnect
                 if (pending != null && pending.deviceId == device.id && directSession === session) {
@@ -985,6 +1051,7 @@ object CastController {
     /** Seeks to an absolute [positionMs] milliseconds on the active Chromecast stream. */
     fun seekTo(positionMs: Long) {
         val clampedMs = positionMs.coerceAtLeast(0L)
+        if (reloadToSeek(clampedMs)) return
         MultiCastSync.updateHost(
             mediaTitle = _state.value.title.orEmpty(),
             positionMs = clampedMs,
@@ -1000,14 +1067,49 @@ object CastController {
         c.seek(com.google.android.gms.cast.MediaSeekOptions.Builder().setPosition(clampedMs).build())
     }
 
+    /** For a converted stream a seek is a new stream beginning at the wanted second. False when the video isn't one. */
+    private fun reloadToSeek(positionMs: Long): Boolean {
+        if (!isConverted(client?.mediaInfo?.contentId ?: directContentId)) return false
+        val ctx = appContext ?: return false
+        val item = _playlist.value.getOrNull(_currentIndex.value) ?: return false
+        if (item.kind != "v" || lastBaseUrl.isBlank()) return false
+        val sec = (positionMs / 1000L).toInt()
+        MultiCastSync.updateHost(
+            mediaTitle = _state.value.title.orEmpty(),
+            positionMs = positionMs,
+            playing = _state.value.playing,
+            targetCount = 1,
+        )
+        _state.value = _state.value.copy(positionSec = sec)
+        load(ctx, item.id, item.name, lastBaseUrl, item.kind, startPositionSec = sec)
+        return true
+    }
+
     /** Seeks forward or backward by [deltaMs] milliseconds on the active Chromecast stream. */
     fun seekBy(deltaMs: Long) {
+        if (isConverted(client?.mediaInfo?.contentId ?: directContentId)) {
+            reloadToSeek((_state.value.positionSec * 1000L + deltaMs).coerceAtLeast(0L))
+            return
+        }
         directSession?.let { s ->
-            background.launch { runCatching { s.seek((s.approximatePositionSec() + deltaMs / 1000.0).coerceAtLeast(0.0)) } }
+            val targetMs = ((s.approximatePositionSec() * 1000.0) + deltaMs).toLong().coerceAtLeast(0L)
+            MultiCastSync.updateHost(
+                mediaTitle = _state.value.title.orEmpty(),
+                positionMs = targetMs,
+                playing = _state.value.playing,
+                targetCount = if (_state.value.device != null) 1 else 0,
+            )
+            background.launch { runCatching { s.seek(targetMs / 1000.0) } }
             return
         }
         val c = client ?: return
         val target = (c.approximateStreamPosition + deltaMs).coerceAtLeast(0L)
+        MultiCastSync.updateHost(
+            mediaTitle = _state.value.title.orEmpty(),
+            positionMs = target,
+            playing = _state.value.playing,
+            targetCount = if (_state.value.device != null) 1 else 0,
+        )
         c.seek(com.google.android.gms.cast.MediaSeekOptions.Builder().setPosition(target).build())
     }
 
@@ -1037,6 +1139,7 @@ object CastController {
 
     /** Stops the video and disconnects from the Chromecast. */
     fun stop() {
+        MultiCastSync.stopFollowers()
         userStopping = true
         autoReconnectAttempts = 0
         pendingReconnect = null

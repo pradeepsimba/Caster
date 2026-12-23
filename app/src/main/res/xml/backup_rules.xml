@@ -26,6 +26,13 @@
     <exclude domain="sharedpref" path="caster_autobackup.xml" />
     <exclude domain="sharedpref" path="caster_touch.xml" />
     <exclude domain="sharedpref" path="caster_jump_hosts.xml" />
+    <exclude domain="sharedpref" path="caster_ssh_snippets.xml" />
+    <exclude domain="sharedpref" path="caster_automation.xml" />
+    <exclude domain="sharedpref" path="caster_ssh_quick.xml" />
+    <exclude domain="sharedpref" path="caster_tools.xml" />
+    <exclude domain="file" path="ssh_known_hosts.json" />
+    <exclude domain="file" path="rdp_known_hosts.json" />
+    <exclude domain="file" path="local_tls_pins.properties" />
     <exclude domain="file" path="crash.log" />
     <exclude domain="file" path="activity.log" />
 </full-backup-content>

@@ -880,7 +880,7 @@ fun PcTouchpadScreen(
             ) {
                 if (remoteMode == PcRemoteController.Mode.WIFI_FILE) {
                     Surface(
-                        onClick = { mano.algo.caster.remote.PcReverseStream.setScreenActive(!reverseScreenOn) },
+                        onClick = { mano.algo.caster.remote.PcReverseStream.setScreenActive(!reverseScreenOn, context) },
                         shape = CircleShape,
                         color = if (reverseScreenOn) LiveGreen.copy(alpha = 0.22f) else scheme.surfaceContainerHighest,
                         border = if (reverseScreenOn) BorderStroke(1.dp, LiveGreen.copy(alpha = 0.55f)) else null,
@@ -2241,7 +2241,7 @@ private val EnterCodeIcon: ImageVector by lazy {
     }.build()
 }
 
-private val QrScanIcon: ImageVector by lazy {
+internal val QrScanIcon: ImageVector by lazy {
     ImageVector.Builder("QrScan", 24.dp, 24.dp, 24f, 24f).apply {
         path(fill = SolidColor(Color.Black)) {
             moveTo(3f, 11f)

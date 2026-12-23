@@ -32,6 +32,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
@@ -53,6 +54,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
@@ -81,6 +84,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import mano.algo.caster.cast.CastController
 import mano.algo.caster.cast.DlnaRendererClient
+import mano.algo.caster.cast.MultiCastSync
 import mano.algo.caster.remote.ConnectionProfile
 import mano.algo.caster.remote.ConnectionStore
 import mano.algo.caster.remote.LanHost
@@ -105,7 +109,7 @@ import java.net.URLEncoder
  * - Stream Relay (Chromecast & TV Remote)
  * - Automation Scenes & Wake-on-LAN Quick Actions
  * - Network Diagnostics (LAN Speed Test, LAN Scanner & Port Probe)
- * - Clipboard Sync, File Drop Inbox & Quick QR Generator
+ * - Clipboard Sync, File Drop Inbox, QR Reader & Quick QR Generator
  * - Watch History (view & clear on-device playback log)
  */
 @OptIn(ExperimentalLayoutApi::class)
@@ -114,10 +118,21 @@ fun ToolsScreen(
     onOpenSettings: () -> Unit,
     onOpenHistory: () -> Unit,
     onSavedToConnect: () -> Unit,
+    autoOpenQrScanner: Boolean = false,
+    onAutoOpenQrScannerHandled: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val toolsVm = remember(context) {
+        val owner = context as? androidx.lifecycle.ViewModelStoreOwner
+        if (owner != null) {
+            androidx.lifecycle.ViewModelProvider.create(owner)[mano.algo.caster.ui.viewmodel.ToolsViewModel::class.java]
+        } else {
+            mano.algo.caster.ui.viewmodel.ToolsViewModel()
+        }
+    }
+    val toolsUi by toolsVm.ui.collectAsStateWithLifecycle()
     val serverState by MediaServerService.state.collectAsStateWithLifecycle()
     val scanning by LanScanner.scanning.collectAsStateWithLifecycle()
     val progress by LanScanner.progress.collectAsStateWithLifecycle()
@@ -143,22 +158,38 @@ fun ToolsScreen(
     var sceneTvIp by remember { mutableStateOf("") }
     var sceneWebhook by remember { mutableStateOf("") }
 
-    // Network diagnostics state
-    var speedResult by remember { mutableStateOf<String?>(null) }
-    var speedTesting by remember { mutableStateOf(false) }
+    // Network diagnostics state (lifecycle-scoped in ToolsViewModel)
+    val speedResult = toolsUi.statusMessage
+    val speedTesting = toolsUi.busy && toolsUi.selectedTool == "speed_test"
 
     // LAN scanner state
     var hostFilter by remember { mutableStateOf("All") }
     var hostQuery by remember { mutableStateOf("") }
-    var inspectedHostIp by remember { mutableStateOf<String?>(null) }
+    val inspectedHostIp = toolsUi.selectedTool?.takeIf { it.startsWith("host:") }?.removePrefix("host:")
     var showProbeBox by remember { mutableStateOf(false) }
     var probeHostInput by remember { mutableStateOf("") }
     var probePortInput by remember { mutableStateOf("80") }
     var probeResult by remember { mutableStateOf<ProbeResult?>(null) }
-    var probing by remember { mutableStateOf(false) }
+    val probing = toolsUi.busy && toolsUi.selectedTool == "port_probe"
 
     // Quick QR state
     var qrInput by remember { mutableStateOf("") }
+    val toolsPrefs = remember(context) {
+        context.getSharedPreferences(ToolsHelpers.PREFS_NAME, Context.MODE_PRIVATE)
+    }
+    var showQrScanner by remember { mutableStateOf(false) }
+    var autoOpenQrLinks by remember {
+        mutableStateOf(toolsPrefs.getBoolean(ToolsHelpers.KEY_AUTO_OPEN_QR_LINKS, true))
+    }
+    val lastQrResult = remember(toolsUi.lastQrData) {
+        toolsUi.lastQrData?.let { ToolsHelpers.parseQrData(it) }
+    }
+    LaunchedEffect(autoOpenQrScanner) {
+        if (autoOpenQrScanner) {
+            showQrScanner = true
+            onAutoOpenQrScannerHandled()
+        }
+    }
 
     val filteredHosts = remember(hosts, hostFilter, hostQuery) {
         hosts.filter { h ->
@@ -335,11 +366,14 @@ fun ToolsScreen(
                     }
                 }
                 if (dlnaRenderers.isNotEmpty()) {
+                    val syncState by MultiCastSync.state.collectAsStateWithLifecycle()
+                    var syncedIds by remember { mutableStateOf(setOf<String>()) }
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         dlnaRenderers.forEach { renderer ->
+                            val isSynced = renderer.id in syncedIds
                             AssistChip(
                                 onClick = {
                                     val url = streamUrl.trim()
@@ -356,6 +390,25 @@ fun ToolsScreen(
                                 label = { Text("Push to ${renderer.name}", color = SshStyle.TextPrimary) },
                                 colors = AssistChipDefaults.assistChipColors(containerColor = SshStyle.CardBg),
                                 border = BorderStroke(1.dp, SshStyle.CardBorder),
+                            )
+                            AssistChip(
+                                onClick = {
+                                    syncedIds = if (isSynced) syncedIds - renderer.id else syncedIds + renderer.id
+                                    val followers = dlnaRenderers.filter { it.id in syncedIds }
+                                    MultiCastSync.setDlnaFollowers(followers)
+                                    val msg = if (isSynced) "Stopped syncing ${renderer.name}" else "Syncing ${renderer.name} with Cast"
+                                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                },
+                                label = {
+                                    Text(
+                                        if (isSynced) "Syncing (${syncState.targetCount})" else "Sync",
+                                        color = if (isSynced) SshStyle.Green else SshStyle.TextMuted,
+                                    )
+                                },
+                                colors = AssistChipDefaults.assistChipColors(
+                                    containerColor = if (isSynced) SshStyle.Green.copy(alpha = 0.14f) else SshStyle.CardBg,
+                                ),
+                                border = BorderStroke(1.dp, if (isSynced) SshStyle.Green.copy(alpha = 0.55f) else SshStyle.CardBorder),
                             )
                         }
                     }
@@ -513,10 +566,14 @@ fun ToolsScreen(
                             ),
                             onClick = {
                                 val running = serverState as? ServerState.Running ?: return@FilledTonalButton
-                                speedTesting = true
+                                toolsVm.selectTool("speed_test")
+                                toolsVm.setBusy(true)
                                 scope.launch {
-                                    speedResult = ToolsHelpers.measureLanSpeedMbps(running.baseUrl)
-                                    speedTesting = false
+                                    try {
+                                        toolsVm.setStatus(ToolsHelpers.measureLanSpeedMbps(running.baseUrl))
+                                    } finally {
+                                        toolsVm.setBusy(false)
+                                    }
                                 }
                             },
                         ) { Text(if (speedTesting) "Testing…" else "Speed Test") }
@@ -600,10 +657,14 @@ fun ToolsScreen(
                                     enabled = !probing && probeHostInput.isNotBlank() && (probePortInput.toIntOrNull() ?: 0) in 1..65535,
                                     onClick = {
                                         val port = probePortInput.toIntOrNull() ?: return@FilledTonalButton
-                                        probing = true
+                                        toolsVm.selectTool("port_probe")
+                                        toolsVm.setBusy(true)
                                         scope.launch {
-                                            probeResult = LanScanner.probeDiagnostic(context, probeHostInput, port)
-                                            probing = false
+                                            try {
+                                                probeResult = LanScanner.probeDiagnostic(context, probeHostInput, port)
+                                            } finally {
+                                                toolsVm.setBusy(false)
+                                            }
                                         }
                                     },
                                 ) { Text(if (probing) "Probing…" else "Run Probe") }
@@ -636,7 +697,7 @@ fun ToolsScreen(
                 filteredHosts.forEach { host ->
                     LanHostRow(
                         host = host,
-                        onInspect = { inspectedHostIp = host.ip },
+                        onInspect = { toolsVm.selectTool("host:${host.ip}") },
                         onOpenWeb = { url -> openUrlInBrowser(context, url) },
                         onCopyIp = { copyToClipboard(context, "IP Address", host.ip) },
                     )
@@ -731,7 +792,150 @@ fun ToolsScreen(
             }
         }
 
-        // 5. UTILITY: Quick QR Generator
+        // 5. UTILITY: QR Reader
+        item {
+            SshStyledCard(
+                badge = "UTILITY",
+                badgeColor = SshStyle.Accent,
+                title = "QR Reader",
+                subtitle = "Scan any QR code to view its data or open links in your browser",
+            ) {
+                Button(
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = SshStyle.Accent,
+                        contentColor = SshStyle.OnAccent,
+                    ),
+                    modifier = Modifier.fillMaxWidth().height(44.dp),
+                    onClick = { showQrScanner = true },
+                ) {
+                    Icon(QrScanIcon, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.size(8.dp))
+                    Text("Scan QR Code", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text(
+                            "Open links automatically",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = SshStyle.TextPrimary,
+                        )
+                        Text(
+                            "Launch web links in your default browser right after scanning",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = SshStyle.TextMuted,
+                        )
+                    }
+                    Switch(
+                        checked = autoOpenQrLinks,
+                        onCheckedChange = { checked ->
+                            autoOpenQrLinks = checked
+                            toolsPrefs.edit().putBoolean(ToolsHelpers.KEY_AUTO_OPEN_QR_LINKS, checked).apply()
+                        },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = SshStyle.OnAccent,
+                            checkedTrackColor = SshStyle.Accent,
+                        ),
+                    )
+                }
+                lastQrResult?.let { scanned ->
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = SshStyle.ChipBg,
+                        border = BorderStroke(1.dp, SshStyle.CardBorder),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Surface(
+                                        shape = RoundedCornerShape(50),
+                                        color = (if (scanned.type == QrContentType.URL) SshStyle.Accent else SshStyle.Amber).copy(alpha = 0.16f),
+                                    ) {
+                                        Text(
+                                            if (scanned.type == QrContentType.URL) "LINK" else "DATA",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (scanned.type == QrContentType.URL) SshStyle.Accent else SshStyle.Amber,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                        )
+                                    }
+                                    if (toolsUi.lastQrAutoOpened && scanned.urlToOpen != null) {
+                                        Text(
+                                            "Opened in browser",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = SshStyle.Green,
+                                        )
+                                    }
+                                }
+                                IconButton(
+                                    onClick = { toolsVm.clearLastQr() },
+                                    modifier = Modifier.size(28.dp),
+                                ) {
+                                    Icon(
+                                        Icons.Filled.Close,
+                                        contentDescription = "Clear scanned QR data",
+                                        tint = SshStyle.TextMuted,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
+                            }
+                            SelectionContainer {
+                                Text(
+                                    scanned.raw,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = SshStyle.TextPrimary,
+                                )
+                            }
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                scanned.urlToOpen?.let { url ->
+                                    FilledTonalButton(
+                                        shape = RoundedCornerShape(10.dp),
+                                        colors = ButtonDefaults.filledTonalButtonColors(
+                                            containerColor = SshStyle.Accent.copy(alpha = 0.18f),
+                                            contentColor = SshStyle.Accent,
+                                        ),
+                                        onClick = { openUrlInBrowser(context, url) },
+                                    ) { Text("Open in Browser") }
+                                }
+                                OutlinedButton(
+                                    shape = RoundedCornerShape(10.dp),
+                                    border = BorderStroke(1.dp, SshStyle.CardBorder),
+                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = SshStyle.TextPrimary),
+                                    onClick = { copyToClipboard(context, "QR data", scanned.raw) },
+                                ) { Text("Copy") }
+                                OutlinedButton(
+                                    shape = RoundedCornerShape(10.dp),
+                                    border = BorderStroke(1.dp, SshStyle.CardBorder),
+                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = SshStyle.TextPrimary),
+                                    onClick = { shareText(context, scanned.raw) },
+                                ) { Text("Share") }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 6. UTILITY: Quick QR Generator
         item {
             SshStyledCard(
                 badge = "UTILITY",
@@ -769,33 +973,74 @@ fun ToolsScreen(
                                     .size(180.dp)
                                     .clip(RoundedCornerShape(14.dp)),
                             )
-                            FilledTonalButton(
-                                shape = RoundedCornerShape(12.dp),
-                                colors = ButtonDefaults.filledTonalButtonColors(
-                                    containerColor = SshStyle.Amber.copy(alpha = 0.18f),
-                                    contentColor = SshStyle.Amber,
-                                ),
-                                onClick = {
-                                    val trimmed = qrInput.trim()
-                                    if (trimmed.isNotEmpty()) {
-                                        scope.launch {
-                                            val res = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                                                saveQrToDownloads(context, trimmed)
-                                            }
-                                            res.onSuccess { msg ->
-                                                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-                                            }.onFailure { err ->
-                                                Toast.makeText(
-                                                    context,
-                                                    "Download failed: ${err.message ?: "error"}",
-                                                    Toast.LENGTH_SHORT,
-                                                ).show()
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                FilledTonalButton(
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = ButtonDefaults.filledTonalButtonColors(
+                                        containerColor = SshStyle.Amber.copy(alpha = 0.18f),
+                                        contentColor = SshStyle.Amber,
+                                    ),
+                                    onClick = {
+                                        val trimmed = qrInput.trim()
+                                        if (trimmed.isNotEmpty()) {
+                                            scope.launch {
+                                                val res = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                                    saveQrToDownloads(context, trimmed)
+                                                }
+                                                res.onSuccess { msg ->
+                                                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                                }.onFailure { err ->
+                                                    Toast.makeText(
+                                                        context,
+                                                        "Download failed: ${err.message ?: "error"}",
+                                                        Toast.LENGTH_SHORT,
+                                                    ).show()
+                                                }
                                             }
                                         }
-                                    }
-                                },
-                            ) {
-                                Text("Download QR Code")
+                                    },
+                                ) {
+                                    Text("Download QR Code")
+                                }
+                                OutlinedButton(
+                                    shape = RoundedCornerShape(12.dp),
+                                    border = BorderStroke(1.dp, SshStyle.CardBorder),
+                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = SshStyle.TextPrimary),
+                                    onClick = {
+                                        val trimmed = qrInput.trim()
+                                        if (trimmed.isNotEmpty()) {
+                                            scope.launch {
+                                                val res = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                                    createShareableQrUri(context, trimmed)
+                                                }
+                                                res.onSuccess { uri ->
+                                                    val send = Intent(Intent.ACTION_SEND).apply {
+                                                        type = "image/png"
+                                                        putExtra(Intent.EXTRA_STREAM, uri)
+                                                        clipData = ClipData.newRawUri("QR Code", uri)
+                                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                                    }
+                                                    runCatching {
+                                                        context.startActivity(Intent.createChooser(send, "Share QR Code"))
+                                                    }.onFailure {
+                                                        Toast.makeText(context, "No app found to share QR code", Toast.LENGTH_SHORT).show()
+                                                    }
+                                                }.onFailure { err ->
+                                                    Toast.makeText(
+                                                        context,
+                                                        "Share failed: ${err.message ?: "error"}",
+                                                        Toast.LENGTH_SHORT,
+                                                    ).show()
+                                                }
+                                            }
+                                        }
+                                    },
+                                ) {
+                                    Text("Share QR")
+                                }
                             }
                         }
                     }
@@ -868,10 +1113,39 @@ fun ToolsScreen(
         item { Spacer(Modifier.height(12.dp)) }
     }
 
+    if (showQrScanner) {
+        QrScannerDialog(
+            title = "Scan QR Code",
+            subtitle = if (autoOpenQrLinks) {
+                "Point your camera at a QR code. Web links open in your browser automatically."
+            } else {
+                "Point your camera at any QR code to read its data."
+            },
+            onDismiss = { showQrScanner = false },
+            onResult = { raw ->
+                showQrScanner = false
+                val parsed = ToolsHelpers.parseQrData(raw)
+                val opened = if (autoOpenQrLinks && parsed.urlToOpen != null) {
+                    openUrlInBrowser(context, parsed.urlToOpen)
+                } else {
+                    false
+                }
+                toolsVm.setLastQr(parsed.raw, autoOpened = opened)
+                if (!opened) {
+                    Toast.makeText(
+                        context,
+                        if (parsed.type == QrContentType.URL) "Link scanned" else "QR data scanned",
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                }
+            },
+        )
+    }
+
     inspectedHost?.let { host ->
         LanHostInspectorDialog(
             host = host,
-            onDismiss = { inspectedHostIp = null },
+            onDismiss = { toolsVm.selectTool(null) },
             onSaveToConnect = { proto, port, name, username ->
                 ConnectionStore.save(
                     ConnectionProfile(
@@ -886,7 +1160,7 @@ fun ToolsScreen(
                 Toast.makeText(context, "Saved ${host.ip} (${proto.name}) to Connect", Toast.LENGTH_SHORT).show()
             },
             onGoToConnect = {
-                inspectedHostIp = null
+                toolsVm.selectTool(null)
                 onSavedToConnect()
             },
         )
@@ -1088,9 +1362,23 @@ private fun copyToClipboard(context: Context, label: String, text: String) {
     Toast.makeText(context, "Copied $label: $text", Toast.LENGTH_SHORT).show()
 }
 
-private fun openUrlInBrowser(context: Context, url: String) {
-    runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
-        .onFailure { Toast.makeText(context, "No browser app found for $url", Toast.LENGTH_SHORT).show() }
+private fun openUrlInBrowser(context: Context, url: String): Boolean {
+    return runCatching {
+        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+        true
+    }.getOrElse {
+        Toast.makeText(context, "No browser app found for $url", Toast.LENGTH_SHORT).show()
+        false
+    }
+}
+
+private fun shareText(context: Context, text: String) {
+    val send = Intent(Intent.ACTION_SEND).apply {
+        type = "text/plain"
+        putExtra(Intent.EXTRA_TEXT, text)
+    }
+    runCatching { context.startActivity(Intent.createChooser(send, "Share QR data")) }
+        .onFailure { Toast.makeText(context, "No app found to share text", Toast.LENGTH_SHORT).show() }
 }
 
 @Composable

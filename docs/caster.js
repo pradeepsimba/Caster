@@ -56,7 +56,8 @@
   let playQueue = [];                              // what "Next" walks through; fixed when playback starts
   let servedByPhone = false;                       // true when this page was loaded from a phone's own server
 
-  const base = d => 'http://' + d.host;
+  // The phone that served this page is reached the same way it was served (http or https).
+  const base = d => (d.host === location.host ? location.protocol : 'http:') + '//' + d.host;
   const tokenKey = d => 'caster.token.' + d.host;
   const token = d => store.get(tokenKey(d), null);
   const pwKey = () => current ? 'caster.pw.' + current.host : null;
@@ -123,8 +124,9 @@
       if (ctl) init.signal = ctl.signal;
       // Only an HTTPS page needs to declare it is knowingly reaching into the local network. On a plain HTTP
       // page (including one served by the phone itself) declaring it makes Chrome reject the request.
-      if (SECURE_PAGE) init.targetAddressSpace = 'local';
-      const r = await fetch('http://' + host + '/api/ping', init);
+      const own = host === location.host;    // the phone that served this page, possibly over https
+      if (SECURE_PAGE && !own) init.targetAddressSpace = 'local';
+      const r = await fetch(base({ host }) + '/api/ping', init);
       const j = await r.json();
       return j && j.app === 'caster' ? { host, name: j.name, id: j.id, pw: !!j.pw } : null;
     } catch (_e) { return null; } finally { clearTimeout(timer); }
@@ -713,10 +715,25 @@
   let retryCount = 0, retryTimer = null, silentResume = false;
   const RETRY_DELAYS_MS = [1500, 3000, 6000, 10000];
 
-  const getActualTime = () => video.currentTime || 0;
+  // A converted (transcoded) video is a stream with no fixed length that begins at `start`: the browser's own clock counts from
+  // that second and its duration is only what has arrived so far. So time and length are kept here against the whole video.
+  let streamOffset = 0;
+  const isConvertedSrc = () => /[?&](transcode=1|audio=\d|q=[1-9])/.test(video.getAttribute('src') || '');
+  const getActualTime = () => streamOffset + (video.currentTime || 0);
   const getActualDuration = () => {
-    if (isFinite(video.duration) && video.duration > 0) return video.duration;
+    if (isConvertedSrc() && knownDurationSec > 0) return knownDurationSec;
+    if (isFinite(video.duration) && video.duration > 0) return video.duration + streamOffset;
     return knownDurationSec || 0;
+  };
+  /** Starts [url] (a video address) over, beginning [sec] seconds into the video. */
+  const playFrom = (url, sec) => {
+    const u = new URL(url, location.href);
+    sec = Math.max(0, Math.floor(sec));
+    if (sec > 0) u.searchParams.set('start', String(sec)); else u.searchParams.delete('start');
+    streamOffset = sec;
+    video.src = u.toString();
+    video.load();
+    safePlay(video);
   };
 
   const fmtClock = sec => {
@@ -789,7 +806,7 @@
       const localT = video.currentTime || 0;
       for (let i = 0; i < b.length; i++) {
         if (b.start(i) <= localT + 0.5 && b.end(i) >= localT) {
-          buffered = b.end(i) / d;
+          buffered = (streamOffset + b.end(i)) / d;
         }
       }
     }
@@ -804,7 +821,22 @@
   function seekToTime(targetSec) {
     const d = getActualDuration();
     if (!isFinite(d) || d <= 0) return;
-    video.currentTime = Math.max(0, Math.min(d - 0.5, targetSec));
+    const target = Math.max(0, Math.min(d - 0.5, targetSec));
+    if (isConvertedSrc()) {
+      // Inside what has already arrived the browser can jump itself; anywhere else the phone starts a new stream there.
+      const local = target - streamOffset;
+      const b = video.buffered;
+      let held = false;
+      for (let i = 0; i < b.length; i++) if (local >= b.start(i) && local <= b.end(i) - 0.5) held = true;
+      if (held) { video.currentTime = local; } else {
+        $('buffering').hidden = false;
+        silentResume = true;
+        playFrom(video.getAttribute('src'), target);
+      }
+      updateTransport();
+      return;
+    }
+    video.currentTime = target;
     updateTransport();
   }
 
@@ -824,6 +856,7 @@
     $('settingsMenu').hidden = true;
     currentId = pid(v);
     resumeAt = (readPositions()[currentId] || {}).t || 0;
+    streamOffset = 0;
     knownDurationSec = v.durationMs > 0 ? v.durationMs / 1000 : 0;
     $('playerTitle').textContent = v.name;
     $('playerError').hidden = true;
@@ -860,9 +893,17 @@
     }
     if (kind === 'a') video.poster = base(current) + '/api/thumb/' + v.id + mediaQuery(); else video.removeAttribute('poster');
     video.pause();
-    video.src = url;
-    video.load();
-    safePlay(video);
+    if (kind === 'v' && resumeAt > 15 && /[?&]q=[1-9]/.test(url)) {
+      // A converted stream cannot be jumped into: begin it at the place to resume from.
+      const at = resumeAt;
+      resumeAt = 0;
+      silentResume = true;
+      playFrom(url, at);
+    } else {
+      video.src = url;
+      video.load();
+      safePlay(video);
+    }
     showUi();
     document.title = v.name + ' · Caster';
     setSession(v);
@@ -981,7 +1022,7 @@
 
   video.addEventListener('loadedmetadata', () => {
     video.playbackRate = SPEEDS[speedIdx];
-    if (resumeAt > 0 && resumeAt < video.duration - 15) {
+    if (resumeAt > 0 && !isConvertedSrc() && resumeAt < video.duration - 15) {
       video.currentTime = resumeAt;
       if (!silentResume) toast('Resumed at ' + fmtClock(resumeAt));
     }
@@ -1049,9 +1090,13 @@
       retryTimer = setTimeout(() => {
         retryTimer = null;
         if (!isOpen() || playQueue[queueIndex] !== v) return;
-        video.src = mediaUrl(v) + '&r=' + retryCount;
-        video.load();
-        safePlay(video);
+        const url = mediaUrl(v) + '&r=' + retryCount;
+        if (isConvertedSrc()) { const at = resumeAt > 0 ? resumeAt : 0; resumeAt = 0; playFrom((video.getAttribute('src') || url) + '&r=' + retryCount, at); } else {
+          streamOffset = 0;
+          video.src = url;
+          video.load();
+          safePlay(video);
+        }
       }, waitMs);
       return;
     }
@@ -1407,16 +1452,13 @@
     autoTranscodedId = v.id;
     u.searchParams.set('transcode', '1');
     const at = getActualTime();
-    if (at > 1) u.searchParams.set('start', Math.floor(at));
     resumeAt = 0;
     silentResume = true;
     $('buffering').hidden = false;
     $('playerError').hidden = true;
     $('playerNote').hidden = true;
     video.pause();
-    video.src = u.toString();
-    video.load();
-    safePlay(video);
+    playFrom(u.toString(), at > 1 ? at : 0);
     return true;
   }
 
@@ -1866,12 +1908,9 @@
       const u = new URL(video.src, location.href);
       u.searchParams.set('audio', String(track.index));
       const t = getActualTime();
-      if (t > 1) u.searchParams.set('start', String(Math.floor(t)));
-      resumeAt = t;
+      resumeAt = 0;
       silentResume = true;
-      video.src = u.toString();
-      video.load();
-      safePlay(video);
+      playFrom(u.toString(), t > 1 ? t : 0);
       toast('Audio: ' + label);
       showUi();
     };
@@ -1921,10 +1960,11 @@
     const sort = store.get('caster.sort', 'new');
     $('sort').value = sort in SORTS ? sort : 'new';
     // Served by a phone itself? Then that phone is the device and we can go straight to pairing.
-    if (!SECURE_PAGE && location.protocol === 'http:') {
+    if (location.protocol === 'http:' || location.protocol === 'https:') {
       const self = await ping(location.host);
       if (self) {
         servedByPhone = true;
+        $('httpsNote').hidden = true;
         current = self;
         saveDevice(self);
         renderDevices();
@@ -2128,11 +2168,12 @@
             btn.className = 'chipbtn';
             btn.textContent = pl.name + ' (' + (pl.items ? pl.items.length : 0) + ')';
             btn.onclick = () => {
-              if (pl.items && pl.items.length) {
-                toast('Playing ' + pl.name);
-              } else {
-                toast(pl.name + ' is empty');
-              }
+              // Only what is in the list on screen can be played; a playlist may hold other kinds too.
+              const found = (pl.items || [])
+                .map(it => it.kind === kind && videos.find(v => String(v.id) === String(it.id)))
+                .filter(Boolean);
+              if (found.length) play(found[0], found);
+              else toast(pl.items && pl.items.length ? 'Open the tab that holds these files, then try again' : pl.name + ' is empty');
             };
             wrap.appendChild(btn);
           });
@@ -2290,10 +2331,17 @@
         } else {
           u.searchParams.set('q', q);
         }
-        const t = videoEl.currentTime || 0;
-        if (t > 1) u.searchParams.set('start', Math.floor(t));
-        videoEl.src = u.toString();
-        videoEl.play().catch(() => {});
+        const t = getActualTime();           // counts from the start of the video, also on a converted stream
+        if (/[?&](q=[1-9]|transcode=)/.test(u.search)) {
+          playFrom(u.toString(), t);
+        } else {
+          u.searchParams.delete('start');
+          streamOffset = 0;
+          resumeAt = t > 1 ? t : 0;
+          silentResume = true;
+          videoEl.src = u.toString();
+          videoEl.play().catch(() => {});
+        }
       };
     }
 
@@ -2324,12 +2372,12 @@
           }, 4000);
           if (current && curToken()) {
             try {
-              const mr = await fetch(apiBase() + '/api/list?k=m&t=' + encodeURIComponent(curToken()));
+              const mr = await fetch(apiBase() + '/api/list?k=a&t=' + encodeURIComponent(curToken()));
               if (mr.ok) {
                 const md = await mr.json();
-                const firstTrack = (md.items || [])[0];
+                const firstTrack = (md.videos || [])[0];
                 if (firstTrack && slideTimer) {
-                  slideAudio = new Audio(apiBase() + '/media/' + firstTrack.id + '?k=m&t=' + encodeURIComponent(curToken()));
+                  slideAudio = new Audio(apiBase() + '/video/' + firstTrack.id + '?k=a&t=' + encodeURIComponent(curToken()));
                   slideAudio.loop = true;
                   slideAudio.volume = 0.45;
                   slideAudio.play().catch(() => {});

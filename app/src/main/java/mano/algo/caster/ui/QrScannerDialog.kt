@@ -2,6 +2,8 @@ package mano.algo.caster.ui
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.Activity
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.ImageFormat
 import android.hardware.camera2.CameraCaptureSession
@@ -10,8 +12,10 @@ import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CaptureRequest
 import android.media.ImageReader
+import android.net.Uri
 import android.os.Handler
 import android.os.HandlerThread
+import android.provider.Settings
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -46,8 +50,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
+import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import com.google.zxing.BinaryBitmap
+import com.google.zxing.DecodeHintType
 import com.google.zxing.PlanarYUVLuminanceSource
 import com.google.zxing.common.HybridBinarizer
 import com.google.zxing.qrcode.QRCodeReader
@@ -58,6 +64,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 fun QrScannerDialog(
     onResult: (String) -> Unit,
     onDismiss: () -> Unit,
+    title: String = "Scan PC QR Code",
+    subtitle: String = "Point your camera at the QR code on the Caster desktop app, then approve on your PC.",
 ) {
     val context = LocalContext.current
     var hasCamera by remember {
@@ -65,8 +73,10 @@ fun QrScannerDialog(
             ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED,
         )
     }
+    var deniedOnce by remember { mutableStateOf(false) }
     val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         hasCamera = granted
+        if (!granted) deniedOnce = true
     }
 
     LaunchedEffect(Unit) {
@@ -88,21 +98,44 @@ fun QrScannerDialog(
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Text(
-                    "Scan PC QR Code",
+                    title,
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
                 )
                 Text(
-                    "Point your camera at the QR code on the Caster desktop app, then approve on your PC.",
+                    subtitle,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 if (!hasCamera) {
+                    val activity = context as? Activity
+                    val permanentlyDenied = deniedOnce && activity != null &&
+                        !ActivityCompat.shouldShowRequestPermissionRationale(activity, Manifest.permission.CAMERA)
+                    Text(
+                        if (permanentlyDenied) {
+                            "Camera permission is blocked. Enable it in app settings to scan QR codes."
+                        } else {
+                            "Camera access is needed to scan QR codes."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                     Button(
-                        onClick = { permLauncher.launch(Manifest.permission.CAMERA) },
+                        onClick = {
+                            if (permanentlyDenied) {
+                                context.startActivity(
+                                    Intent(
+                                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                        Uri.parse("package:${context.packageName}"),
+                                    ),
+                                )
+                            } else {
+                                permLauncher.launch(Manifest.permission.CAMERA)
+                            }
+                        },
                         shape = RoundedCornerShape(12.dp),
                     ) {
-                        Text("Allow Camera")
+                        Text(if (permanentlyDenied) "Open Settings" else "Allow Camera")
                     }
                 } else {
                     Box(
@@ -154,6 +187,7 @@ private fun CameraQrPreview(onDecoded: (String) -> Unit) {
                         th = thread
                         val bg = Handler(thread.looper)
                         val qrReader = QRCodeReader()
+                        val decodeHints = mapOf(DecodeHintType.TRY_HARDER to true)
                         val reader = ImageReader.newInstance(640, 480, ImageFormat.YUV_420_888, 2)
                         ir = reader
                         reader.setOnImageAvailableListener({ r ->
@@ -162,23 +196,31 @@ private fun CameraQrPreview(onDecoded: (String) -> Unit) {
                                 if (delivered.get()) return@setOnImageAvailableListener
                                 val plane = img.planes[0]
                                 val buf = plane.buffer
-                                val bytes = ByteArray(buf.remaining())
-                                buf.get(bytes)
-                                val src = PlanarYUVLuminanceSource(
-                                    bytes,
-                                    plane.rowStride,
-                                    img.height,
-                                    0,
-                                    0,
-                                    img.width,
-                                    img.height,
-                                    false,
-                                )
-                                val res = runCatching { qrReader.decode(BinaryBitmap(HybridBinarizer(src))) }.getOrNull()
-                                if (res != null && delivered.compareAndSet(false, true)) {
+                                val rowStride = plane.rowStride
+                                val w = img.width
+                                val h = img.height
+                                val bytes = if (rowStride == w && buf.remaining() >= w * h) {
+                                    ByteArray(w * h).also { buf.get(it) }
+                                } else {
+                                    ByteArray(w * h).also { dst ->
+                                        val row = ByteArray(rowStride)
+                                        for (y in 0 until h) {
+                                            val toRead = if (y == h - 1) minOf(w, buf.remaining()) else minOf(rowStride, buf.remaining())
+                                            if (toRead <= 0) break
+                                            buf.get(row, 0, toRead)
+                                            System.arraycopy(row, 0, dst, y * w, minOf(w, toRead))
+                                        }
+                                    }
+                                }
+                                val src = PlanarYUVLuminanceSource(bytes, w, h, 0, 0, w, h, false)
+                                val res = runCatching {
+                                    qrReader.decode(BinaryBitmap(HybridBinarizer(src)), decodeHints)
+                                }.getOrNull()
+                                if (res != null && !res.text.isNullOrBlank() && delivered.compareAndSet(false, true)) {
                                     mainHandler.post { onDecoded(res.text) }
                                 }
                             } finally {
+                                qrReader.reset()
                                 img.close()
                             }
                         }, bg)

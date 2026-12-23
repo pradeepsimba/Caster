@@ -14,10 +14,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -108,10 +108,15 @@ fun DiagnosticsCard() {
                             context.startActivity(Intent.createChooser(share, "Share diagnostics"))
                         }
                     }, shape = RoundedCornerShape(14.dp)) { Text("Share bundle") }
-                    TextButton(onClick = {
+                    androidx.compose.material3.IconButton(onClick = {
                         report = ""
                         scope.launch(kotlinx.coroutines.Dispatchers.IO) { CrashLog.clear(context) }
-                    }) { Text("Clear") }
+                    }) {
+                        androidx.compose.material3.Icon(
+                            androidx.compose.material.icons.Icons.Filled.Close,
+                            contentDescription = "Clear report",
+                        )
+                    }
                 }
             }
         }

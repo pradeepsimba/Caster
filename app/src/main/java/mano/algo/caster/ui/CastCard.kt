@@ -163,8 +163,13 @@ fun CastCard(onChooseVideo: () -> Unit, modifier: Modifier = Modifier) {
                     return@Column
                 }
 
-                // Connected device card: tap it to choose media, play/pause, or stop.
-                if (cast.device != null) {
+                // Connected or connecting device card: tap connected row to choose media, play/pause, or stop.
+                if (cast.device != null && cast.connecting) {
+                    ConnectingCastRow(
+                        name = cast.device ?: "Chromecast",
+                        onCancel = { CastController.stop() },
+                    )
+                } else if (cast.device != null) {
                     val subtitle = when {
                         cast.title != null -> (if (cast.playing) "Playing · " else "Paused · ") + cast.title
                         else -> "Tap to choose video or stop"
@@ -199,7 +204,7 @@ fun CastCard(onChooseVideo: () -> Unit, modifier: Modifier = Modifier) {
         }
     }
 
-    if (showDeviceActions && cast.device != null) {
+    if (showDeviceActions && cast.device != null && !cast.connecting) {
         val mediaLoaded = CastController.hasLoadedMedia()
         AlertDialog(
             onDismissRequest = { showDeviceActions = false },
@@ -291,6 +296,32 @@ fun CastCard(onChooseVideo: () -> Unit, modifier: Modifier = Modifier) {
                 TextButton(onClick = { showDirectChooser = false }) { Text("Close") }
             },
         )
+    }
+}
+
+@Composable
+private fun ConnectingCastRow(name: String, onCancel: () -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp)),
+        shape = RoundedCornerShape(16.dp),
+        color = scheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, scheme.outlineVariant),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("Connecting…", style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            TextButton(onClick = onCancel) { Text("Cancel") }
+        }
     }
 }
 

@@ -74,6 +74,9 @@ abstract class MediaHttpServer(private val hostname: String, private val request
     /** Runs one PC-commands WebSocket. [send] pushes a text frame; [isOpen] turns false once the PC hung up. Returns to close it. */
     open suspend fun pcSocket(request: MediaRequest, send: suspend (String) -> Unit, isOpen: () -> Boolean) {}
 
+    /** Handles an incoming text frame from the PC WebSocket (e.g. `webrtc_answer` / `webrtc_error`). */
+    open fun onPcSocketMessage(request: MediaRequest, text: String) {}
+
     fun start(https: Boolean = false) {
         check(!isAlive)
         try {
@@ -95,17 +98,22 @@ abstract class MediaHttpServer(private val hostname: String, private val request
                     maxFrameSize = 1L shl 20
                 }
                 routing {
-                    webSocket(PC_SOCKET_PATH) {
-                        val request = MediaRequest(call)
-                        if (!pcSocketAllowed(request)) {
-                            close(CloseReason(CloseReason.Codes.VIOLATED_POLICY, "unauthorized"))
-                            return@webSocket
+                    route(PC_SOCKET_PATH) {
+                        // Refused before the upgrade, so a client without the PC key gets a plain 401, not an open socket.
+                        intercept(ApplicationCallPipeline.Plugins) {
+                            if (!pcSocketAllowed(MediaRequest(call))) {
+                                call.respond(HttpStatusCode.Unauthorized)
+                                finish()
+                            }
                         }
-                        val reader = launch { try { for (frame in incoming) Unit } catch (_: Exception) { } }
-                        try {
-                            pcSocket(request, { send(Frame.Text(it)) }, { isActive && !outgoing.isClosedForSend })
-                        } finally {
-                            reader.cancel()
+                        webSocket {
+                            val request = MediaRequest(call)
+                            val reader = launch { try { for (frame in incoming) Unit } catch (_: Exception) { } }
+                            try {
+                                pcSocket(request, { send(Frame.Text(it)) }, { isActive && !outgoing.isClosedForSend })
+                            } finally {
+                                reader.cancel()
+                            }
                         }
                     }
                 }

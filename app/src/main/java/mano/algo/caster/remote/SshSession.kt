@@ -108,6 +108,9 @@ object SshSession {
         }
 
         scope.launch {
+            // Held here until published, so a failed or overtaken attempt can close what it opened.
+            var opened: Session? = null
+            var jump: Session? = null
             try {
                 if (normalizedProfile.host.isEmpty()) error("Host cannot be empty.")
 
@@ -125,18 +128,24 @@ object SshSession {
 
                 val ctxJump = ConnectionStore.appContext?.let { SshProxyJump.getForProfile(it, normalizedProfile.id) }
                 val (connectHost, connectPort) = if (ctxJump != null) {
-                    val (_, localPort) = openProxyJumpTunnel(
+                    val (tunnel, localPort) = openProxyJumpTunnel(
                         jsch = jsch,
                         jumpSpec = ctxJump,
                         jumpPassword = normalizedProfile.password,
                         targetHost = normalizedProfile.host,
                         targetPort = normalizedProfile.port,
                     )
+                    jump = tunnel
                     "127.0.0.1" to localPort
                 } else {
                     normalizedProfile.host to normalizedProfile.port
                 }
                 val session = jsch.getSession(effectiveUser, connectHost, connectPort)
+                opened = session
+                // Through a jump host the address is a local tunnel: check the real server's host key, not 127.0.0.1's.
+                if (ctxJump != null) {
+                    session.setHostKeyAlias(SshKnownHosts.hostKeyId(normalizedProfile.host, normalizedProfile.port))
+                }
                 if (normalizedProfile.authMethod == AuthMethod.PASSWORD) {
                     session.setPassword(normalizedProfile.password.toByteArray(Charsets.UTF_8))
                 }
@@ -172,9 +181,11 @@ object SshSession {
                     if (mine != generation) {
                         runCatching { shell.disconnect() }
                         runCatching { session.disconnect() }
+                        runCatching { jump?.disconnect() }
                         return@launch
                     }
                     jschSession = session
+                    activeJumpSession = jump
                     shellChannel = shell
                     shellOut = outStream
                 }
@@ -186,10 +197,12 @@ object SshSession {
                 }
                 startReader(mine, inStream, shell, normalizedProfile)
             } catch (e: Throwable) {
+                runCatching { opened?.disconnect() }
+                runCatching { jump?.disconnect() }
                 if (mine != generation) return@launch
                 val mismatch = SshKnownHosts.lastMismatch
                 val msg = if (mismatch != null) {
-                    "Host key changed for ${mismatch.host}! New: ${mismatch.sha256Fingerprint} (was ${mismatch.previousFingerprint ?: "unknown"}). Remove old key in Settings or re-trust if expected."
+                    "Host key changed for ${mismatch.host}! New: ${mismatch.sha256Fingerprint} (was ${mismatch.previousFingerprint ?: "unknown"}). If you changed the server on purpose, trust the new key below."
                 } else {
                     e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName
                 }
@@ -198,6 +211,12 @@ object SshSession {
                 _state.value = State.Failed(normalizedProfile, msg)
             }
         }
+    }
+
+    /** Forgets the stored host key for [profile] (the server's key changed on purpose) and reconnects, trusting the new one. */
+    fun trustNewHostKey(profile: ConnectionProfile) {
+        ConnectionStore.appContext?.let { SshKnownHosts.removeHost(it, profile.host.trim(), profile.port) }
+        connect(profile)
     }
 
     /**
@@ -225,8 +244,12 @@ object SshSession {
             },
         )
         jumpSession.connect(timeoutMs)
-        val localPort = jumpSession.setPortForwardingL(0, targetHost, targetPort)
-        activeJumpSession = jumpSession
+        val localPort = try {
+            jumpSession.setPortForwardingL(0, targetHost, targetPort)
+        } catch (e: Throwable) {
+            jumpSession.disconnect()
+            throw e
+        }
         return jumpSession to localPort
     }
 

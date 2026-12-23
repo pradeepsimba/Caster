@@ -214,6 +214,8 @@ object TvRemote {
     private var connectJob: Job? = null
     private var sender: Job? = null
     @Volatile private var reconnecting = false
+    /** Counts replaced links, so a failure seen on an old link does not reconnect a second time. */
+    @Volatile private var linkEpoch = 0
 
     // Commands go through one queue, in order, and none is dropped (every typed letter matters). A held button is the
     // exception: it skips a press while the TV is still working through earlier ones, so it can't build up a lag.
@@ -267,6 +269,8 @@ object TvRemote {
         val edit = p.edit().putString(KEY_RECENT, recentAddresses(p).filter { it != address }.joinToString("\n"))
         if (host != null && recentAddresses(p).none { it != address && TvCommands.parseTarget(it)?.host == host }) {
             edit.remove(KEY_MAC_PREFIX + host)
+            // A factory-reset Fire TV has a new certificate; keeping the old pin would lock it out for good.
+            mano.algo.caster.security.LocalTlsPin.clear("firetv:$host")
         }
         edit.apply()
         refreshSaved(context)
@@ -994,6 +998,7 @@ object TvRemote {
         val queue = commands
         sender = scope.launch {
             for (task in queue) {
+                val epoch = linkEpoch
                 try {
                     task()
                     if (mine == generation) donePending() // a finished task of an old connection isn't counted
@@ -1003,7 +1008,7 @@ object TvRemote {
                 } catch (e: Throwable) {
                     // On a transient IO drop (e.g. TV closed an idle socket), try to reconnect seamlessly in-place
                     // and replay the failed button/command once before giving up.
-                    val canRetry = isActive && mine == generation && isRecoverableDrop(e) && reconnectInPlace(mine)
+                    val canRetry = isActive && mine == generation && isRecoverableDrop(e) && reconnectInPlace(mine, epoch)
                     if (canRetry) {
                         try {
                             task()
@@ -1035,9 +1040,12 @@ object TvRemote {
     /** The connection ended by itself. Does nothing if it isn't the current one any more, or was already reported. */
     private fun lost(mine: Int, error: Throwable, allowReconnect: Boolean = true) {
         val connected = _state.value as? State.Connected
-        if (allowReconnect && connected != null && mine == generation && isRecoverableDrop(error) && !reconnecting) {
+        // A reconnect already under way decides what happens next.
+        if (allowReconnect && reconnecting && mine == generation) return
+        if (allowReconnect && connected != null && mine == generation && isRecoverableDrop(error)) {
+            val epoch = linkEpoch
             scope.launch {
-                if (!reconnectInPlace(mine)) {
+                if (!reconnectInPlace(mine, epoch)) {
                     synchronized(transition) {
                         if (mine == generation && _state.value is State.Connected) lostLocked(error)
                     }
@@ -1055,13 +1063,14 @@ object TvRemote {
      * Attempts to silently re-establish the current TV connection (keeping [State.Connected] and the user's
      * current remote/numpad screen intact). Returns true if a live link is ready after this call.
      */
-    private fun reconnectInPlace(mine: Int): Boolean = synchronized(reconnectLock) {
+    private fun reconnectInPlace(mine: Int, failedEpoch: Int): Boolean = synchronized(reconnectLock) {
         if (mine != generation) return false
+        if (failedEpoch != linkEpoch) return true // the link that failed has already been replaced
         val current = _state.value as? State.Connected ?: return false
         val app = appContext ?: return false
         if (reconnecting) return false
         reconnecting = true
-        try {
+        val ready = try {
             val host = current.host
             val link = current.link
             val store = prefs(app)
@@ -1178,6 +1187,8 @@ object TvRemote {
         } finally {
             reconnecting = false
         }
+        if (ready) linkEpoch++
+        ready
     }
 
     private fun lostLocked(error: Throwable) {

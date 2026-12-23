@@ -30,6 +30,8 @@ class FragmentedMp4Writer(
         val avccData: ByteArray,
         val durationTicks: Long,
         val isSync: Boolean,
+        /** Presentation time minus decode time (B-frames); 0 when frames are in presentation order. */
+        val compositionOffsetTicks: Int = 0,
     )
 
     data class AudioSample(
@@ -333,13 +335,14 @@ class FragmentedMp4Writer(
                 tf.write(fullBox("tfdt", 1, 0) { td ->
                     td.writeLong(videoBaseDecodeTime)
                 })
-                tf.write(fullBox("trun", 0, 0x000701) { tr ->
+                tf.write(fullBox("trun", 0, 0x000F01) { tr ->
                     tr.writeInt(videoSamples.size)
                     tr.writeInt(videoDataOffset)
                     for (s in videoSamples) {
                         tr.writeInt(s.durationTicks.toInt())
                         tr.writeInt(s.avccData.size)
                         tr.writeInt(if (s.isSync) 0x02000000 else 0x01010000)
+                        tr.writeInt(s.compositionOffsetTicks)
                     }
                 })
             })

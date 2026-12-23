@@ -90,7 +90,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import mano.algo.caster.remote.ConnectionProfile
-import mano.algo.caster.remote.RdpProtocol
+import mano.algo.caster.remote.FreeRdpNative
 import mano.algo.caster.remote.RdpSession
 
 @Composable
@@ -101,6 +101,7 @@ fun RdpScreen(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
+    LaunchedEffect(context) { RdpSession.init(context) }
     val hostView = LocalView.current
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
@@ -138,7 +139,7 @@ fun RdpScreen(
 
     val frame by RdpSession.frame.collectAsStateWithLifecycle()
     val initialFrameReady by RdpSession.initialFrameReady.collectAsStateWithLifecycle()
-    val textInputPulse by RdpSession.textInputPulse.collectAsStateWithLifecycle()
+    val remoteClipboard by RdpSession.remoteClipboard.collectAsStateWithLifecycle()
 
     val showKeyboard = {
         keyboardView?.let { view ->
@@ -150,9 +151,11 @@ fun RdpScreen(
     }
 
     // Automatically open the soft keyboard when the host switches to an I-beam text cursor after a tap.
-    LaunchedEffect(textInputPulse) {
-        if (textInputPulse > 0L && state is RdpSession.State.Connected) {
-            showKeyboard()
+    // Text copied on the PC lands on the phone's clipboard.
+    LaunchedEffect(remoteClipboard) {
+        if (remoteClipboard.isNotEmpty()) {
+            context.getSystemService(android.content.ClipboardManager::class.java)
+                ?.setPrimaryClip(android.content.ClipData.newPlainText("Remote desktop", remoteClipboard))
         }
     }
 
@@ -263,17 +266,37 @@ fun RdpScreen(
                                 color = scheme.onSurfaceVariant,
                                 textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                             )
-                            Spacer(Modifier.height(4.dp))
-                            Button(
-                                onClick = { onReconnect(profile) },
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(46.dp),
-                            ) {
-                                Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(8.dp))
-                                Text("Retry")
+                            val mismatch = state.certMismatch
+                            if (mismatch != null) {
+                                Text(
+                                    text = "Old: ${mismatch.oldFingerprint.take(24)}…\nNew: ${mismatch.newFingerprint.take(24)}…",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = scheme.onSurfaceVariant,
+                                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                                )
+                                Spacer(Modifier.height(4.dp))
+                                Button(
+                                    onClick = { RdpSession.connect(profile, trustChangedCert = true) },
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(46.dp),
+                                ) {
+                                    Text("Trust New Certificate & Connect")
+                                }
+                            } else {
+                                Spacer(Modifier.height(4.dp))
+                                Button(
+                                    onClick = { onReconnect(profile) },
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(46.dp),
+                                ) {
+                                    Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("Retry")
+                                }
                             }
                         }
                     }
@@ -325,6 +348,16 @@ fun RdpScreen(
             modifier = Modifier.fillMaxSize(),
             contentAlignment = Alignment.Center,
         ) {
+            val viewW = constraints.maxWidth
+            val viewH = constraints.maxHeight
+            LaunchedEffect(viewW, viewH) {
+                if (viewW > 200 && viewH > 200) {
+                    delay(450L)
+                    val targetW = viewW.coerceIn(640, 1920)
+                    val targetH = viewH.coerceIn(480, 1200)
+                    RdpSession.requestResize(targetW, targetH)
+                }
+            }
             val aspect = frame.width.toFloat() / frame.height.toFloat()
             val maxW = maxWidth
             val maxH = maxHeight
@@ -354,8 +387,8 @@ fun RdpScreen(
                             var longPressFired = false
                             var scrollAccumY = 0f
 
-                            fun mapX(px: Float) = (px / size.width * frame.width).toInt().coerceIn(0, frame.width - 1)
-                            fun mapY(py: Float) = (py / size.height * frame.height).toInt().coerceIn(0, frame.height - 1)
+                            fun mapX(px: Float) = kotlin.math.round(px / size.width * frame.width).toInt().coerceIn(0, frame.width - 1)
+                            fun mapY(py: Float) = kotlin.math.round(py / size.height * frame.height).toInt().coerceIn(0, frame.height - 1)
 
                             val longPressJob = gestureScope.launch {
                                 delay(viewConfiguration.longPressTimeoutMillis)
@@ -366,8 +399,7 @@ fun RdpScreen(
                                         cursorY = mapY(downPos.y)
                                     }
                                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    RdpSession.sendMouse(RdpProtocol.PTRFLAGS_DOWN or RdpProtocol.PTRFLAGS_BUTTON2, cursorX, cursorY)
-                                    RdpSession.sendMouse(RdpProtocol.PTRFLAGS_BUTTON2, cursorX, cursorY)
+                                    RdpSession.sendTap(FreeRdpNative.PTRFLAGS_BUTTON2, cursorX, cursorY)
                                 }
                             }
 
@@ -382,9 +414,7 @@ fun RdpScreen(
                                                 cursorX = mapX(downPos.x)
                                                 cursorY = mapY(downPos.y)
                                             }
-                                            RdpSession.noteUserTap()
-                                            RdpSession.sendMouse(RdpProtocol.PTRFLAGS_DOWN or RdpProtocol.PTRFLAGS_BUTTON1, cursorX, cursorY)
-                                            RdpSession.sendMouse(RdpProtocol.PTRFLAGS_BUTTON1, cursorX, cursorY)
+                                            RdpSession.sendTap(FreeRdpNative.PTRFLAGS_BUTTON1, cursorX, cursorY)
                                         }
                                         break
                                     }
@@ -420,7 +450,7 @@ fun RdpScreen(
                                                 // Anchor wheel events at the finger's starting point so the window under it scrolls.
                                                 cursorX = mapX(downPos.x)
                                                 cursorY = mapY(downPos.y)
-                                                RdpSession.sendMouse(RdpProtocol.PTRFLAGS_MOVE, cursorX, cursorY)
+                                                RdpSession.sendMouse(FreeRdpNative.PTRFLAGS_MOVE, cursorX, cursorY)
                                             }
                                         }
                                         if (isDragging) {
@@ -430,7 +460,7 @@ fun RdpScreen(
                                                 val dy = (delta.y / size.height * frame.height * 1.4f).toInt()
                                                 cursorX = (cursorX + dx).coerceIn(0, frame.width - 1)
                                                 cursorY = (cursorY + dy).coerceIn(0, frame.height - 1)
-                                                RdpSession.sendMouse(RdpProtocol.PTRFLAGS_MOVE, cursorX, cursorY)
+                                                RdpSession.sendMouse(FreeRdpNative.PTRFLAGS_MOVE, cursorX, cursorY)
                                             } else {
                                                 // Mobile touch scroll: swipe up (delta.y < 0) scrolls down (negative wheel).
                                                 scrollAccumY += delta.y
@@ -456,7 +486,7 @@ fun RdpScreen(
                     image = imageBitmap,
                     dstOffset = IntOffset.Zero,
                     dstSize = IntSize(size.width.toInt(), size.height.toInt()),
-                    filterQuality = FilterQuality.Low,
+                    filterQuality = FilterQuality.Medium,
                 )
 
                 // Draw crisp Windows App cursor overlay when Trackpad Pointer Mode is active.
@@ -507,13 +537,16 @@ fun RdpScreen(
                     modifier = Modifier.padding(horizontal = 4.dp),
                 ) {
                     IconButton(
-                        onClick = { barExpanded = !barExpanded },
-                        modifier = Modifier.size(30.dp),
+                        onClick = {
+                            hideKeyboard()
+                            onDisconnect()
+                        },
+                        modifier = Modifier.size(32.dp),
                     ) {
                         Icon(
-                            if (barExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
-                            contentDescription = "Session controls",
-                            tint = Color.White.copy(alpha = 0.85f),
+                            Icons.Default.Close,
+                            contentDescription = "Disconnect",
+                            tint = Color.White,
                             modifier = Modifier.size(18.dp),
                         )
                     }
@@ -632,21 +665,19 @@ fun RdpScreen(
                                     }
                                 }
                             }
-                            IconButton(
-                                onClick = {
-                                    hideKeyboard()
-                                    onDisconnect()
-                                },
-                                modifier = Modifier.size(32.dp),
-                            ) {
-                                Icon(
-                                    Icons.Default.Close,
-                                    contentDescription = "Disconnect",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                            }
                         }
+                    }
+
+                    IconButton(
+                        onClick = { barExpanded = !barExpanded },
+                        modifier = Modifier.size(30.dp),
+                    ) {
+                        Icon(
+                            if (barExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                            contentDescription = "Session controls",
+                            tint = Color.White.copy(alpha = 0.85f),
+                            modifier = Modifier.size(18.dp),
+                        )
                     }
                 }
             }

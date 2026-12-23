@@ -59,6 +59,7 @@ class ScreenMirrorService : Service() {
 
         fun stop(context: Context) {
             LiveMirrorServer.setScreenActive(false)
+            WebRtcMirrorManager.closeAll()
             context.stopService(Intent(context, ScreenMirrorService::class.java))
         }
     }
@@ -153,7 +154,9 @@ class ScreenMirrorService : Service() {
 
             try {
                 val now = System.currentTimeMillis()
-                if (now - lastFrameMs < MIN_FRAME_INTERVAL_MS || !LiveMirrorServer.active.value || !LiveMirrorServer.hasMjpegClients()) {
+                val needMjpeg = LiveMirrorServer.hasMjpegClients()
+                val needWebRtc = WebRtcMirrorManager.hasClients()
+                if (now - lastFrameMs < MIN_FRAME_INTERVAL_MS || !LiveMirrorServer.active.value || (!needMjpeg && !needWebRtc)) {
                     return@setOnImageAvailableListener
                 }
                 lastFrameMs = now
@@ -192,9 +195,14 @@ class ScreenMirrorService : Service() {
                     bmp
                 }
 
-                jpegOut.reset()
-                cropped.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, jpegOut)
-                LiveMirrorServer.publishJpeg(jpegOut.toByteArray())
+                if (needWebRtc) {
+                    WebRtcMirrorManager.pushBitmap(cropped)
+                }
+                if (needMjpeg) {
+                    jpegOut.reset()
+                    cropped.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, jpegOut)
+                    LiveMirrorServer.publishJpeg(jpegOut.toByteArray())
+                }
             } catch (e: Exception) {
                 CrashLog.note(this, "Mirror frame error: ${e.message}")
             } finally {
@@ -213,7 +221,11 @@ class ScreenMirrorService : Service() {
             h,
         )
 
-        startH264Encoder(mp, nativeW, nativeH, densityDpi, h)
+        // Android 14+ throws if one screen-capture grant creates a second virtual display, so the MP4 stream is
+        // only offered below that; newer phones mirror over WebRTC and MJPEG, which share the display above.
+        val mp4 = Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE
+        LiveMirrorServer.mp4Unavailable = !mp4
+        if (mp4) startH264Encoder(mp, nativeW, nativeH, densityDpi, h)
     }
 
     private fun startH264Encoder(
@@ -301,6 +313,7 @@ class ScreenMirrorService : Service() {
     }
 
     private fun teardownCapture() {
+        LiveMirrorServer.mp4Unavailable = false
         runCatching { mp4VirtualDisplay?.release() }
         mp4VirtualDisplay = null
         mp4Encoder?.stop()
@@ -324,6 +337,7 @@ class ScreenMirrorService : Service() {
 
     override fun onDestroy() {
         LiveMirrorServer.setScreenActive(false)
+        WebRtcMirrorManager.closeAll()
         teardownCapture()
         super.onDestroy()
     }

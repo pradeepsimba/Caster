@@ -23,16 +23,28 @@ object PcRemoteController {
 
     private val _mode = MutableStateFlow(Mode.BLUETOOTH)
     val mode: StateFlow<Mode> = _mode.asStateFlow()
-    private val udpScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    // One at a time, so a button-up can never overtake its button-down.
+    private val udpScope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
 
     fun setMode(newMode: Mode) {
         _mode.value = newMode
     }
 
+    private fun toBackendButton(buttonMask: Int): Int = when (buttonMask) {
+        1 -> 1
+        2 -> 2
+        4 -> 3
+        else -> buttonMask
+    }
+
+    private fun trySendWebRtc(payload: org.json.JSONObject): Boolean =
+        runCatching { PcReverseStream.sendDataChannelControl(payload.toString()) }.getOrDefault(false)
+
     fun sendMouseMove(dx: Int, dy: Int) {
         when (_mode.value) {
             Mode.BLUETOOTH -> BluetoothHidController.sendMouseMove(dx, dy)
             Mode.WIFI_FILE -> {
+                if (trySendWebRtc(org.json.JSONObject().put("type", "move").put("dx", dx).put("dy", dy))) return
                 if (PcUdpInputClient.isConfigured()) {
                     udpScope.launch {
                         if (!PcUdpInputClient.sendMove(dx, dy)) PcWifiFileBridge.sendMouseMove(dx, dy)
@@ -49,12 +61,14 @@ object PcRemoteController {
         when (_mode.value) {
             Mode.BLUETOOTH -> BluetoothHidController.sendMouseClick(buttonMask)
             Mode.WIFI_FILE -> {
+                val btn = toBackendButton(buttonMask)
+                if (trySendWebRtc(org.json.JSONObject().put("type", "click").put("button", btn))) return
                 if (PcUdpInputClient.isConfigured()) {
                     udpScope.launch {
-                        if (!PcUdpInputClient.sendClick(buttonMask)) PcWifiFileBridge.sendMouseClick(buttonMask)
+                        if (!PcUdpInputClient.sendClick(btn)) PcWifiFileBridge.sendMouseClick(btn)
                     }
                 } else {
-                    PcWifiFileBridge.sendMouseClick(buttonMask)
+                    PcWifiFileBridge.sendMouseClick(btn)
                 }
             }
             Mode.WIFI_DONGLE -> PcWifiDongleController.sendMouseClick(buttonMask)
@@ -63,36 +77,44 @@ object PcRemoteController {
 
     fun sendMouseDown(buttonMask: Int) {
         if (_mode.value == Mode.WIFI_FILE) {
+            val btn = toBackendButton(buttonMask)
+            if (trySendWebRtc(org.json.JSONObject().put("type", "down").put("button", btn))) return
             if (PcUdpInputClient.isConfigured()) {
                 udpScope.launch {
-                    if (!PcUdpInputClient.sendDown(buttonMask)) PcWifiFileBridge.sendMouseDown(buttonMask)
+                    if (!PcUdpInputClient.sendDown(btn)) PcWifiFileBridge.sendMouseDown(btn)
                 }
             } else {
-                PcWifiFileBridge.sendMouseDown(buttonMask)
+                PcWifiFileBridge.sendMouseDown(btn)
             }
         }
     }
 
     fun sendMouseUp(buttonMask: Int) {
         if (_mode.value == Mode.WIFI_FILE) {
+            val btn = toBackendButton(buttonMask)
+            if (trySendWebRtc(org.json.JSONObject().put("type", "up").put("button", btn))) return
             if (PcUdpInputClient.isConfigured()) {
                 udpScope.launch {
-                    if (!PcUdpInputClient.sendUp(buttonMask)) PcWifiFileBridge.sendMouseUp(buttonMask)
+                    if (!PcUdpInputClient.sendUp(btn)) PcWifiFileBridge.sendMouseUp(btn)
                 }
             } else {
-                PcWifiFileBridge.sendMouseUp(buttonMask)
+                PcWifiFileBridge.sendMouseUp(btn)
             }
         }
     }
 
     fun sendSystemAction(action: String) {
-        if (_mode.value == Mode.WIFI_FILE) PcWifiFileBridge.sendSystemAction(action)
+        if (_mode.value == Mode.WIFI_FILE) {
+            if (trySendWebRtc(org.json.JSONObject().put("type", "system").put("action", action))) return
+            PcWifiFileBridge.sendSystemAction(action)
+        }
     }
 
     fun sendMouseScroll(wheel: Int) {
         when (_mode.value) {
             Mode.BLUETOOTH -> BluetoothHidController.sendMouseScroll(wheel)
             Mode.WIFI_FILE -> {
+                if (trySendWebRtc(org.json.JSONObject().put("type", "wheel").put("delta", wheel))) return
                 if (PcUdpInputClient.isConfigured()) {
                     udpScope.launch {
                         if (!PcUdpInputClient.sendWheel(wheel)) PcWifiFileBridge.sendMouseScroll(wheel)
@@ -108,7 +130,10 @@ object PcRemoteController {
     fun sendMouseScrollH(wheelH: Int) {
         when (_mode.value) {
             Mode.BLUETOOTH -> BluetoothHidController.sendMouseScrollH(wheelH)
-            Mode.WIFI_FILE -> PcWifiFileBridge.sendMouseScrollH(wheelH)
+            Mode.WIFI_FILE -> {
+                if (trySendWebRtc(org.json.JSONObject().put("type", "hwheel").put("delta", wheelH))) return
+                PcWifiFileBridge.sendMouseScrollH(wheelH)
+            }
             Mode.WIFI_DONGLE -> PcWifiDongleController.sendMouseScrollH(wheelH)
         }
     }
@@ -116,7 +141,10 @@ object PcRemoteController {
     fun sendKey(modifier: Int, usageId: Int) {
         when (_mode.value) {
             Mode.BLUETOOTH -> BluetoothHidController.sendKey(modifier, usageId)
-            Mode.WIFI_FILE -> PcWifiFileBridge.sendKey(modifier, usageId)
+            Mode.WIFI_FILE -> {
+                if (trySendWebRtc(org.json.JSONObject().put("type", "key").put("mods", modifier).put("usage", usageId))) return
+                PcWifiFileBridge.sendKey(modifier, usageId)
+            }
             Mode.WIFI_DONGLE -> PcWifiDongleController.sendKey(modifier, usageId)
         }
     }
@@ -124,7 +152,10 @@ object PcRemoteController {
     fun sendMediaKey(usage16: Int) {
         when (_mode.value) {
             Mode.BLUETOOTH -> BluetoothHidController.sendMediaKey(usage16)
-            Mode.WIFI_FILE -> PcWifiFileBridge.sendMediaKey(usage16)
+            Mode.WIFI_FILE -> {
+                if (trySendWebRtc(org.json.JSONObject().put("type", "media_key").put("usage", usage16))) return
+                PcWifiFileBridge.sendMediaKey(usage16)
+            }
             Mode.WIFI_DONGLE -> PcWifiDongleController.sendMediaKey(usage16)
         }
     }
@@ -132,7 +163,10 @@ object PcRemoteController {
     fun typeText(text: String) {
         when (_mode.value) {
             Mode.BLUETOOTH -> BluetoothHidController.typeText(text)
-            Mode.WIFI_FILE -> PcWifiFileBridge.typeText(text)
+            Mode.WIFI_FILE -> {
+                if (trySendWebRtc(org.json.JSONObject().put("type", "text").put("text", text))) return
+                PcWifiFileBridge.typeText(text)
+            }
             Mode.WIFI_DONGLE -> PcWifiDongleController.typeText(text)
         }
     }

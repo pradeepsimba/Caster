@@ -60,6 +60,14 @@ object ShareSchedule {
         _state.value = clean
     }
 
+    /** True when sharing is allowed right now: the schedule is off, or the local time is inside the chosen hours. */
+    fun isAllowedNow(cal: Calendar = Calendar.getInstance()): Boolean {
+        val cfg = _state.value
+        if (!cfg.enabled) return true
+        val nowMin = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
+        return isWithinWindow(nowMin, cfg.startMinutesOfDay, cfg.endMinutesOfDay)
+    }
+
     /** Pure time-window check supporting same-day and overnight (wrap-around midnight) ranges. */
     fun isWithinWindow(nowMinutes: Int, startMinutes: Int, endMinutes: Int): Boolean {
         if (startMinutes == endMinutes) return true

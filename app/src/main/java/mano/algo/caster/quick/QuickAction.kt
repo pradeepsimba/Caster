@@ -196,20 +196,33 @@ class ShareWidget : AppWidgetProvider() {
     }
 }
 
-/** The single app-icon shortcut: shows "Start sharing" (play icon) when off, or "Stop sharing" (stop icon) when on. */
+/** App-icon shortcuts shown on long-press in the app drawer: sharing toggle and Scan QR. */
 object ShareShortcut {
     private const val ID = "toggle_sharing"
+    private const val QR_ID = "scan_qr"
 
-    /** Publishes the single dynamic shortcut matching the current sharing state. */
+    /** Publishes the dynamic shortcuts matching the current sharing state. */
     fun update(context: Context) {
         val app = context.applicationContext
         val on = QuickActionActivity.isOn(MediaServerService.state.value)
-        val shortcut = ShortcutInfoCompat.Builder(app, ID)
+        val shareShortcut = ShortcutInfoCompat.Builder(app, ID)
             .setShortLabel(app.getString(if (on) R.string.shortcut_stop_short else R.string.shortcut_start_short))
             .setLongLabel(app.getString(if (on) R.string.shortcut_stop_long else R.string.shortcut_start_long))
             .setIcon(IconCompat.createWithResource(app, if (on) R.drawable.ic_shortcut_stop else R.drawable.ic_shortcut_play))
             .setIntent(QuickActionActivity.intent(app, QuickActionActivity.ACTION_TOGGLE))
+            .setRank(0)
             .build()
-        ShortcutManagerCompat.setDynamicShortcuts(app, listOf(shortcut))
+        val qrShortcut = ShortcutInfoCompat.Builder(app, QR_ID)
+            .setShortLabel(app.getString(R.string.shortcut_qr_short))
+            .setLongLabel(app.getString(R.string.shortcut_qr_long))
+            .setIcon(IconCompat.createWithResource(app, R.drawable.ic_shortcut_qr))
+            .setIntent(
+                Intent(app, MainActivity::class.java)
+                    .setAction(MainActivity.ACTION_SCAN_QR)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP),
+            )
+            .setRank(1)
+            .build()
+        ShortcutManagerCompat.setDynamicShortcuts(app, listOf(shareShortcut, qrShortcut))
     }
 }

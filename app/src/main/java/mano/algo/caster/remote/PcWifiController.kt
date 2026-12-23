@@ -139,12 +139,6 @@ object PcWifiFileBridge {
         pruneAndPublish(now)
     }
 
-    /** Legacy single-device overload for tests/callers without an explicit ID. */
-    fun markAlive(pcName: String?) {
-        val cleanName = pcName?.takeIf { it.isNotBlank() } ?: "PC Receiver"
-        markAlive(pcId = cleanName, pcName = cleanName, ip = "")
-    }
-
     fun markStopped(pcId: String? = null) {
         if (pcId == null) {
             activeDevices.clear()
@@ -224,6 +218,12 @@ object PcWifiFileBridge {
         } else {
             State.WaitingForPc(runningDevices = running)
         }
+        if (next is State.Connected && next.activeIp.isNotBlank()) {
+            PcUdpInputClient.configure(next.activeIp, authKey = cachedAuthKey)
+        } else {
+            PcUdpInputClient.configure(null)
+            PcUdpInputClient.close()
+        }
         val prev = _state.value
         val structuralChanged = when {
             prev is State.Connected && next is State.Connected ->
@@ -259,10 +259,25 @@ object PcWifiFileBridge {
         return code
     }
 
+    private var wrongCodes = 0
+    private var codeBlockedUntilMs = 0L
+
+    /** Five wrong codes block further tries for a minute, so the 6 digits cannot be guessed by brute force. */
+    @Synchronized
     fun verifyPairCode(context: Context, code: String?): Boolean {
+        val now = System.currentTimeMillis()
+        if (now < codeBlockedUntilMs) return false
         val clean = code?.trim().orEmpty()
         if (clean.length != 6) return false
-        return clean == pairCode(context)
+        if (clean == pairCode(context)) {
+            wrongCodes = 0
+            return true
+        }
+        if (++wrongCodes >= 5) {
+            wrongCodes = 0
+            codeBlockedUntilMs = now + 60_000L
+        }
+        return false
     }
 
     fun requestPair(id: String, name: String, ip: String, code: String = "") {
@@ -356,6 +371,24 @@ object PcWifiFileBridge {
         enqueue("t:$clean")
     }
 
+    private val signalQueue = java.util.concurrent.ConcurrentLinkedQueue<String>()
+
+    /** Queues a JSON WebRTC signaling payload (e.g. `webrtc_offer`) for the selected PC WebSocket. */
+    fun queueSignal(jsonPayload: String) {
+        if (signalQueue.size >= 16) signalQueue.poll()
+        signalQueue.add(jsonPayload)
+        synchronized(waiter) { (waiter as Object).notifyAll() }
+    }
+
+    fun drainSignals(): List<String> {
+        val out = mutableListOf<String>()
+        while (true) {
+            val s = signalQueue.poll() ?: break
+            out.add(s)
+        }
+        return out
+    }
+
     private fun enqueue(cmd: String) {
         if (queue.size >= MAX_QUEUED) {
             queue.poll()
@@ -387,11 +420,6 @@ object PcWifiFileBridge {
             }
         }
         return if (isActiveSelected()) drain() else emptyList()
-    }
-
-    fun drainOrWait(waitMs: Long): List<String> {
-        val target = selectedId ?: return emptyList()
-        return drainOrWait(target, waitMs)
     }
 
     private fun drain(): List<String> {

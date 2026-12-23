@@ -1,15 +1,9 @@
 package mano.algo.caster.tv
 
-import android.annotation.SuppressLint
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
-import java.security.SecureRandom
-import java.security.cert.X509Certificate
 import javax.net.ssl.HttpsURLConnection
-import javax.net.ssl.SSLContext
-import javax.net.ssl.TrustManager
-import javax.net.ssl.X509TrustManager
 
 /**
  * What the Fire TV's own remote service understands. Amazon doesn't publish this: it is what the community found by
@@ -137,6 +131,9 @@ class FireTvLink(val host: String, var token: String?) {
         require(TvCommands.isLocalIpv4(host)) { "Not a home-network address" }
     }
 
+    // One factory per link: with a new one for every request the connection (and its handshake) could not be reused.
+    private val factory by lazy { mano.algo.caster.security.LocalTlsPin.sslContextFor("firetv:$host").socketFactory }
+
     /** Starts the TV's remote service. Best effort: it also works as a no-op when the service is already up. */
     fun wake() {
         runCatching {
@@ -159,7 +156,7 @@ class FireTvLink(val host: String, var token: String?) {
     fun send(request: FireTvCommands.Request): String {
         val c = LanNetwork.open(URL("https://$host:${FireTvCommands.PORT}${request.path}")) as HttpsURLConnection
         try {
-            c.sslSocketFactory = trustingContext.socketFactory
+            c.sslSocketFactory = factory
             c.hostnameVerifier = javax.net.ssl.HostnameVerifier { _, _ -> true }
             c.requestMethod = "POST"
             c.connectTimeout = CONNECT_MS
@@ -184,20 +181,8 @@ class FireTvLink(val host: String, var token: String?) {
         }
     }
 
-    // The TV's certificate is self-signed, so it can't be checked; see the class note for why that is acceptable here.
-    @SuppressLint("CustomX509TrustManager", "TrustAllX509TrustManager")
     private companion object {
         const val CONNECT_MS = 3_000
         const val READ_MS = 5_000
-
-        /** Accepts the TV's self-signed certificate. Used only for the one connection made above, never installed globally. */
-        val trustingContext: SSLContext by lazy {
-            val trustAll = object : X509TrustManager {
-                override fun checkClientTrusted(chain: Array<X509Certificate>, authType: String) = Unit
-                override fun checkServerTrusted(chain: Array<X509Certificate>, authType: String) = Unit
-                override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
-            }
-            SSLContext.getInstance("TLS").apply { init(null, arrayOf<TrustManager>(trustAll), SecureRandom()) }
-        }
     }
 }

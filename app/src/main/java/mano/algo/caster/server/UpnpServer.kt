@@ -49,7 +49,9 @@ class UpnpServer(
             try {
                 val group = InetAddress.getByName(MULTICAST_GROUP)
                 sendByebye(s, group)
-            } catch (_: Exception) {}
+            } catch (e: Exception) {
+                System.err.println("UPnP ssdp:byebye failed during shutdown: ${e.message}")
+            }
             s.close()
         }, "upnp-stop").apply { isDaemon = true }.start()
     }

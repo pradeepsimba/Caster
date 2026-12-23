@@ -161,7 +161,9 @@ private val EXTRAS_PERMISSIONS =
     }
 
 private fun isIgnoringBatteryOptimizations(context: Context): Boolean =
-    context.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(context.packageName)
+    runCatching {
+        context.getSystemService(PowerManager::class.java)?.isIgnoringBatteryOptimizations(context.packageName) ?: true
+    }.getOrDefault(true)
 
 private fun requestBatteryExemption(context: Context) {
     val request = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:${context.packageName}"))
@@ -216,7 +218,8 @@ private fun shareAddress(context: Context, url: String) {
 }
 
 private fun copyToClipboard(context: Context, text: String) {
-    context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Caster address", text))
+    val cm = context.getSystemService(ClipboardManager::class.java) ?: return
+    cm.setPrimaryClip(ClipData.newPlainText("Caster address", text))
     // Android 13+ shows its own "copied" confirmation.
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) Toast.makeText(context, "Copied", Toast.LENGTH_SHORT).show()
 }
@@ -234,7 +237,10 @@ private fun FullScreenPage(content: @Composable () -> Unit) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun CasterApp() {
+fun CasterApp(
+    pendingQrScan: Boolean = false,
+    onQrScanHandled: () -> Unit = {},
+) {
     val context = LocalContext.current
     val state by MediaServerService.state.collectAsStateWithLifecycle()
     val request by PairingManager.pending.collectAsStateWithLifecycle()
@@ -244,16 +250,10 @@ fun CasterApp() {
     val remotes by RemoteControl.all.collectAsStateWithLifecycle()
     val tvState by TvRemote.state.collectAsStateWithLifecycle()
     val tvHost by TvRemote.savedHost.collectAsStateWithLifecycle()
-    val tvFound by TvRemote.found.collectAsStateWithLifecycle()
     val tvSaved by TvRemote.saved.collectAsStateWithLifecycle()
-    val tvScanning by TvRemote.scanning.collectAsStateWithLifecycle()
-    val tvVolume by TvRemote.volume.collectAsStateWithLifecycle()
-    val tvVoiceError by TvRemote.voiceError.collectAsStateWithLifecycle()
-    val history by WatchLog.entries.collectAsStateWithLifecycle()
-    val historyOn by WatchLog.enabled.collectAsStateWithLifecycle()
 
     // The PIN: asked when the app opens, and again after it has been out of sight for a while.
-    var pinSet by remember { mutableStateOf(PinLock.isSet(context)) }
+    var pinSet by remember { mutableStateOf(runCatching { PinLock.isSet(context) }.getOrDefault(false)) }
     var unlocked by remember { mutableStateOf(PinLock.unlocked) }   // from memory, never from a saved state
     var pinDialog by remember { mutableStateOf<String?>(null) }   // "set", "change" (asks the old PIN), "new" or "remove"
     var showHistory by rememberSaveable { mutableStateOf(false) }
@@ -272,18 +272,20 @@ fun CasterApp() {
         PinLock.leftAt = 0L
     }
     // Load preferences, encrypted stores, and system Wi-Fi callback concurrently off the main thread for faster cold start.
+    // Guard each task so a single corrupted store or Keystore error can't cancel siblings or crash startup.
     LaunchedEffect(context) {
+        val app = context.applicationContext
         withContext(Dispatchers.IO) {
             coroutineScope {
-                launch { ShareSettings.init(context) }
-                launch { PairingManager.init(context) }
-                launch { TvRemote.init(context) }
-                launch { ResumeStore.init(context) }
-                launch { WatchLog.init(context) }
-                launch { ConnectionStore.init(context) }
-                launch { mano.algo.caster.server.PlaylistStore.init(context) }
-                launch { mano.algo.caster.tv.TvMacroStore.init(context) }
-                launch { WifiWatcher.refresh(context) }
+                launch { runCatching { ShareSettings.init(app) } }
+                launch { runCatching { PairingManager.init(app) } }
+                launch { runCatching { TvRemote.init(app) } }
+                launch { runCatching { ResumeStore.init(app) } }
+                launch { runCatching { WatchLog.init(app) } }
+                launch { runCatching { ConnectionStore.init(app) } }
+                launch { runCatching { mano.algo.caster.server.PlaylistStore.init(app) } }
+                launch { runCatching { mano.algo.caster.tv.TvMacroStore.init(app) } }
+                launch { runCatching { WifiWatcher.refresh(app) } }
             }
         }
     }
@@ -296,6 +298,7 @@ fun CasterApp() {
     var musicPicking by rememberSaveable { mutableStateOf(false) }
     var castPicking by rememberSaveable { mutableStateOf(false) }
     var showHotspotDialog by rememberSaveable { mutableStateOf(false) }
+    var openQrFromShortcut by rememberSaveable { mutableStateOf(false) }
 
     fun granted(permission: String) =
         ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
@@ -413,11 +416,11 @@ fun CasterApp() {
 
     // Re-read on every resume: the user changes this in a system screen and comes back.
     var unrestricted by remember { mutableStateOf(isIgnoringBatteryOptimizations(context)) }
-    var notificationsOn by remember { mutableStateOf(NotificationManagerCompat.from(context).areNotificationsEnabled()) }
+    var notificationsOn by remember { mutableStateOf(runCatching { NotificationManagerCompat.from(context).areNotificationsEnabled() }.getOrDefault(true)) }
     var localNetworkOk by remember { mutableStateOf(!needsLocalNetwork()) }
     LifecycleResumeEffect(Unit) {
         unrestricted = isIgnoringBatteryOptimizations(context)
-        notificationsOn = NotificationManagerCompat.from(context).areNotificationsEnabled()
+        notificationsOn = runCatching { NotificationManagerCompat.from(context).areNotificationsEnabled() }.getOrDefault(true)
         localNetworkOk = !needsLocalNetwork()
         hasStorage = granted(STORAGE_PERMISSION)
         onPauseOrDispose { }
@@ -437,6 +440,20 @@ fun CasterApp() {
     if (pinSet && !unlocked && !PinLock.isConnectOnly(context)) {
         FullScreenPage { LockScreen(attempt = { PinLock.attempt(context, it) }, onUnlocked = { PinLock.unlocked = true; unlocked = true }) }
         return
+    }
+
+    LaunchedEffect(pendingQrScan) {
+        if (pendingQrScan) {
+            showSettings = false
+            showHistory = false
+            picking = false
+            photoPicking = false
+            musicPicking = false
+            castPicking = false
+            activeTab = AppTab.TOOLS
+            openQrFromShortcut = true
+            onQrScanHandled()
+        }
     }
 
     when (pinDialog) {
@@ -500,7 +517,7 @@ fun CasterApp() {
             is ServerState.Running -> if (!ShareSettings.isAllowed(item.id)) {
                 Toast.makeText(context, "This video isn't one of the videos to share. Add it under \"Videos to share\" first.", Toast.LENGTH_LONG).show()
                 ShareIntake.clear()
-            } else if (!item.fromOutside && castNow.device != null && CastController.cast(context, item.id, item.name, s.baseUrl)) {
+            } else if (!item.fromOutside && castNow.device != null && !castNow.connecting && CastController.cast(context, item.id, item.name, s.baseUrl)) {
                 Toast.makeText(context, "Playing ${item.name} on ${castNow.device}", Toast.LENGTH_SHORT).show()
                 ShareIntake.clear()
             }
@@ -825,6 +842,8 @@ fun CasterApp() {
                     }
                     Text("Watch history", style = MaterialTheme.typography.headlineMedium)
                 }
+                val history by WatchLog.entries.collectAsStateWithLifecycle()
+                val historyOn by WatchLog.enabled.collectAsStateWithLifecycle()
                 HistoryScreen(history, historyOn, WatchLog::setEnabled, WatchLog::clear, Modifier.weight(1f))
             }
         }
@@ -929,37 +948,33 @@ fun CasterApp() {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(
-                            Brush.verticalGradient(
-                                listOf(scheme.primary.copy(alpha = 0.14f), scheme.background),
-                            ),
-                        )
+                        .background(scheme.background)
                         .windowInsetsPadding(
                             WindowInsets.statusBars.union(
                                 WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal),
                             ),
                         )
-                        .padding(start = 20.dp, end = 16.dp, top = 12.dp, bottom = 10.dp),
+                        .padding(start = 20.dp, end = 16.dp, top = 10.dp, bottom = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(38.dp)
-                            .clip(RoundedCornerShape(13.dp))
-                            .background(Brush.linearGradient(listOf(scheme.primary, WebDavCyan))),
+                            .size(34.dp)
+                            .clip(RoundedCornerShape(11.dp))
+                            .background(Brush.linearGradient(listOf(Indigo40, WebDavCyan))),
                         contentAlignment = Alignment.Center,
                     ) {
                         Image(
                             painter = painterResource(R.drawable.ic_caster_logo),
                             contentDescription = null,
-                            modifier = Modifier.size(22.dp),
+                            modifier = Modifier.size(20.dp),
                         )
                     }
                     Text(
                         "Caster",
                         style = MaterialTheme.typography.headlineSmall,
-                        fontWeight = FontWeight.ExtraBold,
+                        fontWeight = FontWeight.Bold,
                         modifier = Modifier.weight(1f),
                     )
                     val alerts = remember(notificationsOn, localNetworkOk) {
@@ -1117,8 +1132,8 @@ fun CasterApp() {
                         .padding(horizontal = 24.dp, vertical = 10.dp),
                 ) {
                     Surface(
-                        shape = RoundedCornerShape(30.dp),
-                        color = scheme.surfaceContainerHigh.copy(alpha = 0.97f),
+                        shape = RoundedCornerShape(18.dp),
+                        color = scheme.surfaceContainerHigh.copy(alpha = 0.96f),
                         border = BorderStroke(
                             1.dp,
                             Brush.horizontalGradient(
@@ -1128,11 +1143,11 @@ fun CasterApp() {
                                 ),
                             ),
                         ),
-                        shadowElevation = 24.dp,
-                        modifier = Modifier.fillMaxWidth().height(62.dp),
+                        shadowElevation = 18.dp,
+                        modifier = Modifier.fillMaxWidth().height(54.dp),
                     ) {
                         Row(
-                            modifier = Modifier.fillMaxSize().padding(horizontal = 7.dp),
+                            modifier = Modifier.fillMaxSize().padding(horizontal = 6.dp),
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -1158,11 +1173,11 @@ fun CasterApp() {
                                 Box(
                                     modifier = Modifier
                                         .weight(if (selected) 1.45f else 1f)
-                                        .height(46.dp)
-                                        .clip(RoundedCornerShape(23.dp))
+                                        .height(40.dp)
+                                        .clip(RoundedCornerShape(13.dp))
                                         .then(
                                             if (selected) {
-                                                Modifier.background(Brush.horizontalGradient(listOf(scheme.primary, WebDavCyan)))
+                                                Modifier.background(Brush.horizontalGradient(listOf(Indigo40, WebDavCyan)))
                                             } else Modifier,
                                         )
                                         .clickable {
@@ -1218,10 +1233,7 @@ fun CasterApp() {
             state = pagerState,
             userScrollEnabled = !fullScreenSession,
             verticalAlignment = Alignment.Top,
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .consumeWindowInsets(padding),
+            modifier = Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding),
         ) { page ->
             when (AppTab.entries[page]) {
                 AppTab.SHARE -> HomeScreen(
@@ -1274,10 +1286,7 @@ fun CasterApp() {
                     onLimitScreen = { limitFor = it.clientId },
                 )
 
-                // The remote keeps its original look (palette, shapes, type); the rest of the app uses the Aurora style.
-                AppTab.REMOTE -> mano.algo.caster.ui.theme.CasterTheme(legacy = true) {
-                  Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-                  Column(modifier = Modifier.fillMaxSize()) {
+                AppTab.REMOTE -> Column(modifier = Modifier.fillMaxSize()) {
                     LaunchedEffect(activeTab) {
                         if (activeTab == AppTab.REMOTE) {
                             if (BluetoothHidController.hasConnectPermission(context)) {
@@ -1294,6 +1303,10 @@ fun CasterApp() {
                         )
                     }
                     if (remoteMode == 0) {
+                        val tvFound by TvRemote.found.collectAsStateWithLifecycle()
+                        val tvScanning by TvRemote.scanning.collectAsStateWithLifecycle()
+                        val tvVolume by TvRemote.volume.collectAsStateWithLifecycle()
+                        val tvVoiceError by TvRemote.voiceError.collectAsStateWithLifecycle()
                         RemoteScreen(
                             state = tvState,
                             savedHost = tvHost,
@@ -1345,8 +1358,6 @@ fun CasterApp() {
                             modifier = Modifier.weight(1f).imePadding(),
                         )
                     }
-                  }
-                  }
                 }
 
                 AppTab.CONNECT -> {
@@ -1364,6 +1375,8 @@ fun CasterApp() {
                     onOpenSettings = { showSettings = true },
                     onOpenHistory = { showHistory = true },
                     onSavedToConnect = { activeTab = AppTab.CONNECT },
+                    autoOpenQrScanner = openQrFromShortcut,
+                    onAutoOpenQrScannerHandled = { openQrFromShortcut = false },
                 )
             }
         }

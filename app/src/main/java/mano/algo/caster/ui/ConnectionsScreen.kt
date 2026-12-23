@@ -1,10 +1,6 @@
 package mano.algo.caster.ui
 
-import android.net.Uri
 import android.widget.Toast
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -27,8 +23,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.MoreVert
@@ -40,13 +34,8 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -68,16 +57,12 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import mano.algo.caster.remote.AuthMethod
 import mano.algo.caster.remote.ConnectionProfile
 import mano.algo.caster.remote.ConnectionStore
 import mano.algo.caster.remote.LanScanner
@@ -104,13 +89,24 @@ fun ConnectionsScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val connectionsVm = remember(context) {
+        val owner = context as? androidx.lifecycle.ViewModelStoreOwner
+        if (owner != null) {
+            androidx.lifecycle.ViewModelProvider.create(owner)[mano.algo.caster.ui.viewmodel.ConnectionsViewModel::class.java]
+        } else {
+            mano.algo.caster.ui.viewmodel.ConnectionsViewModel()
+        }
+    }
+    val connectionsUi by connectionsVm.ui.collectAsStateWithLifecycle()
+    val filterProto = connectionsUi.activeProtocolFilter?.let { name ->
+        RemoteProtocol.entries.firstOrNull { it.name == name }
+    }
     val profiles by ConnectionStore.profiles.collectAsStateWithLifecycle()
     val sshState by SshSession.state.collectAsStateWithLifecycle()
     val rdpState by RdpSession.state.collectAsStateWithLifecycle()
     val vncState by VncSession.state.collectAsStateWithLifecycle()
     val telnetState by TelnetSession.state.collectAsStateWithLifecycle()
     var activeFileProfile by remember { mutableStateOf<ConnectionProfile?>(null) }
-    var filterProto by remember { mutableStateOf<RemoteProtocol?>(null) }
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
 
@@ -229,26 +225,53 @@ fun ConnectionsScreen(
 
     fun launchProfile(profile: ConnectionProfile) {
         when (profile.protocol) {
-            RemoteProtocol.SSH -> SshSession.connect(profile)
-            RemoteProtocol.RDP -> RdpSession.connect(profile)
-            RemoteProtocol.VNC -> VncSession.connect(profile)
-            RemoteProtocol.TELNET -> TelnetSession.connect(profile)
+            RemoteProtocol.SSH -> {
+                focusedSession = "SSH"
+                SshSession.connect(profile)
+            }
+            RemoteProtocol.RDP -> {
+                focusedSession = "RDP"
+                RdpSession.init(context)
+                RdpSession.connect(profile)
+            }
+            RemoteProtocol.VNC -> {
+                focusedSession = "VNC"
+                VncSession.connect(profile)
+            }
+            RemoteProtocol.TELNET -> {
+                focusedSession = "TELNET"
+                TelnetSession.connect(profile)
+            }
             RemoteProtocol.WEBDAV, RemoteProtocol.FTP, RemoteProtocol.SMB -> activeFileProfile = profile
         }
     }
 
+    // Without this, Back on the list left the app: the tab bar is hidden while a session runs.
+    androidx.activity.compose.BackHandler(enabled = focusedSession == null && activeSessions.isNotEmpty()) {
+        focusedSession = activeSessions.first()
+    }
+
     var editing by remember { mutableStateOf<ConnectionProfile?>(null) }
     var defaultProtocol by remember { mutableStateOf(RemoteProtocol.SSH) }
-    var showEditor by remember { mutableStateOf(false) }
+    val showEditor = connectionsUi.showAddDialog
 
     fun openNew(protocol: RemoteProtocol) {
         editing = null
         defaultProtocol = protocol
-        showEditor = true
+        connectionsVm.setShowAddDialog(true)
     }
 
     val scheme = MaterialTheme.colorScheme
-    val visibleProfiles = if (filterProto == null) profiles else profiles.filter { it.protocol == filterProto }
+    val searchLower = connectionsUi.searchQuery.trim().lowercase()
+    val visibleProfiles = profiles.filter { profile ->
+        val matchesProto = filterProto == null || profile.protocol == filterProto
+        val matchesQuery = searchLower.isEmpty() ||
+            profile.name.lowercase().contains(searchLower) ||
+            profile.host.lowercase().contains(searchLower) ||
+            profile.username.lowercase().contains(searchLower) ||
+            profile.protocol.name.lowercase().contains(searchLower)
+        matchesProto && matchesQuery
+    }
 
     LazyColumn(
         modifier = modifier
@@ -419,6 +442,14 @@ fun ConnectionsScreen(
                     }
 
                     if (profiles.isNotEmpty()) {
+                        OutlinedTextField(
+                            value = connectionsUi.searchQuery,
+                            onValueChange = { connectionsVm.setSearchQuery(it) },
+                            placeholder = { Text("Search saved servers…") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -427,7 +458,7 @@ fun ConnectionsScreen(
                         ) {
                             FilterChip(
                                 selected = filterProto == null,
-                                onClick = { filterProto = null },
+                                onClick = { connectionsVm.setProtocolFilter(null) },
                                 label = { Text("All (${profiles.size})") },
                             )
                             RemoteProtocol.entries.forEach { p ->
@@ -435,7 +466,7 @@ fun ConnectionsScreen(
                                 if (count > 0) {
                                     FilterChip(
                                         selected = filterProto == p,
-                                        onClick = { filterProto = if (filterProto == p) null else p },
+                                        onClick = { connectionsVm.setProtocolFilter(if (filterProto == p) null else p.name) },
                                         label = { Text("${p.name} ($count)") },
                                     )
                                 }
@@ -496,9 +527,9 @@ fun ConnectionsScreen(
                         onEdit = {
                             editing = profile
                             defaultProtocol = profile.protocol
-                            showEditor = true
+                            connectionsVm.setShowAddDialog(true)
                         },
-                        onDelete = { ConnectionStore.delete(profile.id) },
+                        onDelete = { connectionsVm.askDelete(profile.id) },
                     )
                 }
             }
@@ -510,12 +541,36 @@ fun ConnectionsScreen(
         ConnectionEditorDialog(
             initial = editing,
             initialProtocol = defaultProtocol,
-            onDismiss = { showEditor = false },
+            onDismiss = { connectionsVm.setShowAddDialog(false) },
             onSave = { saved ->
                 ConnectionStore.save(saved)
-                showEditor = false
+                connectionsVm.setShowAddDialog(false)
             },
         )
+    }
+
+    connectionsUi.confirmDeleteId?.let { pendingId ->
+        val target = profiles.firstOrNull { it.id == pendingId }
+        if (target == null) {
+            connectionsVm.askDelete(null)
+        } else {
+            AlertDialog(
+                onDismissRequest = { connectionsVm.askDelete(null) },
+                title = { Text("Delete connection?") },
+                text = { Text("Remove ${target.displayTitle()} (${target.host}:${target.port}) from saved servers?") },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            ConnectionStore.delete(target.id)
+                            connectionsVm.askDelete(null)
+                        },
+                    ) { Text("Delete", color = scheme.error) }
+                },
+                dismissButton = {
+                    TextButton(onClick = { connectionsVm.askDelete(null) }) { Text("Cancel") }
+                },
+            )
+        }
     }
 }
 
@@ -796,233 +851,6 @@ private fun ConnectionCard(
             }
         }
     }
-}
-
-@Composable
-private fun ConnectionEditorDialog(
-    initial: ConnectionProfile?,
-    initialProtocol: RemoteProtocol,
-    onDismiss: () -> Unit,
-    onSave: (ConnectionProfile) -> Unit,
-) {
-    val context = LocalContext.current
-    val protocol = initial?.protocol ?: initialProtocol
-    var name by remember { mutableStateOf(initial?.name ?: "") }
-    var host by remember { mutableStateOf(initial?.host ?: "") }
-    var customPort by remember {
-        mutableStateOf(
-            if (initial != null && initial.port != initial.protocol.defaultPort) {
-                initial.port.toString()
-            } else {
-                ""
-            },
-        )
-    }
-    var username by remember { mutableStateOf(initial?.username ?: "") }
-    var authMethod by remember { mutableStateOf(initial?.authMethod ?: AuthMethod.PASSWORD) }
-    var password by remember { mutableStateOf(initial?.password ?: "") }
-    var privateKeyPem by remember { mutableStateOf(initial?.privateKeyPem ?: "") }
-    var passphrase by remember { mutableStateOf(initial?.passphrase ?: "") }
-    var rdpDomain by remember { mutableStateOf(initial?.rdpDomain ?: "") }
-    var macAddress by remember { mutableStateOf(initial?.macAddress ?: "") }
-    var useHttps by remember { mutableStateOf(initial?.useHttps ?: false) }
-    var keyBusy by remember { mutableStateOf(false) }
-    val scope = androidx.compose.runtime.rememberCoroutineScope()
-
-    val pemPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
-        if (uri != null) {
-            scope.launch {
-                val res = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                    runCatching {
-                        context.contentResolver.openInputStream(uri)?.use { it.readBytes().toString(Charsets.UTF_8) }
-                    }
-                }
-                res.onSuccess { content ->
-                    if (!content.isNullOrBlank()) {
-                        privateKeyPem = content
-                        Toast.makeText(context, "Key loaded", Toast.LENGTH_SHORT).show()
-                    }
-                }.onFailure {
-                    Toast.makeText(context, "Failed to read key file", Toast.LENGTH_SHORT).show()
-                }
-            }
-        }
-    }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(if (initial == null) "New ${protocol.name} Connection" else "Edit ${protocol.name} Connection") },
-        text = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                OutlinedTextField(
-                    value = host,
-                    onValueChange = { host = it.trim() },
-                    label = { Text("Server / PC IP or Hostname") },
-                    placeholder = { Text(if (protocol == RemoteProtocol.RDP) "192.168.1.50" else "ec2-xx.compute.amazonaws.com") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-
-                OutlinedTextField(
-                    value = username,
-                    onValueChange = { username = it },
-                    label = { Text(if (protocol == RemoteProtocol.SSH) "Username (e.g. ubuntu, ec2-user)" else "Username") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-
-                if (protocol == RemoteProtocol.SSH) {
-                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                        AuthMethod.entries.forEachIndexed { idx, m ->
-                            SegmentedButton(
-                                selected = authMethod == m,
-                                onClick = { authMethod = m },
-                                shape = SegmentedButtonDefaults.itemShape(idx, AuthMethod.entries.size),
-                            ) {
-                                Text(if (m == AuthMethod.PASSWORD) "Password" else ".pem Key")
-                            }
-                        }
-                    }
-                }
-
-                if (protocol != RemoteProtocol.SSH || authMethod == AuthMethod.PASSWORD) {
-                    var passwordVisible by remember { mutableStateOf(false) }
-                    OutlinedTextField(
-                        value = password,
-                        onValueChange = { password = it },
-                        label = { Text("Password") },
-                        visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
-                        trailingIcon = { PasswordVisibilityToggle(passwordVisible) { passwordVisible = !passwordVisible } },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                } else {
-                    OutlinedButton(
-                        onClick = { pemPicker.launch(arrayOf("*/*")) },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text(if (privateKeyPem.isBlank()) "Import .pem Key File" else ".pem Key Loaded (Tap to replace)")
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                        OutlinedButton(
-                            onClick = {
-                                if (keyBusy) return@OutlinedButton
-                                keyBusy = true
-                                scope.launch {
-                                    val kp = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-                                        mano.algo.caster.remote.SshKeyGen.generateRsa2048()
-                                    }
-                                    privateKeyPem = kp.privateKeyPem
-                                    passphrase = ""
-                                    keyBusy = false
-                                    Toast.makeText(context, "Generated RSA-2048 keypair", Toast.LENGTH_SHORT).show()
-                                }
-                            },
-                            enabled = !keyBusy,
-                            modifier = Modifier.weight(1f),
-                        ) { Text(if (keyBusy) "Generating…" else "Generate Key") }
-                        if (privateKeyPem.isNotBlank()) {
-                            OutlinedButton(
-                                onClick = {
-                                    val pem = privateKeyPem
-                                    val pass = passphrase
-                                    scope.launch {
-                                        val pub = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-                                            mano.algo.caster.remote.SshKeyGen.publicKeyFromPrivate(pem, pass)
-                                        }
-                                        if (pub != null) {
-                                            val cm = context.getSystemService(android.content.ClipboardManager::class.java)
-                                            cm?.setPrimaryClip(android.content.ClipData.newPlainText("SSH Public Key", pub))
-                                            Toast.makeText(context, "Public key copied", Toast.LENGTH_SHORT).show()
-                                        } else {
-                                            Toast.makeText(context, "Unlock or check key first", Toast.LENGTH_SHORT).show()
-                                        }
-                                    }
-                                },
-                                modifier = Modifier.weight(1f),
-                            ) { Text("Copy PubKey") }
-                        }
-                    }
-                }
-
-                if (protocol == RemoteProtocol.WEBDAV) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text("Use HTTPS", style = MaterialTheme.typography.bodyMedium)
-                        Switch(checked = useHttps, onCheckedChange = { useHttps = it })
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            Button(
-                enabled = host.isNotBlank(),
-                onClick = {
-                    val (cleanHost, inlinePort) = parseHostAndPort(host)
-                    val resolvedPort = customPort.toIntOrNull()?.takeIf { it in 1..65535 }
-                        ?: inlinePort
-                        ?: protocol.defaultPort
-                    onSave(
-                        ConnectionProfile(
-                            id = initial?.id ?: java.util.UUID.randomUUID().toString(),
-                            name = name.trim(),
-                            protocol = protocol,
-                            host = cleanHost,
-                            port = resolvedPort,
-                            username = username.trim(),
-                            authMethod = if (protocol == RemoteProtocol.RDP) AuthMethod.PASSWORD else authMethod,
-                            password = password,
-                            privateKeyPem = privateKeyPem,
-                            passphrase = passphrase,
-                            rdpDomain = rdpDomain.trim(),
-                            lastConnectedMs = initial?.lastConnectedMs ?: 0L,
-                            macAddress = macAddress.trim(),
-                            useHttps = useHttps,
-                        ),
-                    )
-                },
-            ) {
-                Text("Save")
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
-        },
-    )
-}
-
-private fun parseHostAndPort(raw: String): Pair<String, Int?> {
-    val trimmed = raw.trim()
-    if (trimmed.startsWith('[')) {
-        val close = trimmed.indexOf(']')
-        if (close > 1) {
-            val ipv6 = trimmed.substring(1, close)
-            val rest = trimmed.substring(close + 1)
-            if (rest.startsWith(':')) {
-                val maybePort = rest.substring(1).toIntOrNull()
-                if (maybePort != null && maybePort in 1..65535) {
-                    return ipv6 to maybePort
-                }
-            }
-            return ipv6 to null
-        }
-    }
-    val colon = trimmed.lastIndexOf(':')
-    if (colon > 0 && colon < trimmed.length - 1 && trimmed.indexOf(':') == colon) {
-        val maybePort = trimmed.substring(colon + 1).toIntOrNull()
-        if (maybePort != null && maybePort in 1..65535) {
-            return trimmed.substring(0, colon) to maybePort
-        }
-    }
-    return trimmed to null
 }
 
 private val TerminalIcon: ImageVector by lazy {

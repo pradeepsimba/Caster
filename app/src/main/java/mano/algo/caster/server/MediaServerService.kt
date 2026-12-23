@@ -826,7 +826,7 @@ internal fun activeMediaTarget(
     nowMs: Long = System.currentTimeMillis(),
 ): MediaNotificationTarget? {
     val castTitle = cast.title?.takeIf { it.isNotBlank() }
-    if (cast.device != null && castTitle != null) {
+    if (cast.device != null && !cast.connecting && castTitle != null) {
         return MediaNotificationTarget.Cast(
             title = castTitle,
             subtitle = cast.device,

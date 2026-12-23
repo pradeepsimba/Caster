@@ -153,7 +153,9 @@ internal object LocalMediaUpnpRoutes {
                     count++
                 }
             }
-        } catch (_: Exception) {}
+        } catch (e: Exception) {
+            mano.algo.caster.CrashLog.note(appContext, "UPnP ContentDirectory query failed: ${e.message}")
+        }
 
         val didlEscaped = escapeXml(
             "<DIDL-Lite xmlns=\"urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\" xmlns:upnp=\"urn:schemas-upnp-org:metadata-1-0/upnp/\">" +

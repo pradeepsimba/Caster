@@ -50,4 +50,16 @@ class MediaNotificationTargetTest {
         )
         assertNull(activeMediaTarget(CastController.State(), remotes, now))
     }
+
+    @Test
+    fun `ignores cast target while still connecting`() {
+        val now = 100_000L
+        val cast = CastController.State(
+            device = "LG TV",
+            title = "Movie.mp4",
+            playing = false,
+            connecting = true,
+        )
+        assertNull(activeMediaTarget(cast, emptyList(), now))
+    }
 }

@@ -145,6 +145,11 @@ object VncSession {
                 bitmap = bmp
                 var rowInts = IntArray(width * height)
                 var rawBuf = ByteArray(0)
+                val zrleInflater = java.util.zip.Inflater()
+                val zrleOut = ByteArray(64 * 1024)
+                val zrleBaos = java.io.ByteArrayOutputStream(64 * 1024)
+                val tilePixels = IntArray(64 * 64)
+                try {
 
                 ConnectionStore.markConnected(profile.id)
                 _state.value = State.Connected(profile, desktopName.ifBlank { profile.displayTitle() }, width, height)
@@ -189,14 +194,40 @@ object VncSession {
                                             bmp.setPixels(rowInts, 0, rw, rx, ry, rw, rh)
                                         }
                                     }
+                                    VncProtocol.ENC_ZRLE -> {
+                                        val zLen = input.readInt().coerceIn(0, 64 * 1024 * 1024)
+                                        if (rawBuf.size < zLen) rawBuf = ByteArray(zLen)
+                                        input.readFully(rawBuf, 0, zLen)
+                                        zrleInflater.setInput(rawBuf, 0, zLen)
+                                        zrleBaos.reset()
+                                        while (!zrleInflater.finished()) {
+                                            val n = zrleInflater.inflate(zrleOut)
+                                            if (n > 0) zrleBaos.write(zrleOut, 0, n)
+                                            else if (zrleInflater.needsInput() || zrleInflater.needsDictionary()) break
+                                        }
+                                        val inflated = zrleBaos.toByteArray()
+                                        var pos = 0
+                                        var ty = ry
+                                        while (ty < ry + rh) {
+                                            val th = minOf(64, ry + rh - ty)
+                                            var tx = rx
+                                            while (tx < rx + rw) {
+                                                val tw = minOf(64, rx + rw - tx)
+                                                pos = VncProtocol.decodeZrleTile(inflated, pos, tw, th, tilePixels)
+                                                if (tx + tw <= width && ty + th <= height && tw > 0 && th > 0) {
+                                                    bmp.setPixels(tilePixels, 0, tw, tx, ty, tw, th)
+                                                }
+                                                tx += 64
+                                            }
+                                            ty += 64
+                                        }
+                                    }
                                     VncProtocol.ENC_DESKTOP_SIZE -> {
                                         if (rw in 1..4096 && rh in 1..4096) {
                                             width = rw
                                             height = rh
-                                            val oldBmp = bmp
                                             bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
                                             bitmap = bmp
-                                            oldBmp.recycle()
                                             rowInts = IntArray(width * height)
                                             _state.value = State.Connected(profile, desktopName.ifBlank { profile.displayTitle() }, width, height)
                                         }
@@ -222,6 +253,9 @@ object VncSession {
                         }
                         else -> throw IllegalStateException("Unknown VNC server message $msgType")
                     }
+                }
+                } finally {
+                    zrleInflater.end()
                 }
             } catch (e: Exception) {
                 if (mine == generation.get()) {
@@ -291,7 +325,6 @@ object VncSession {
         runCatching { socket?.close() }
         out = null
         socket = null
-        bitmap?.recycle()
         bitmap = null
     }
 }

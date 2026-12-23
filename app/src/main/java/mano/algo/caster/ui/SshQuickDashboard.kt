@@ -161,7 +161,8 @@ fun ServerDashboardPane(modifier: Modifier = Modifier) {
                     rawOutput = ""
                 }
             } finally {
-                running = false
+                // A newer preset may already be running; its spinner is not ours to stop.
+                if (presetJob === coroutineContext[Job]) running = false
             }
         }
     }

@@ -16,6 +16,7 @@ val keystoreProperties = Properties().apply {
 
 android {
     namespace = "mano.algo.caster"
+    ndkVersion = "27.2.12479018"
     compileSdk {
         version = release(37)
     }
@@ -28,6 +29,17 @@ android {
         versionName = "1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+        ndk {
+            abiFilters += "arm64-v8a"
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.22.1"
+        }
     }
 
     signingConfigs {
@@ -107,6 +119,7 @@ dependencies {
     implementation(libs.jsch)
     implementation(libs.smbj)
     implementation(libs.okhttp)
+    implementation(libs.stream.webrtc)
     testImplementation(libs.junit)
     androidTestImplementation(platform(libs.androidx.compose.bom))
     androidTestImplementation(libs.androidx.compose.ui.test.junit4)

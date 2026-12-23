@@ -1,5 +1,6 @@
 package mano.algo.caster.server
 
+import kotlinx.coroutines.flow.first
 import android.content.Context
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -115,7 +116,7 @@ object AutomationStore {
     fun add(context: Context, scene: AutomationScene) {
         ensureLoaded(context)
         if (scene.name.isBlank()) return
-        persist(context, listOf(scene) + _scenes.value)
+        persist(context, listOf(scene) + _scenes.value.filterNot { it.id == scene.id })
     }
 
     fun remove(context: Context, id: String) {
@@ -141,8 +142,16 @@ object AutomationStore {
         if (scene.tvApp.isNotBlank()) {
             val app = TvApp.entries.firstOrNull { it.name.equals(scene.tvApp, ignoreCase = true) }
             if (app != null) {
-                TvRemote.launchApp(app)
-                actions += "Launched ${app.name}"
+                // connect() returns at once; an app can only be launched after the TV has answered.
+                val settled = kotlinx.coroutines.withTimeoutOrNull(10_000) {
+                    TvRemote.state.first { it !is TvRemote.State.Connecting }
+                }
+                if (scene.tvIp.isBlank() || settled is TvRemote.State.Connected) {
+                    TvRemote.launchApp(app)
+                    actions += "Launched ${app.name}"
+                } else {
+                    actions += "TV not ready, ${app.name} not launched"
+                }
             }
         }
         if (scene.webhookUrl.isNotBlank()) {

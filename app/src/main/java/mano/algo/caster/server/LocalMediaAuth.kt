@@ -14,23 +14,35 @@ internal object LocalMediaAuth {
     const val TOKEN_COOKIE = "caster_token"
 
     fun extractToken(session: MediaRequest): String? {
+        var bearer: String? = null
         val auth = session.headers["authorization"]?.trim()
         if (!auth.isNullOrEmpty() && auth.startsWith("Bearer ", ignoreCase = true)) {
-            val bearer = auth.substring(7).trim()
-            if (bearer.isNotEmpty()) return bearer
+            bearer = auth.substring(7).trim().takeIf { it.isNotEmpty() }
         }
+        var cookie: String? = null
         val cookieHeader = session.headers["cookie"]
         if (!cookieHeader.isNullOrEmpty()) {
             for (part in cookieHeader.split(';')) {
                 val trimmed = part.trim()
                 val eq = trimmed.indexOf('=')
                 if (eq > 0 && trimmed.substring(0, eq).trim() == TOKEN_COOKIE) {
-                    val value = trimmed.substring(eq + 1).trim()
-                    if (value.isNotEmpty()) return value
+                    cookie = trimmed.substring(eq + 1).trim().takeIf { it.isNotEmpty() }
+                    break
                 }
             }
         }
-        return session.parameters["t"]?.firstOrNull()?.takeIf { it.isNotEmpty() }
+        val query = session.parameters["t"]?.firstOrNull()?.takeIf { it.isNotEmpty() }
+        return pickToken(bearer, query, cookie) { PairingManager.clientOf(it) != null }
+    }
+
+    /**
+     * Which of the passes a request carries to use. A browser can hold an old pass in its cookie (from an earlier approval that
+     * has since been replaced) while the page asks with the new one in the address; the cookie must not win then. The first
+     * pass the phone still knows is used; if none is known the first one given, so the answer is still "not allowed".
+     */
+    internal fun pickToken(bearer: String?, query: String?, cookie: String?, isKnown: (String) -> Boolean): String? {
+        val candidates = listOfNotNull(bearer, query, cookie)
+        return candidates.firstOrNull(isKnown) ?: candidates.firstOrNull()
     }
 
     fun extractPcKey(session: MediaRequest): String? {

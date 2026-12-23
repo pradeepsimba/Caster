@@ -172,7 +172,7 @@ fun HomeScreen(
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
             .padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         // Error banner only when needed
         if (state is ServerState.Error) {
@@ -202,7 +202,7 @@ fun HomeScreen(
             Brush.linearGradient(listOf(Indigo40.copy(alpha = 0.10f), WebDavCyan.copy(alpha = 0.06f)))
         }
         Surface(
-            shape = RoundedCornerShape(32.dp),
+            shape = RoundedCornerShape(26.dp),
             color = if (running) Color.Transparent else scheme.surfaceContainerHigh,
             border = BorderStroke(
                 1.dp,
@@ -218,8 +218,8 @@ fun HomeScreen(
                         if (running) Modifier.background(HeroBrush)
                         else Modifier.background(idleBgBrush),
                     )
-                    .padding(22.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
+                    .padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -269,7 +269,7 @@ fun HomeScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
                         if (running) "Media Sharing is On" else "Share Media over Wi-Fi",
-                        style = MaterialTheme.typography.headlineSmall,
+                        style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold,
                         color = if (running) Color.White else scheme.onSurface,
                     )
@@ -289,9 +289,9 @@ fun HomeScreen(
                     when (state) {
                         ServerState.Stopped, is ServerState.Error -> Button(
                             onClick = onStart,
-                            shape = RoundedCornerShape(50),
+                            shape = RoundedCornerShape(15.dp),
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = scheme.primary,
+                                containerColor = Indigo40,
                                 contentColor = Color.White,
                             ),
                             contentPadding = PaddingValues(horizontal = 18.dp, vertical = 12.dp),
@@ -524,7 +524,7 @@ private fun LiveMirrorCard(
                     Button(
                         onClick = {
                             CastController.init(context)
-                            if (castState.device == null) {
+                            if (castState.device == null || castState.connecting) {
                                 CastController.requestChooser()
                             } else {
                                 val token = PairingManager.issueLocal(PairingManager.CHROMECAST_LABEL)
@@ -537,7 +537,7 @@ private fun LiveMirrorCard(
                         modifier = Modifier.weight(1f),
                         shape = RoundedCornerShape(12.dp),
                     ) {
-                        Text(if (castState.device != null) "Cast Live" else "Pick Chromecast")
+                        Text(if (castState.device != null && !castState.connecting) "Cast Live" else "Pick Chromecast")
                     }
                     if (tvState is TvRemote.State.Connected) {
                         OutlinedButton(
@@ -863,14 +863,14 @@ private fun HubGridTile(
     Surface(
         onClick = onClick,
         enabled = enabled,
-        shape = RoundedCornerShape(24.dp),
+        shape = RoundedCornerShape(20.dp),
         color = if (active) accent.copy(alpha = 0.14f) else scheme.surfaceContainerHigh,
         border = BorderStroke(1.dp, if (active) accent.copy(alpha = 0.6f) else scheme.outlineVariant.copy(alpha = 0.42f)),
         modifier = modifier,
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 15.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.padding(horizontal = 13.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -878,16 +878,16 @@ private fun HubGridTile(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = accent.copy(alpha = if (enabled) 0.18f else 0.08f),
-                    modifier = Modifier.size(38.dp),
+                    shape = RoundedCornerShape(11.dp),
+                    color = accent.copy(alpha = if (enabled) 0.16f else 0.08f),
+                    modifier = Modifier.size(32.dp),
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
                             imageVector = icon,
                             contentDescription = null,
                             tint = if (enabled) accent else accent.copy(alpha = 0.45f),
-                            modifier = Modifier.size(20.dp),
+                            modifier = Modifier.size(17.dp),
                         )
                     }
                 }

@@ -23,15 +23,10 @@ import java.net.HttpURLConnection
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.URL
-import java.security.SecureRandom
-import java.security.cert.X509Certificate
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import javax.net.ssl.HttpsURLConnection
-import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLSocket
-import javax.net.ssl.TrustManager
-import javax.net.ssl.X509TrustManager
 
 /** A Chromecast discovered directly on the local subnet (used when Google Play services can't see a hotspot). */
 data class DirectCastDevice(
@@ -191,7 +186,7 @@ internal object DirectCastDiscovery {
             if (host == own) null else async(Dispatchers.IO) {
                 gate.withPermit {
                     if (!isPortOpen(host, CAST_PORT, 250)) return@withPermit null
-                    fetchEurekaInfo(host) ?: DirectCastDevice("direct:$host", "Chromecast ($host)", host)
+                    fetchEurekaInfo(host)
                 }
             }
         }.awaitAll().filterNotNull()
@@ -207,7 +202,12 @@ internal object DirectCastDiscovery {
 
     internal fun parseEurekaInfo(host: String, json: String): DirectCastDevice? = runCatching {
         val obj = JSONObject(json)
-        val name = obj.optString("name").trim().ifEmpty { "Chromecast ($host)" }
+        val hasCastSignature = obj.optString("cast_build_revision").isNotBlank() ||
+            obj.optString("ssdp_udn").isNotBlank() ||
+            obj.optString("build_version").isNotBlank() ||
+            obj.optJSONObject("device_info")?.optString("model_name").orEmpty().isNotBlank()
+        if (!hasCastSignature) return@runCatching null
+        val name = obj.optString("name").trim().ifEmpty { return@runCatching null }
         val udn = obj.optString("ssdp_udn").trim().ifEmpty { "direct:$host" }
         DirectCastDevice(id = udn, name = name, host = host)
     }.getOrNull()
@@ -224,7 +224,8 @@ internal object DirectCastDiscovery {
             connectTimeout = 1_500
             readTimeout = 1_500
             if (https && this is HttpsURLConnection) {
-                sslSocketFactory = TRUST_ALL_SSL_CONTEXT.socketFactory
+                val targetHost = URL(urlStr).host
+                sslSocketFactory = mano.algo.caster.security.LocalTlsPin.sslContextFor("cast:$targetHost").socketFactory
                 hostnameVerifier = TRUST_ALL_HOSTNAME_VERIFIER
             }
         }
@@ -237,17 +238,6 @@ internal object DirectCastDiscovery {
 }
 
 private val TRUST_ALL_HOSTNAME_VERIFIER = javax.net.ssl.HostnameVerifier { _, _ -> true }
-
-private val TRUST_ALL_SSL_CONTEXT: SSLContext by lazy {
-    val trustAll = arrayOf<TrustManager>(
-        object : X509TrustManager {
-            override fun checkClientTrusted(chain: Array<X509Certificate>, authType: String) {}
-            override fun checkServerTrusted(chain: Array<X509Certificate>, authType: String) {}
-            override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
-        },
-    )
-    SSLContext.getInstance("TLS").apply { init(null, trustAll, SecureRandom()) }
-}
 
 /**
  * Direct Cast v2 client over TLS port 8009.
@@ -298,7 +288,7 @@ internal class DirectCastSession(
             val plain = Socket()
             LanNetwork.bind(plain)
             plain.connect(InetSocketAddress(device.host, CAST_PORT), 4_000)
-            val ssl = TRUST_ALL_SSL_CONTEXT.socketFactory.createSocket(plain, device.host, CAST_PORT, true) as SSLSocket
+            val ssl = mano.algo.caster.security.LocalTlsPin.sslContextFor("cast:${device.host}").socketFactory.createSocket(plain, device.host, CAST_PORT, true) as SSLSocket
             ssl.soTimeout = 15_000
             ssl.startHandshake()
             socket = ssl

@@ -143,6 +143,9 @@ class LocalMediaServer(
             "/upnp/cm.xml" -> return LocalMediaUpnpRoutes.connectionManagerScpd()
         }
 
+        // "Sharing hours" in Settings: outside them the phone answers no media request (the PC app's own channel is exempt).
+        if (path !in PC_REMOTE_ROUTES && !ShareSchedule.isAllowedNow()) return error(HttpStatusCode.ServiceUnavailable, "outside_hours")
+
         val isUpnpVideo = path.startsWith("/video/") && session.parameters["upnp"]?.firstOrNull() == "1"
         val pcKey = LocalMediaAuth.extractPcKey(session)
         val isPcRemote = path in PC_REMOTE_ROUTES &&
@@ -257,10 +260,23 @@ class LocalMediaServer(
             path == "/api/upload" -> handleUpload(session, token)
             path == "/api/zip" -> serveZip(session, token, kind)
             path == "/api/live.mp4" -> {
-                if (!LiveMirrorServer.active.value) return error(HttpStatusCode.NotFound, "mirror_off")
+                if (!LiveMirrorServer.active.value || LiveMirrorServer.mp4Unavailable) return error(HttpStatusCode.NotFound, "mirror_off")
                 val stream = LiveMirrorServer.openMp4Stream { PairingManager.isValid(token) && LiveMirrorServer.active.value }
                 newChunkedResponse(HttpStatusCode.OK, "video/mp4", stream)
                     .apply { addHeader("Cache-Control", "no-store") }
+            }
+            path == "/api/live/webrtc" && method == Method.Post -> {
+                val files = HashMap<String, String>()
+                runCatching { session.parseBody(files) }
+                val body = files["postData"].orEmpty()
+                val req = runCatching { JSONObject(body) }.getOrNull()
+                    ?: return error(HttpStatusCode.BadRequest, "invalid_json")
+                val sdp = req.optString("sdp", "")
+                val type = req.optString("type", "offer")
+                if (sdp.isBlank()) return error(HttpStatusCode.BadRequest, "missing_sdp")
+                val answer = WebRtcMirrorManager.handleOffer(appContext, sdp, type)
+                    ?: return error(HttpStatusCode.InternalServerError, "webrtc_failed")
+                json(JSONObject().put("type", answer.first).put("sdp", answer.second))
             }
             path == "/api/live.mjpeg" -> {
                 if (!LiveMirrorServer.active.value) return error(HttpStatusCode.NotFound, "mirror_off")
@@ -342,12 +358,28 @@ img,video{width:100vw;height:100vh;max-width:100vw;max-height:100vh;object-fit:c
 const vid=document.getElementById('vid'),img=document.getElementById('v'),s=document.getElementById('s'),backBtn=document.getElementById('backBtn');
 backBtn.onclick=(e)=>{if(window.opener){e.preventDefault();window.close();return;}if(history.length>1){e.preventDefault();history.back();}};
 const catchUp=()=>{if(vid.buffered&&vid.buffered.length>0){const end=vid.buffered.end(vid.buffered.length-1);if(end-vid.currentTime>0.55)vid.currentTime=Math.max(0,end-0.1);}};
-vid.src='/api/live.mp4?t=${safeToken}';
+const startFallback=()=>{if(!vid.src)vid.src='/api/live.mp4?t=${safeToken}';};
+const startWebRtc=async()=>{
+if(typeof RTCPeerConnection==='undefined'){startFallback();return;}
+try{
+const pc=new RTCPeerConnection({iceServers:[]});
+pc.addTransceiver('video',{direction:'recvonly'});
+pc.addTransceiver('audio',{direction:'recvonly'});
+pc.ontrack=(ev)=>{if(ev.streams&&ev.streams[0]){vid.srcObject=ev.streams[0];img.hidden=true;vid.hidden=false;s.style.display='none';}};
+pc.onconnectionstatechange=()=>{if(['failed','disconnected','closed'].includes(pc.connectionState))startFallback();};
+const offer=await pc.createOffer();
+await pc.setLocalDescription(offer);
+const res=await fetch('/api/live/webrtc?t=${safeToken}',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({type:pc.localDescription.type,sdp:pc.localDescription.sdp})});
+if(!res.ok){pc.close();startFallback();return;}
+const ans=await res.json();
+await pc.setRemoteDescription(ans);
+}catch(_e){startFallback();}};
 vid.onplaying=()=>{img.hidden=true;vid.hidden=false;s.style.display='none';catchUp()};
 vid.ontimeupdate=catchUp;
 vid.onerror=()=>{vid.hidden=true;img.hidden=false;if(!img.getAttribute('src'))img.src='/api/live.mjpeg?t=${safeToken}'};
 img.onload=()=>{if(vid.hidden)s.style.display='none'};
 img.onerror=()=>{if(vid.hidden){s.style.display='block';s.textContent='Waiting for Live Mirror…';setTimeout(()=>{img.src='/api/live.mjpeg?t=${safeToken}&r='+Date.now()},1500)}};
+startWebRtc();
 </script></body></html>"""
         return newFixedLengthResponse(HttpStatusCode.OK, "text/html; charset=utf-8", html)
             .apply { addHeader("Cache-Control", "no-store") }
@@ -1026,6 +1058,27 @@ img.onerror=()=>{if(vid.hidden){s.style.display='block';s.textContent='Waiting f
     override fun pcSocketAllowed(request: MediaRequest): Boolean =
         mano.algo.caster.remote.PcWifiFileBridge.isValidKey(appContext, LocalMediaAuth.extractPcKey(request))
 
+    override fun onPcSocketMessage(request: MediaRequest, text: String) {
+        val pcId = request.parameters["id"]?.firstOrNull()?.takeIf { it.isNotBlank() }
+            ?: "${request.remoteIpAddress.orEmpty()}|${request.parameters["name"]?.firstOrNull().orEmpty()}"
+        runCatching {
+            val obj = JSONObject(text)
+            when (obj.optString("type")) {
+                "webrtc_answer" -> {
+                    val sdp = obj.optString("sdp", "")
+                    val sdpType = obj.optString("sdpType", "answer")
+                    if (sdp.isNotBlank()) {
+                        mano.algo.caster.remote.PcReverseStream.onWebRtcAnswer(pcId, sdp, sdpType)
+                    }
+                }
+                "webrtc_error" -> {
+                    val err = obj.optString("error", "unknown")
+                    mano.algo.caster.remote.PcReverseStream.onWebRtcError(pcId, err)
+                }
+            }
+        }
+    }
+
     /** The PC app's command channel over a WebSocket: commands are pushed the moment they exist, no polling round trip. */
     override suspend fun pcSocket(request: MediaRequest, send: suspend (String) -> Unit, isOpen: () -> Boolean) {
         val name = request.parameters["name"]?.firstOrNull()?.takeIf { it.isNotBlank() } ?: "PC App"
@@ -1039,9 +1092,11 @@ img.onerror=()=>{if(vid.hidden){s.style.display='block';s.textContent='Waiting f
                 val cmds = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                     mano.algo.caster.remote.PcWifiFileBridge.drainOrWait(pcId, 2_000L)
                 }
-                if (cmds.isNotEmpty()) {
+                val signals = mano.algo.caster.remote.PcWifiFileBridge.drainSignals()
+                if (cmds.isNotEmpty() || signals.isNotEmpty()) {
                     val arr = JSONArray()
                     cmds.forEach { arr.put(it) }
+                    signals.forEach { sig -> runCatching { arr.put(JSONObject(sig)) } }
                     send(JSONObject().put("commands", arr).toString())
                 }
             }

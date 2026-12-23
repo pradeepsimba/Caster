@@ -1,6 +1,10 @@
 package mano.algo.caster.remote
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import mano.algo.caster.tv.LanNetwork
 import java.io.BufferedReader
@@ -8,16 +12,22 @@ import java.io.InputStreamReader
 import java.io.PrintWriter
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.util.concurrent.CopyOnWriteArrayList
 
 /**
  * Pure-Kotlin passive-mode FTP client for browsing directories and reading/writing files.
  * Supports Unix `ls -l` (8/9+ columns), Windows/DOS `dir`, and RFC 3659 `MLSD` listings,
  * plus `EPSV`/`PASV` with automatic control-host fallback for NAT/0.0.0.0 servers.
+ *
+ * No connection is kept open: each call logs in, does its work and sends `QUIT`. Listing and downloading are
+ * also cut off as soon as their caller is cancelled (the screen was closed). Uploads and deletes are left to
+ * finish, so closing a screen never leaves half a file on the server.
  */
 object FtpClient {
     suspend fun list(profile: ConnectionProfile, path: String): Result<List<RemoteFileEntry>> = withContext(Dispatchers.IO) {
         runCatching {
-            withSession(profile) { _, reader, writer ->
+            abortOnCancel { sockets ->
+                withSession(profile, sockets) { _, reader, writer ->
                 val norm = path.ifBlank { "/" }
                 val cwdResp = sendCmd(writer, reader, "CWD $norm")
                 if (!cwdResp.startsWith("2")) {
@@ -26,11 +36,12 @@ object FtpClient {
                 }
 
                 sendCmd(writer, reader, "TYPE A")
-                val listLines = tryDataList(profile, reader, writer, "LIST")
+                val listLines = tryDataList(profile, reader, writer, "LIST", sockets)
                     ?: error("FTP LIST failed")
                 listLines
                     .mapNotNull { parseUnixListLine(it, norm) }
                     .sortedWith(compareByDescending<RemoteFileEntry> { it.isDir }.thenBy { it.name.lowercase() })
+                }
             }
         }
     }
@@ -40,9 +51,10 @@ object FtpClient {
         reader: BufferedReader,
         writer: PrintWriter,
         listCmd: String,
+        sockets: MutableList<Socket>,
     ): List<String>? {
         val (dataHost, dataPort) = openPassiveEndpoint(profile, reader, writer)
-        val dataSock = Socket()
+        val dataSock = Socket().also { sockets += it }
         ConnectionStore.appContext?.let { LanNetwork.bind(dataSock) }
         dataSock.soTimeout = 10_000
         dataSock.connect(InetSocketAddress(dataHost, dataPort), 8_000)
@@ -54,7 +66,7 @@ object FtpClient {
                 error("FTP $listCmd refused: $resp")
             }
             val lines = dataSock.getInputStream().bufferedReader(Charsets.UTF_8).readLines()
-            readReply(reader) // 226 Transfer complete
+            requireComplete(reader, listCmd)
             lines
         } finally {
             runCatching { dataSock.close() }
@@ -66,11 +78,12 @@ object FtpClient {
 
     suspend fun downloadBytes(profile: ConnectionProfile, path: String): Result<ByteArray> = withContext(Dispatchers.IO) {
         runCatching {
-            withSession(profile) { _, reader, writer ->
+            abortOnCancel { sockets ->
+                withSession(profile, sockets) { _, reader, writer ->
                 sendCmd(writer, reader, "TYPE I")
                 val target = cwdParentAndTarget(writer, reader, path)
                 val (dataHost, dataPort) = openPassiveEndpoint(profile, reader, writer)
-                val dataSock = Socket()
+                val dataSock = Socket().also { sockets += it }
                 ConnectionStore.appContext?.let { LanNetwork.bind(dataSock) }
                 dataSock.soTimeout = 15_000
                 dataSock.connect(InetSocketAddress(dataHost, dataPort), 8_000)
@@ -80,10 +93,11 @@ object FtpClient {
                     val resp = readReply(reader)
                     if (!resp.startsWith("1")) error("FTP RETR refused: $resp")
                     val bytes = dataSock.getInputStream().use { it.readBytes() }
-                    readReply(reader)
+                    requireComplete(reader, "download")
                     bytes
                 } finally {
                     runCatching { dataSock.close() }
+                }
                 }
             }
         }
@@ -120,7 +134,7 @@ object FtpClient {
                     val resp = readReply(reader)
                     if (!resp.startsWith("1")) error("FTP STOR refused: $resp")
                     dataSock.getOutputStream().use { it.write(bytes) }
-                    readReply(reader)
+                    requireComplete(reader, "upload")
                     Unit
                 } finally {
                     runCatching { dataSock.close() }
@@ -188,11 +202,31 @@ object FtpClient {
         return false
     }
 
+    /** Runs [block]; if the caller is cancelled meanwhile, closes the sockets it registered so blocked reads end. */
+    private suspend fun <T> abortOnCancel(block: (MutableList<Socket>) -> T): T = coroutineScope {
+        val sockets = CopyOnWriteArrayList<Socket>()
+        val watcher = launch(Dispatchers.Unconfined) {
+            try {
+                awaitCancellation()
+            } finally {
+                if (this@coroutineScope.coroutineContext[Job]?.isCancelled == true) {
+                    sockets.forEach { runCatching { it.close() } }
+                }
+            }
+        }
+        try {
+            block(sockets)
+        } finally {
+            watcher.cancel()
+        }
+    }
+
     private inline fun <T> withSession(
         profile: ConnectionProfile,
+        sockets: MutableList<Socket> = mutableListOf(),
         block: (Socket, BufferedReader, PrintWriter) -> T,
     ): T {
-        val sock = Socket()
+        val sock = Socket().also { sockets += it }
         ConnectionStore.appContext?.let { LanNetwork.bind(sock) }
         sock.connect(InetSocketAddress(profile.host.trim(), profile.port), 8_000)
         sock.soTimeout = 10_000
@@ -213,7 +247,10 @@ object FtpClient {
             }
             // Best-effort UTF-8 enablement (some servers ignore or reject with 500/502).
             runCatching { sendCmd(writer, reader, "OPTS UTF8 ON") }
-            return block(sock, reader, writer).also {
+            try {
+                return block(sock, reader, writer)
+            } finally {
+                // Also after a failed command, so the server frees the login straight away.
                 runCatching {
                     writer.print("QUIT\r\n")
                     writer.flush()
@@ -222,6 +259,11 @@ object FtpClient {
         } finally {
             runCatching { sock.close() }
         }
+    }
+
+    private fun requireComplete(reader: BufferedReader, what: String) {
+        val reply = readReply(reader)
+        if (!reply.startsWith("2")) error("FTP $what did not finish: $reply")
     }
 
     private fun sendCmd(writer: PrintWriter, reader: BufferedReader, cmd: String): String {

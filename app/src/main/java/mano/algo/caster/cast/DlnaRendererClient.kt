@@ -125,6 +125,27 @@ object DlnaRendererClient {
         }
     }
 
+    fun resume(renderer: DlnaRenderer) {
+        scope.launch {
+            sendSoap(renderer.avTransportControlUrl, "Play", """<u:Play xmlns:u="$AV_TRANSPORT_SERVICE"><InstanceID>0</InstanceID><Speed>1</Speed></u:Play>""")
+        }
+    }
+
+    fun seekTo(renderer: DlnaRenderer, positionMs: Long) {
+        val totalSec = (positionMs.coerceAtLeast(0L) / 1000L)
+        val hh = totalSec / 3600L
+        val mm = (totalSec % 3600L) / 60L
+        val ss = totalSec % 60L
+        val target = "%02d:%02d:%02d".format(hh, mm, ss)
+        scope.launch {
+            sendSoap(
+                renderer.avTransportControlUrl,
+                "Seek",
+                """<u:Seek xmlns:u="$AV_TRANSPORT_SERVICE"><InstanceID>0</InstanceID><Unit>REL_TIME</Unit><Target>$target</Target></u:Seek>""",
+            )
+        }
+    }
+
     internal fun parseRendererDescription(locationUrl: String): DlnaRenderer? {
         return runCatching {
             val url = URL(locationUrl)

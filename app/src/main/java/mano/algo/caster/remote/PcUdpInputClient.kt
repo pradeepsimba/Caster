@@ -29,18 +29,28 @@ object PcUdpInputClient {
 
     @Volatile private var targetHost: String? = null
     @Volatile private var targetPort: Int = DEFAULT_PORT
-    @Volatile private var authKeyBytes: ByteArray? = null
+    @Volatile private var cachedAddr: InetAddress? = null
+    @Volatile private var authKeySpec: SecretKeySpec? = null
     @Volatile private var socket: DatagramSocket? = null
+    private val socketLock = Any()
+    private val macLock = Any()
+    private var cachedMac: Mac? = null
+    private var cachedMacKey: SecretKeySpec? = null
 
     fun configure(host: String?, port: Int = DEFAULT_PORT, authKey: String? = null) {
-        targetHost = host?.trim()?.takeIf { it.isNotEmpty() }
+        val cleanHost = host?.trim()?.takeIf { it.isNotEmpty() }
+        if (cleanHost != targetHost) {
+            cachedAddr = null
+        }
+        targetHost = cleanHost
         targetPort = port.coerceIn(1, 65535)
-        authKeyBytes = authKey?.trim()?.takeIf { it.isNotEmpty() }?.toByteArray(Charsets.UTF_8)
+        val keyBytes = authKey?.trim()?.takeIf { it.isNotEmpty() }?.toByteArray(Charsets.UTF_8)
+        authKeySpec = keyBytes?.let { SecretKeySpec(it, "HmacSHA256") }
     }
 
     fun isConfigured(): Boolean = targetHost != null
 
-    private fun activeVersion(): Byte = if (authKeyBytes != null) VERSION_AUTH else VERSION
+    private fun activeVersion(): Byte = if (authKeySpec != null) VERSION_AUTH else VERSION
 
     suspend fun sendMove(dx: Int, dy: Int): Boolean = sendPacket(
         ByteBuffer.allocate(7).order(ByteOrder.LITTLE_ENDIAN)
@@ -64,26 +74,44 @@ object PcUdpInputClient {
     private suspend fun sendByteMsg(type: Byte, value: Int): Boolean =
         sendPacket(byteArrayOf(MAGIC, activeVersion(), type, value.toByte()))
 
-    internal fun signPacket(payload: ByteArray, key: ByteArray): ByteArray {
-        val mac = Mac.getInstance("HmacSHA256")
-        mac.init(SecretKeySpec(key, "HmacSHA256"))
-        val tag = mac.doFinal(payload)
-        return payload + tag.copyOfRange(0, HMAC_TAG_LEN)
+    private fun signWithSpec(payload: ByteArray, spec: SecretKeySpec): ByteArray {
+        val tag = synchronized(macLock) {
+            val mac = if (cachedMac != null && cachedMacKey == spec) {
+                cachedMac!!
+            } else {
+                Mac.getInstance("HmacSHA256").also {
+                    it.init(spec)
+                    cachedMac = it
+                    cachedMacKey = spec
+                }
+            }
+            mac.doFinal(payload)
+        }
+        val out = ByteArray(payload.size + HMAC_TAG_LEN)
+        System.arraycopy(payload, 0, out, 0, payload.size)
+        System.arraycopy(tag, 0, out, payload.size, HMAC_TAG_LEN)
+        return out
     }
 
     private suspend fun sendPacket(payload: ByteArray): Boolean = withContext(Dispatchers.IO) {
         val host = targetHost ?: return@withContext false
-        val wire = authKeyBytes?.let { signPacket(payload, it) } ?: payload
+        val spec = authKeySpec
+        val wire = if (spec != null) signWithSpec(payload, spec) else payload
         runCatching {
-            val s = socket ?: DatagramSocket().also { socket = it }
-            val addr = InetAddress.getByName(host)
+            val s = socket ?: synchronized(socketLock) {
+                socket ?: DatagramSocket().also { socket = it }
+            }
+            val addr = cachedAddr ?: InetAddress.getByName(host).also { cachedAddr = it }
             s.send(DatagramPacket(wire, wire.size, addr, targetPort))
             true
         }.getOrDefault(false)
     }
 
     fun close() {
-        runCatching { socket?.close() }
-        socket = null
+        synchronized(socketLock) {
+            runCatching { socket?.close() }
+            socket = null
+        }
+        cachedAddr = null
     }
 }

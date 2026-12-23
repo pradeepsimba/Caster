@@ -1,5 +1,6 @@
 package mano.algo.caster.remote
 
+import kotlinx.coroutines.flow.update
 import android.content.Context
 import android.net.Uri
 import kotlinx.coroutines.CoroutineScope
@@ -40,7 +41,7 @@ object TransferQueue {
     fun enqueueDownload(context: Context, profile: ConnectionProfile, remotePath: String, fileName: String) {
         val app = context.applicationContext
         val task = Task(fileName = fileName, protocol = profile.protocol, direction = Direction.DOWNLOAD)
-        _tasks.value = listOf(task) + _tasks.value
+        _tasks.update { listOf(task) + it }
         scope.launch {
             update(task.id, Status.RUNNING)
             val res = runCatching {
@@ -67,7 +68,7 @@ object TransferQueue {
     fun enqueueUpload(context: Context, profile: ConnectionProfile, remoteDir: String, uri: Uri, fileName: String) {
         val app = context.applicationContext
         val task = Task(fileName = fileName, protocol = profile.protocol, direction = Direction.UPLOAD)
-        _tasks.value = listOf(task) + _tasks.value
+        _tasks.update { listOf(task) + it }
         scope.launch {
             update(task.id, Status.RUNNING)
             val targetPath = remoteDir.trimEnd('/') + "/" + fileName
@@ -98,7 +99,7 @@ object TransferQueue {
         fileName: String,
     ) {
         val task = Task(fileName = "$fileName → ${destProfile.host}", protocol = destProfile.protocol, direction = Direction.UPLOAD)
-        _tasks.value = listOf(task) + _tasks.value
+        _tasks.update { listOf(task) + it }
         scope.launch {
             update(task.id, Status.RUNNING)
             val targetPath = destDir.trimEnd('/') + "/" + fileName
@@ -122,8 +123,8 @@ object TransferQueue {
     }
 
     private fun update(id: String, status: Status, error: String = "") {
-        _tasks.value = _tasks.value.map {
-            if (it.id == id) it.copy(status = status, error = error) else it
+        _tasks.update { list ->
+            list.map { if (it.id == id) it.copy(status = status, error = error) else it }
         }
     }
 }

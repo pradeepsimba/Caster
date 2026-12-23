@@ -46,9 +46,6 @@ class UdpInputServer:
     def set_allowed_ip(self, ip: str | None):
         self._allowed_ip = ip
 
-    def set_auth_key(self, auth_key: str | None):
-        self._auth_key = auth_key.encode("utf-8") if auth_key else None
-
     def start(self) -> int:
         if self._thread is not None and self._thread.is_alive():
             return self.port
@@ -112,15 +109,15 @@ class UdpInputServer:
             if msg_type == MSG_MOVE and len(data) >= 7:
                 dx, dy = struct.unpack_from("<hh", data, 3)
                 if dx or dy:
-                    self._backend.move_mouse(dx, dy)
+                    self._backend.move(dx, dy)
                 return True
             if msg_type == MSG_CLICK and len(data) >= 4:
-                self._backend.click_mouse(data[3])
+                self._backend.click(data[3])
                 return True
             if msg_type == MSG_WHEEL and len(data) >= 5:
                 (delta,) = struct.unpack_from("<h", data, 3)
                 if delta:
-                    self._backend.scroll_wheel(delta)
+                    self._backend.scroll(delta)
                 return True
             if msg_type == MSG_DOWN and len(data) >= 4:
                 self._backend.mouse_down(data[3])
