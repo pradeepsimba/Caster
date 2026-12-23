@@ -13,6 +13,16 @@ endif()
 
 add_library(freerdp_jni SHARED freerdp_jni.c remdesk_common.c)
 
+target_compile_options(freerdp_jni PRIVATE
+    -ffunction-sections
+    -fdata-sections
+)
+
+target_link_options(freerdp_jni PRIVATE
+    -Wl,--gc-sections
+    -Wl,--exclude-libs,ALL
+)
+
 target_include_directories(freerdp_jni PRIVATE
     "${PREBUILT_DIR}/include/freerdp3"
     "${PREBUILT_DIR}/include/winpr3"

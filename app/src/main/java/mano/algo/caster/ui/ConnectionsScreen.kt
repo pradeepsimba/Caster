@@ -85,6 +85,7 @@ import mano.algo.caster.ui.theme.WebDavCyan
 @Composable
 fun ConnectionsScreen(
     onBack: (() -> Unit)? = null,
+    onFileSessionChange: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -107,6 +108,12 @@ fun ConnectionsScreen(
     val vncState by VncSession.state.collectAsStateWithLifecycle()
     val telnetState by TelnetSession.state.collectAsStateWithLifecycle()
     var activeFileProfile by remember { mutableStateOf<ConnectionProfile?>(null) }
+    androidx.compose.runtime.LaunchedEffect(activeFileProfile) {
+        onFileSessionChange(activeFileProfile != null)
+    }
+    DisposableEffect(Unit) {
+        onDispose { onFileSessionChange(false) }
+    }
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
 
@@ -367,21 +374,17 @@ fun ConnectionsScreen(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        ProtocolOptionCard(
+                        CompactProtocolPill(
                             title = "VNC",
-                            subtitle = "Screen Share",
                             port = "5900",
                             accent = VncViolet,
-                            icon = ScreenIcon,
                             onClick = { openNew(RemoteProtocol.VNC) },
                             modifier = Modifier.weight(1f),
                         )
-                        ProtocolOptionCard(
+                        CompactProtocolPill(
                             title = "TELNET",
-                            subtitle = "Raw Console",
                             port = "23",
                             accent = TelnetEmerald,
-                            icon = ConsoleIcon,
                             onClick = { openNew(RemoteProtocol.TELNET) },
                             modifier = Modifier.weight(1f),
                         )

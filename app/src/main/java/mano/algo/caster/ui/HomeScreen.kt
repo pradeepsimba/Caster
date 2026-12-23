@@ -13,10 +13,17 @@ import android.util.Size
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -74,6 +81,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.layout.ContentScale
@@ -193,148 +201,218 @@ fun HomeScreen(
             }
         }
 
-        // Hero Broadcast Studio Card
+        // Hero Broadcast Studio Card (compact height, smooth GPU crossfade)
         val connectedCount = remember(devices) { devices.count { it.label != PairingManager.CHROMECAST_LABEL } }
-        val idleBorderBrush = remember {
-            Brush.linearGradient(listOf(Indigo40.copy(alpha = 0.35f), WebDavCyan.copy(alpha = 0.35f)))
-        }
+        val idleBorderColor = remember { Indigo40.copy(alpha = 0.35f) }
         val idleBgBrush = remember {
             Brush.linearGradient(listOf(Indigo40.copy(alpha = 0.10f), WebDavCyan.copy(alpha = 0.06f)))
         }
+        val heroAlpha by animateFloatAsState(
+            targetValue = if (running) 1f else 0f,
+            animationSpec = tween(durationMillis = 280),
+            label = "heroBgAlpha",
+        )
+        val cardBorderColor by animateColorAsState(
+            targetValue = if (running) WebDavCyan.copy(alpha = 0.55f) else idleBorderColor,
+            animationSpec = tween(durationMillis = 280),
+            label = "heroBorderColor",
+        )
+        val titleColor by animateColorAsState(
+            targetValue = if (running) Color.White else scheme.onSurface,
+            animationSpec = tween(durationMillis = 220),
+            label = "heroTitleColor",
+        )
+        val subtitleColor by animateColorAsState(
+            targetValue = if (running) Color.White.copy(alpha = 0.84f) else scheme.onSurfaceVariant,
+            animationSpec = tween(durationMillis = 220),
+            label = "heroSubtitleColor",
+        )
+        val pillBgColor by animateColorAsState(
+            targetValue = if (running) Color.White.copy(alpha = 0.16f) else scheme.surfaceContainerHighest,
+            animationSpec = tween(durationMillis = 220),
+            label = "heroPillBgColor",
+        )
+        val pillTextColor by animateColorAsState(
+            targetValue = if (running) Color.White else scheme.onSurfaceVariant,
+            animationSpec = tween(durationMillis = 220),
+            label = "heroPillTextColor",
+        )
+        val dotColor by animateColorAsState(
+            targetValue = if (running) LiveGreen else scheme.onSurfaceVariant.copy(alpha = 0.55f),
+            animationSpec = tween(durationMillis = 220),
+            label = "heroDotColor",
+        )
         Surface(
-            shape = RoundedCornerShape(26.dp),
-            color = if (running) Color.Transparent else scheme.surfaceContainerHigh,
-            border = BorderStroke(
-                1.dp,
-                if (running) SolidColor(WebDavCyan.copy(alpha = 0.55f))
-                else idleBorderBrush,
-            ),
+            shape = RoundedCornerShape(20.dp),
+            color = scheme.surfaceContainerHigh,
+            border = BorderStroke(1.dp, cardBorderColor),
             modifier = Modifier.fillMaxWidth(),
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .then(
-                        if (running) Modifier.background(HeroBrush)
-                        else Modifier.background(idleBgBrush),
-                    )
-                    .padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
+            Box(modifier = Modifier.fillMaxWidth()) {
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .background(idleBgBrush),
+                )
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .graphicsLayer { alpha = heroAlpha }
+                        .background(HeroBrush),
+                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Surface(
-                        shape = RoundedCornerShape(50),
-                        color = if (running) Color.White.copy(alpha = 0.16f) else scheme.surfaceContainerHighest,
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            StatusDot(
-                                color = if (running) LiveGreen else scheme.onSurfaceVariant.copy(alpha = 0.55f),
-                                pulsing = running,
-                            )
-                            Text(
-                                if (running) "BROADCASTING" else "STUDIO IDLE",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold,
-                                letterSpacing = 0.9.sp,
-                                color = if (running) Color.White else scheme.onSurfaceVariant,
-                            )
-                        }
-                    }
-
-                    if (running) {
                         Surface(
                             shape = RoundedCornerShape(50),
-                            color = Color.White.copy(alpha = 0.14f),
+                            color = pillBgColor,
                         ) {
-                            Text(
-                                if (connectedCount == 0) "Waiting for screens"
-                                else "$connectedCount screen${if (connectedCount == 1) "" else "s"} live",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = Color.White.copy(alpha = 0.92f),
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                            )
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                StatusDot(
+                                    color = dotColor,
+                                    pulsing = running,
+                                )
+                                Text(
+                                    if (running) "BROADCASTING" else "STUDIO IDLE",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    letterSpacing = 0.8.sp,
+                                    color = pillTextColor,
+                                )
+                            }
+                        }
+
+                        AnimatedVisibility(
+                            visible = running,
+                            enter = fadeIn(tween(220)),
+                            exit = fadeOut(tween(150)),
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = Color.White.copy(alpha = 0.14f),
+                            ) {
+                                Text(
+                                    if (connectedCount == 0) "Waiting for screens"
+                                    else "$connectedCount screen${if (connectedCount == 1) "" else "s"} live",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Color.White.copy(alpha = 0.92f),
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                )
+                            }
                         }
                     }
-                }
 
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(
-                        if (running) "Media Sharing is On" else "Share Media over Wi-Fi",
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold,
-                        color = if (running) Color.White else scheme.onSurface,
-                    )
-                    Text(
-                        if (running) "TVs and browsers on your Wi-Fi can stream your selected library."
-                        else "Stream videos, photos, and music directly to any TV or browser.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (running) Color.White.copy(alpha = 0.84f) else scheme.onSurfaceVariant,
-                    )
-                }
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            if (running) "Media Sharing is On" else "Share Media over Wi-Fi",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = titleColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            if (running) "TVs and browsers on your Wi-Fi can stream your library."
+                            else "Stream videos, photos, and music to any TV or browser.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = subtitleColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    when (state) {
-                        ServerState.Stopped, is ServerState.Error -> Button(
-                            onClick = onStart,
-                            shape = RoundedCornerShape(15.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = Indigo40,
-                                contentColor = Color.White,
-                            ),
-                            contentPadding = PaddingValues(horizontal = 18.dp, vertical = 12.dp),
-                            modifier = Modifier.fillMaxWidth(),
+                    AnimatedContent(
+                        targetState = when (state) {
+                            ServerState.Stopped, is ServerState.Error -> 0
+                            ServerState.Starting -> 1
+                            is ServerState.Running -> 2
+                        },
+                        transitionSpec = {
+                            (fadeIn(tween(200)) togetherWith fadeOut(tween(140)))
+                                .using(SizeTransform(clip = false))
+                        },
+                        label = "heroActions",
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(40.dp),
+                    ) { mode ->
+                        Row(
+                            modifier = Modifier.fillMaxSize(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Start Sharing", fontWeight = FontWeight.SemiBold)
-                        }
-                        is ServerState.Running -> {
-                            Button(
-                                onClick = { showConnect = true },
-                                shape = RoundedCornerShape(15.dp),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = Color.White,
-                                    contentColor = Indigo40,
-                                ),
-                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 11.dp),
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Icon(Icons.Filled.Info, contentDescription = null, modifier = Modifier.size(17.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Connect Screen", fontWeight = FontWeight.Bold)
+                            when (mode) {
+                                0 -> Button(
+                                    onClick = onStart,
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = Indigo40,
+                                        contentColor = Color.White,
+                                    ),
+                                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(40.dp),
+                                ) {
+                                    Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Start Sharing", fontWeight = FontWeight.SemiBold)
+                                }
+                                2 -> {
+                                    Button(
+                                        onClick = { showConnect = true },
+                                        shape = RoundedCornerShape(12.dp),
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = Color.White,
+                                            contentColor = Indigo40,
+                                        ),
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(40.dp),
+                                    ) {
+                                        Icon(Icons.Filled.Info, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Connect Screen", fontWeight = FontWeight.Bold)
+                                    }
+                                    Button(
+                                        onClick = onStop,
+                                        shape = RoundedCornerShape(12.dp),
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = Color.White.copy(alpha = 0.18f),
+                                            contentColor = Color.White,
+                                        ),
+                                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                                        modifier = Modifier.height(40.dp),
+                                    ) {
+                                        Icon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(15.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Stop", fontWeight = FontWeight.SemiBold)
+                                    }
+                                }
+                                else -> OutlinedButton(
+                                    onClick = onStop,
+                                    shape = RoundedCornerShape(12.dp),
+                                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(40.dp),
+                                ) { Text("Starting… Cancel") }
                             }
-                            Button(
-                                onClick = onStop,
-                                shape = RoundedCornerShape(15.dp),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = Color.White.copy(alpha = 0.18f),
-                                    contentColor = Color.White,
-                                ),
-                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 11.dp),
-                            ) {
-                                Icon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Stop", fontWeight = FontWeight.SemiBold)
-                            }
                         }
-                        ServerState.Starting -> OutlinedButton(
-                            onClick = onStop,
-                            shape = RoundedCornerShape(15.dp),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) { Text("Starting… Cancel") }
                     }
                 }
             }
@@ -420,7 +498,13 @@ fun HomeScreen(
             )
         }
 
-        if (running) CastCard(onChooseVideo = onCastChoose)
+        AnimatedVisibility(
+            visible = running,
+            enter = expandVertically(tween(240)) + fadeIn(tween(200)),
+            exit = shrinkVertically(tween(180)) + fadeOut(tween(140)),
+        ) {
+            CastCard(onChooseVideo = onCastChoose)
+        }
 
         Spacer(Modifier.height(8.dp))
     }

@@ -27,11 +27,13 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
@@ -86,6 +88,7 @@ import mano.algo.caster.remote.WebDavClient
 import mano.algo.caster.server.MediaServerService
 import mano.algo.caster.server.PairingManager
 import mano.algo.caster.server.ServerState
+import mano.algo.caster.ui.theme.LiveGreen
 import java.net.URLEncoder
 
 /**
@@ -313,51 +316,63 @@ fun RemoteFilesScreen(
         return
     }
 
-    Scaffold(
-        modifier = modifier,
-        topBar = {
-            Column {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    IconButton(onClick = onClose) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-                    }
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = profile.displayTitle(),
-                            style = MaterialTheme.typography.titleMedium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            text = "${profile.protocol.label} · ${profile.host}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = scheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    TextButton(onClick = { showQueue = true }) {
-                        val activeCount = transferTasks.count {
-                            it.status == TransferQueue.Status.RUNNING || it.status == TransferQueue.Status.QUEUED
-                        }
-                        Text(if (activeCount > 0) "Queue ($activeCount)" else "Queue")
-                    }
-                    IconButton(onClick = { loadDir(currentPath) }) {
-                        Icon(Icons.Filled.Refresh, contentDescription = "Refresh")
-                    }
-                }
-                HorizontalDivider()
+    Column(modifier = modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(scheme.surfaceContainerLow)
+                .padding(horizontal = 6.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconButton(onClick = onClose) {
+                Icon(Icons.Filled.Close, contentDescription = "Disconnect")
             }
-        },
-    ) { pad ->
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = profile.displayTitle(),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(LiveGreen),
+                    )
+                    Text(
+                        text = "${profile.protocol.label} · ${profile.host}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = scheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            TextButton(onClick = { showQueue = true }) {
+                val activeCount = transferTasks.count {
+                    it.status == TransferQueue.Status.RUNNING || it.status == TransferQueue.Status.QUEUED
+                }
+                Text(
+                    if (activeCount > 0) "Queue ($activeCount)" else "Queue",
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+            IconButton(onClick = { loadDir(currentPath) }) {
+                Icon(Icons.Filled.Refresh, contentDescription = "Refresh")
+            }
+        }
+        HorizontalDivider(color = scheme.outlineVariant.copy(alpha = 0.4f))
+
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(pad)
-                .padding(horizontal = 12.dp, vertical = 8.dp),
+                .padding(horizontal = 12.dp, vertical = 6.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             // Google Files-style path & actions bar

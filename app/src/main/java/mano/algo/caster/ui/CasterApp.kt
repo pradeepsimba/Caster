@@ -798,11 +798,13 @@ fun CasterApp(
     val rdpState by RdpSession.state.collectAsStateWithLifecycle()
     val vncState by VncSession.state.collectAsStateWithLifecycle()
     val telnetState by TelnetSession.state.collectAsStateWithLifecycle()
+    var fileSessionActive by remember { mutableStateOf(false) }
     val fullScreenSession = activeTab == AppTab.CONNECT && (
         sshState !is SshSession.State.Idle ||
             rdpState !is RdpSession.State.Idle ||
             vncState !is VncSession.State.Idle ||
-            telnetState !is TelnetSession.State.Idle
+            telnetState !is TelnetSession.State.Idle ||
+            fileSessionActive
         )
 
     fun castMediaItem(id: Long, name: String, kind: String) {
@@ -1367,7 +1369,10 @@ fun CasterApp(
                             onUnlocked = { PinLock.unlocked = true; unlocked = true },
                         )
                     } else {
-                        ConnectionsScreen(onBack = null)
+                        ConnectionsScreen(
+                            onBack = null,
+                            onFileSessionChange = { fileSessionActive = it },
+                        )
                     }
                 }
 

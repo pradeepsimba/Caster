@@ -44,7 +44,6 @@
 -keepclassmembers class io.netty.** {
     volatile <fields>;
 }
--keepnames class io.netty.** { *; }
 -dontwarn java.lang.management.**
 
 # Google Cast manifest-declared options provider (loaded by reflection).

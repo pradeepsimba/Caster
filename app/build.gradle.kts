@@ -87,10 +87,21 @@ android {
     }
     packaging {
         resources {
-            // Netty and Ktor jars each carry these; they are only build metadata.
-            excludes += setOf("META-INF/INDEX.LIST", "META-INF/io.netty.versions.properties", "META-INF/DEPENDENCIES", "META-INF/LICENSE*", "META-INF/NOTICE*")
+            // Netty, Ktor, Jansi, and BouncyCastle carry metadata, desktop natives, and unused PQC tables.
+            excludes += setOf(
+                "META-INF/INDEX.LIST",
+                "META-INF/io.netty.versions.properties",
+                "META-INF/DEPENDENCIES",
+                "META-INF/LICENSE*",
+                "META-INF/NOTICE*",
+                "META-INF/native-image/**",
+                "META-INF/*.version",
+                "org/fusesource/jansi/internal/native/**",
+                "org/bouncycastle/pqc/**",
+            )
         }
         jniLibs {
+            useLegacyPackaging = true
             keepDebugSymbols += "**/libandroidx.graphics.path.so"
         }
     }
