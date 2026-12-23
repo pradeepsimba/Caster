@@ -42,6 +42,18 @@ final class UdpInputServer {
     private final InetAddress allowed;
     private volatile DatagramSocket socket;
     private Thread thread;
+    /** When the last correctly signed packet arrived (0 = none yet). */
+    private volatile long lastValidMs;
+
+    /**
+     * True if a correctly signed packet came in during the last {@code windowMs}. The PC tells the phone this with
+     * every poll: a firewall that eats UDP silently would otherwise leave the phone's mouse dead, because UDP has
+     * no delivery confirmation. Without it the phone sends the same input over the normal channel instead.
+     */
+    boolean receivedWithin(long windowMs) {
+        long t = lastValidMs;
+        return t != 0 && System.currentTimeMillis() - t <= windowMs;
+    }
 
     UdpInputServer(Pointer input, String key, InetAddress allowedAddress) {
         this.input = input;
@@ -107,6 +119,7 @@ final class UdpInputServer {
         if (!MessageDigest.isEqual(tag, tag(body))) {
             return false;
         }
+        lastValidMs = System.currentTimeMillis(); // any signed packet counts, also the phone's silent probes
         ByteBuffer b = ByteBuffer.wrap(body).order(ByteOrder.LITTLE_ENDIAN);
         int type = body[2];
         switch (type) {

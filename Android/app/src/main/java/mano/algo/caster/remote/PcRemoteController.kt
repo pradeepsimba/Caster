@@ -26,6 +26,9 @@ object PcRemoteController {
     // One at a time, so a button-up can never overtake its button-down.
     private val udpScope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
 
+    /** UDP only while it is configured and the PC does not report that the packets are lost on the way. */
+    private fun useUdp(): Boolean = PcUdpInputClient.isConfigured() && PcWifiFileBridge.udpUsable()
+
     fun setMode(newMode: Mode) {
         _mode.value = newMode
     }
@@ -45,7 +48,7 @@ object PcRemoteController {
             Mode.BLUETOOTH -> BluetoothHidController.sendMouseMove(dx, dy)
             Mode.WIFI_FILE -> {
                 if (trySendWebRtc(org.json.JSONObject().put("type", "move").put("dx", dx).put("dy", dy))) return
-                if (PcUdpInputClient.isConfigured()) {
+                if (useUdp()) {
                     udpScope.launch {
                         if (!PcUdpInputClient.sendMove(dx, dy)) PcWifiFileBridge.sendMouseMove(dx, dy)
                     }
@@ -63,7 +66,7 @@ object PcRemoteController {
             Mode.WIFI_FILE -> {
                 val btn = toBackendButton(buttonMask)
                 if (trySendWebRtc(org.json.JSONObject().put("type", "click").put("button", btn))) return
-                if (PcUdpInputClient.isConfigured()) {
+                if (useUdp()) {
                     udpScope.launch {
                         if (!PcUdpInputClient.sendClick(btn)) PcWifiFileBridge.sendMouseClick(btn)
                     }
@@ -79,7 +82,7 @@ object PcRemoteController {
         if (_mode.value == Mode.WIFI_FILE) {
             val btn = toBackendButton(buttonMask)
             if (trySendWebRtc(org.json.JSONObject().put("type", "down").put("button", btn))) return
-            if (PcUdpInputClient.isConfigured()) {
+            if (useUdp()) {
                 udpScope.launch {
                     if (!PcUdpInputClient.sendDown(btn)) PcWifiFileBridge.sendMouseDown(btn)
                 }
@@ -93,7 +96,7 @@ object PcRemoteController {
         if (_mode.value == Mode.WIFI_FILE) {
             val btn = toBackendButton(buttonMask)
             if (trySendWebRtc(org.json.JSONObject().put("type", "up").put("button", btn))) return
-            if (PcUdpInputClient.isConfigured()) {
+            if (useUdp()) {
                 udpScope.launch {
                     if (!PcUdpInputClient.sendUp(btn)) PcWifiFileBridge.sendMouseUp(btn)
                 }
@@ -115,7 +118,7 @@ object PcRemoteController {
             Mode.BLUETOOTH -> BluetoothHidController.sendMouseScroll(wheel)
             Mode.WIFI_FILE -> {
                 if (trySendWebRtc(org.json.JSONObject().put("type", "wheel").put("delta", wheel))) return
-                if (PcUdpInputClient.isConfigured()) {
+                if (useUdp()) {
                     udpScope.launch {
                         if (!PcUdpInputClient.sendWheel(wheel)) PcWifiFileBridge.sendMouseScroll(wheel)
                     }

@@ -155,6 +155,9 @@ public final class CasterApp {
         final ComboBox<String> camera = new ComboBox<>();
         final FlowPane chips = new FlowPane(8, 8);
         final Label commandsChip = UiKit.label("0 commands received");
+        final Label firewallText = UiKit.wrapped("");
+        final Button firewallButton = UiKit.button("Allow Caster", "btn-primary", "check");
+        final HBox firewallBox = new HBox(12);
 
         Ui(Stage stage, CasterSettings settings) {
             this.stage = stage;
@@ -404,7 +407,15 @@ public final class CasterApp {
 
             HBox row = new HBox(18, pairing, qrCard);
             row.setAlignment(Pos.TOP_LEFT);
-            page.getChildren().addAll(hero, row);
+            firewallBox.getStyleClass().add("warn-box");
+            firewallBox.setAlignment(Pos.CENTER_LEFT);
+            firewallText.setMaxWidth(Double.MAX_VALUE);
+            HBox.setHgrow(firewallText, Priority.ALWAYS);
+            firewallBox.getChildren().addAll(UiKit.icon("warning", 20), firewallText, firewallButton);
+            firewallBox.setVisible(false);
+            firewallBox.setManaged(false);
+            firewallButton.setOnAction(e -> repairFirewall());
+            page.getChildren().addAll(hero, firewallBox, row);
 
             scanButton.setOnAction(e -> scan());
             manualPair.setOnAction(e -> pairManual());
@@ -412,6 +423,50 @@ public final class CasterApp {
             codeField.setOnAction(e -> pairManual());
             renderHero();
             return page;
+        }
+
+        // ---- Windows Firewall ----
+
+        /** Looks (in the background) whether Windows Firewall lets the phone's input reach this app. */
+        void checkFirewall() {
+            if (!WindowsFirewall.supported()) {
+                return;
+            }
+            Thread t = new Thread(() -> {
+                WindowsFirewall.Status st = WindowsFirewall.check();
+                Platform.runLater(() -> showFirewall(st));
+            }, "Caster firewall check");
+            t.setDaemon(true);
+            t.start();
+        }
+
+        void showFirewall(WindowsFirewall.Status st) {
+            boolean problem = st == WindowsFirewall.Status.MISSING || st == WindowsFirewall.Status.BLOCKED;
+            firewallText.setText(st == WindowsFirewall.Status.BLOCKED
+                    ? "Windows Firewall is blocking Caster. Your phone can connect, but its mouse input will not arrive. "
+                    + "One click fixes it (Windows asks for administrator permission)."
+                    : "Windows Firewall may block your phone's mouse input on this network. "
+                    + "One click lets Caster through (Windows asks for administrator permission).");
+            firewallBox.setVisible(problem);
+            firewallBox.setManaged(problem);
+        }
+
+        void repairFirewall() {
+            firewallButton.setDisable(true);
+            Thread t = new Thread(() -> {
+                boolean ok = WindowsFirewall.repair();
+                Platform.runLater(() -> {
+                    firewallButton.setDisable(false);
+                    if (ok) {
+                        toast("Windows Firewall now lets Caster through");
+                        showFirewall(WindowsFirewall.Status.OK);
+                    } else {
+                        toast("Windows Firewall was not changed (the administrator prompt was cancelled or refused)");
+                    }
+                });
+            }, "Caster firewall repair");
+            t.setDaemon(true);
+            t.start();
         }
 
         void scan() {
@@ -750,6 +805,7 @@ public final class CasterApp {
                 Platform.runLater(() -> snackbar.show("Mouse and keyboard control is not available on this desktop."));
             }
             setStatus(settings.isPaired() ? "Connecting…" : "Not paired yet", false);
+            checkFirewall();
         }
     }
 }

@@ -107,6 +107,72 @@ class CasterUnitTest {
     }
 
     @Test
+    void theUdpServerKnowsWhetherPacketsArrive() {
+        byte[] key = FakePhone.KEY.getBytes(StandardCharsets.UTF_8);
+        UdpInputServer server = new UdpInputServer(new UdpInputServer.Pointer() {
+            public void move(int dx, int dy) { }
+            public void click(int b) { }
+            public void button(int b, boolean down) { }
+            public void scroll(int w) { }
+        }, FakePhone.KEY, null);
+        assertFalse(server.receivedWithin(30_000));
+
+        // a packet with a wrong key, an unsigned one and junk do not count
+        byte[] probe = {(byte) 0xC5, 2, 1, 0, 0, 0, 0}; // move 0,0: the phone's harmless probe
+        server.handle(UdpInputServer.sign("wrong-key-wrong-key-wrong-key-12".getBytes(StandardCharsets.UTF_8), probe));
+        server.handle(probe);
+        server.handle(new byte[]{1, 2, 3});
+        assertFalse(server.receivedWithin(30_000));
+
+        assertTrue(server.handle(UdpInputServer.sign(key, probe)));
+        assertTrue(server.receivedWithin(30_000));
+    }
+
+    @Test
+    void virtualAdaptersAreRecognisedSoRealOnesComeFirst() {
+        assertTrue(CasterDiscovery.looksVirtual("vEthernet (WSL (Hyper-V firewall))"));
+        assertTrue(CasterDiscovery.looksVirtual("VMware Virtual Ethernet Adapter for VMnet8"));
+        assertTrue(CasterDiscovery.looksVirtual("docker0"));
+        assertFalse(CasterDiscovery.looksVirtual("Realtek RTL8852BE WiFi 6 802.11ax PCIe Adapter"));
+        assertFalse(CasterDiscovery.looksVirtual("Ethernet"));
+        assertFalse(CasterDiscovery.looksVirtual("wlan0"));
+        assertFalse(CasterDiscovery.looksVirtual(null));
+    }
+
+    @Test
+    void theQrCodeCarriesEveryAddressOfThisPc() {
+        QrPairServer qr = new QrPairServer((phone, base, key) -> { });
+        String uri = qr.uri("abcdefgh12345678", "My PC", "10.120.93.86,192.168.0.119");
+        assertTrue(uri.contains("host=10.120.93.86%2C192.168.0.119"), uri);
+    }
+
+    @Test
+    void firewallHelpersQuoteAndRefuseOddPaths() {
+        assertTrue(WindowsFirewall.validProgram("C:\\Program Files\\Caster\\Caster.exe"));
+        assertTrue(WindowsFirewall.validProgram("F:\\Unity_projects\\Caster\\PC-App\\build\\jpackage\\Caster\\Caster.exe"));
+        assertFalse(WindowsFirewall.validProgram(null));
+        assertFalse(WindowsFirewall.validProgram("Caster.exe"));
+        assertFalse(WindowsFirewall.validProgram("C:\\x\\notes.txt"));
+        assertFalse(WindowsFirewall.validProgram("C:\\x\\a\"; Remove-Item *.exe"));
+        assertFalse(WindowsFirewall.validProgram("C:\\x\\a\n.exe"));
+
+        assertEquals("'C:\\Users\\o''brien\\Caster.exe'", WindowsFirewall.quote("C:\\Users\\o'brien\\Caster.exe"));
+        String script = WindowsFirewall.repairScript("C:\\Users\\o'brien\\Caster.exe");
+        assertTrue(script.contains("'C:\\Users\\o''brien\\Caster.exe'"));
+        assertTrue(script.contains("Remove-NetFirewallRule"));
+        assertFalse(script.contains("Get-NetFirewallRule |\n  Where")); // never "every rule", always filtered by this program
+        // -EncodedCommand is base64 of UTF-16LE
+        String decoded = new String(java.util.Base64.getDecoder().decode(WindowsFirewall.encode("ab")), java.nio.charset.StandardCharsets.UTF_16LE);
+        assertEquals("ab", decoded);
+
+        assertEquals(WindowsFirewall.Status.OK, WindowsFirewall.parse("#< CLIXML\nOK\n<Objs>progress</Objs>"));
+        assertEquals(WindowsFirewall.Status.BLOCKED, WindowsFirewall.parse("BLOCKED\r\n"));
+        assertEquals(WindowsFirewall.Status.MISSING, WindowsFirewall.parse("MISSING"));
+        assertEquals(WindowsFirewall.Status.UNKNOWN, WindowsFirewall.parse("error text"));
+        assertEquals(WindowsFirewall.Status.UNKNOWN, WindowsFirewall.parse(null));
+    }
+
+    @Test
     void jpegEncoderMakesJpegs() throws Exception {
         var img = new java.awt.image.BufferedImage(400, 200, java.awt.image.BufferedImage.TYPE_INT_RGB);
         var scaled = FramePusher.scale(img, 100);

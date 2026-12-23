@@ -1132,6 +1132,13 @@ startWebRtc();
         }
         val os = session.parameters["os"]?.firstOrNull().orEmpty()
         mano.algo.caster.remote.PcWifiFileBridge.markAlive(pcId, name, ip, os)
+        // The PC says whether our UDP packets arrive. If not, input uses this channel, and a probe packet lets the PC
+        // notice when UDP starts to work (e.g. after its firewall was fixed).
+        val udpParam = session.parameters["udp"]?.firstOrNull()
+        mano.algo.caster.remote.PcWifiFileBridge.noteUdpReport(pcId, udpParam)
+        if (mano.algo.caster.remote.PcWifiFileBridge.shouldProbeUdp()) {
+            kotlinx.coroutines.runBlocking { mano.algo.caster.remote.PcUdpInputClient.sendMove(0, 0) }
+        }
         val cmds = mano.algo.caster.remote.PcWifiFileBridge.drainOrWait(pcId, 5_000L)
         val arr = JSONArray()
         cmds.forEach { arr.put(it) }
