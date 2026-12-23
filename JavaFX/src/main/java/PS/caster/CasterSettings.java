@@ -33,6 +33,8 @@ public final class CasterSettings {
     public boolean allowCommands;
     /** Which webcam the phone sees when it asks for the camera (0 = first). */
     public int cameraIndex;
+    /** The window's colour theme (dark by default, like the phone app). */
+    public boolean darkTheme = true;
 
     public boolean isPaired() {
         return key != null && !key.isBlank() && phoneHost != null && !phoneHost.isBlank();
