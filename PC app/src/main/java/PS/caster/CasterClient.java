@@ -1,0 +1,486 @@
+package PS.caster;
+
+import PS.platform.OperatingSystem;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+
+import java.io.File;
+import java.net.InetAddress;
+import java.util.List;
+import java.util.function.Consumer;
+
+/**
+ * The PC side of the Caster phone app's "PC remote": finds and pairs with the phone, then keeps a session
+ * running (command channel, UDP input, screen/camera pictures, statistics, task manager data).
+ *
+ * <p>Every network call runs on daemon threads, never on the caller's (the UI) thread.
+ */
+public final class CasterClient {
+
+    /** Callbacks arrive on background threads. */
+    public interface Listener {
+        void onStatus(String text, boolean connected);
+
+        void onCommandCount(long total);
+
+        /** Something the user may want to know (camera missing, ...). */
+        void onNote(String text);
+    }
+
+    public record Phone(String host, int port, String name) {}
+
+    private final CasterSettings settings;
+    private final Listener listener;
+    private final String hostName = localHostName();
+    private final CasterTools tools;
+    private final InputExecutor input;
+
+    private final Object sessionLock = new Object();
+    private Session session;
+    private volatile CasterApi api; // also used between sessions (clipboard, files)
+    private volatile boolean pairCancel;
+    private volatile Thread pairThread;
+    private QrPairServer qr;
+
+    public CasterClient(CasterSettings settings, Listener listener) {
+        this.settings = settings;
+        this.listener = listener;
+        this.tools = new CasterTools(settings, () -> api);
+        this.input = new InputExecutor(tools);
+    }
+
+    public CasterSettings settings() {
+        return settings;
+    }
+
+    public boolean inputAvailable() {
+        return input.hasRobot();
+    }
+
+    // ---- lifecycle ----
+
+    /** Connects to the remembered phone, if there is one. */
+    public void start() {
+        if (settings.isPaired()) {
+            startSession();
+        } else {
+            listener.onStatus("Not paired yet", false);
+        }
+    }
+
+    /**
+     * Starts the helper that lets the phone pair by scanning a QR code, and returns the text for the code
+     * ({@code caster-pc://pair?...}), or null if this PC has no network address.
+     */
+    public synchronized String startQrPairing() {
+        String ip = CasterDiscovery.localAddress();
+        if (ip == null) {
+            return null;
+        }
+        try {
+            if (qr == null) {
+                qr = new QrPairServer(new QrPairServer.Handler() {
+                    @Override
+                    public void paired(String phoneName, String phoneBaseUrl, String key) {
+                        pairedByQr(phoneName, phoneBaseUrl, key);
+                    }
+
+                    @Override
+                    public void rejected(String why) {
+                        listener.onNote(why);
+                    }
+                });
+                qr.start();
+            }
+            return qr.uri(settings.clientId, hostName, ip);
+        } catch (Exception | Error e) { // Error: a runtime image without jdk.httpserver must not stop the window from opening
+            qr = null;
+            return null;
+        }
+    }
+
+    /** The QR text again after a pairing used up its secret. */
+    public synchronized String qrText() {
+        String ip = CasterDiscovery.localAddress();
+        return qr == null || ip == null ? null : qr.uri(settings.clientId, hostName, ip);
+    }
+
+    private void pairedByQr(String phoneName, String phoneBaseUrl, String key) {
+        try {
+            java.net.URI u = new java.net.URI(phoneBaseUrl);
+            settings.phoneHost = u.getHost();
+            settings.phonePort = u.getPort() > 0 ? u.getPort() : 80;
+            settings.phoneName = phoneName;
+            settings.key = key;
+            settings.save();
+            qrListener.run();
+            startSession();
+        } catch (Exception e) {
+            listener.onStatus("The QR pairing did not work: " + e.getClass().getSimpleName(), false);
+        }
+    }
+
+    private volatile Runnable qrListener = () -> { };
+
+    /** Called after a phone paired through the QR code (the code on screen is then a new one). */
+    public void onQrPaired(Runnable r) {
+        qrListener = r;
+    }
+
+    /** Says goodbye to the phone and stops everything. */
+    public void stop() {
+        pairCancel = true;
+        synchronized (this) {
+            if (qr != null) {
+                qr.stop();
+                qr = null;
+            }
+        }
+        stopSession(true);
+        tools.shutdown();
+    }
+
+    /** Forgets the phone and its key. */
+    public void forget() {
+        stopSession(true);
+        settings.unpair();
+        settings.save();
+        api = null;
+        listener.onStatus("Not paired yet", false);
+    }
+
+    // ---- finding and pairing ----
+
+    public void scan(int port, Consumer<List<CasterDiscovery.Found>> done) {
+        daemon("Caster scan", () -> done.accept(CasterDiscovery.scan(port)));
+    }
+
+    /**
+     * Pairs with the phone at host:port. With a code the phone accepts at once; without (or with a wrong one)
+     * the phone shows an approval request that its owner has 90 s to accept.
+     */
+    public void pair(String host, int port, String code) {
+        pairCancel = true; // ends an earlier attempt
+        Thread old = pairThread;
+        if (old != null) {
+            old.interrupt();
+        }
+        pairCancel = false;
+        pairThread = daemon("Caster pairing", () -> doPair(host.trim(), port, code == null ? "" : code.trim()));
+    }
+
+    public void cancelPairing() {
+        pairCancel = true;
+    }
+
+    private void doPair(String host, int port, String code) {
+        try {
+            listener.onStatus("Looking for the phone…", false);
+            String name = CasterApi.ping(host, port, 2500);
+            if (name == null) {
+                if (CasterApi.answersHttps(host, port)) {
+                    listener.onStatus("This phone only answers over HTTPS, which this PC app does not support. "
+                            + "Turn off \"HTTPS\" in Caster's sharing settings and pair again.", false);
+                } else {
+                    listener.onStatus("No Caster phone answered at that address", false);
+                }
+                return;
+            }
+            CasterApi a = new CasterApi(host, port, null);
+            String key = null;
+            if (!code.isEmpty()) {
+                CasterApi.Result r = a.get("/api/pc-remote/pair/code?code=" + CasterApi.enc(code), 4000);
+                if (r.ok()) {
+                    key = text(r.json(), "key");
+                }
+            }
+            if (key == null) {
+                listener.onStatus("Waiting for you to accept on the phone…", false);
+                a.get("/api/pc-remote/pair?id=" + CasterApi.enc(settings.clientId) + "&name=" + CasterApi.enc(hostName)
+                        + "&code=" + CasterApi.enc(code), 4000);
+                long deadline = System.currentTimeMillis() + 90_000;
+                while (key == null && !pairCancel && System.currentTimeMillis() < deadline) {
+                    Thread.sleep(600);
+                    CasterApi.Result r = a.get("/api/pc-remote/pair/status?id=" + CasterApi.enc(settings.clientId), 4000);
+                    JsonObject o = r.json();
+                    String st = text(o, "status");
+                    if ("approved".equals(st)) {
+                        key = text(o, "key");
+                        break;
+                    }
+                    if ("denied".equals(st)) {
+                        listener.onStatus("The phone said no", false);
+                        return;
+                    }
+                }
+            }
+            if (pairCancel) {
+                return;
+            }
+            if (key == null || key.isBlank()) {
+                listener.onStatus("Pairing timed out", false);
+                return;
+            }
+            settings.phoneHost = host;
+            settings.phonePort = port;
+            settings.phoneName = name;
+            settings.key = key;
+            settings.save();
+            startSession();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } catch (Exception e) {
+            listener.onStatus("Pairing failed: " + e.getClass().getSimpleName(), false);
+        }
+    }
+
+    // ---- session ----
+
+    private void startSession() {
+        synchronized (sessionLock) {
+            stopSession(false);
+            Session s = new Session(new CasterApi(settings.phoneHost, settings.phonePort, settings.key));
+            session = s;
+            api = s.api;
+            s.begin();
+        }
+    }
+
+    private void stopSession(boolean bye) {
+        Session s;
+        synchronized (sessionLock) {
+            s = session;
+            session = null;
+        }
+        if (s != null) {
+            s.end(bye);
+        }
+    }
+
+    private final class Session {
+        volatile CasterApi api;
+        private volatile boolean running = true;
+        private final StatsPusher stats;
+        private final FramePusher frames;
+        private final ToolsPusher toolsPusher;
+        private final MicPlayer mic;
+        private UdpInputServer udp;
+        private long commandCount;
+
+        Session(CasterApi api) {
+            this.api = api;
+            this.stats = new StatsPusher(() -> this.api);
+            this.frames = new FramePusher(() -> this.api, settings, listener::onNote);
+            this.toolsPusher = new ToolsPusher(() -> this.api, tools);
+            this.mic = new MicPlayer(() -> this.api, listener::onNote);
+        }
+
+        void begin() {
+            try {
+                udp = new UdpInputServer(input, settings.key, InetAddress.getByName(api.host));
+                udp.start();
+            } catch (Exception e) {
+                udp = null;
+                listener.onNote("Fast mouse input is not available: " + e.getClass().getSimpleName());
+            }
+            daemon("Caster stats", stats);
+            daemon("Caster screen", frames);
+            daemon("Caster tools data", toolsPusher);
+            daemon("Caster microphone", mic);
+            daemon("Caster commands", this::commandLoop);
+        }
+
+        void end(boolean bye) {
+            running = false;
+            stats.stop();
+            frames.stop();
+            toolsPusher.stop();
+            mic.stop();
+            if (udp != null) {
+                udp.stop();
+            }
+            if (bye) {
+                try {
+                    api.get(eventsPath() + "&bye=1", 1000);
+                } catch (Exception ignored) {
+                    // phone gone already
+                }
+            }
+        }
+
+        private String eventsPath() {
+            return "/api/pc-remote/events?id=" + CasterApi.enc(settings.clientId)
+                    + "&name=" + CasterApi.enc(hostName) + "&os=" + CasterApi.enc(osName());
+        }
+
+        private void commandLoop() {
+            String phone = settings.phoneName == null ? "phone" : settings.phoneName;
+            int failures = 0;
+            boolean up = false; // "Connected" is announced when the link comes up, not on every poll
+            while (running) {
+                try {
+                    CasterApi.Result r = api.get(eventsPath(), 12_000);
+                    if (r.status() == 401) {
+                        settings.key = null;
+                        settings.save();
+                        running = false;
+                        listener.onStatus("The phone forgot this PC. Pair again.", false);
+                        end(false);
+                        return;
+                    }
+                    if (!r.ok()) {
+                        throw new java.io.IOException("HTTP " + r.status()); // handled like a lost connection
+                    }
+                    failures = 0;
+                    if (!up) {
+                        up = true;
+                        listener.onStatus("Connected · " + phone, true);
+                    }
+                    JsonObject o = r.json();
+                    if (o.has("commands") && o.get("commands").isJsonArray()) {
+                        int n = 0;
+                        for (JsonElement c : o.getAsJsonArray("commands")) {
+                            if (c.isJsonPrimitive()) {
+                                input.execute(c.getAsString());
+                                n++;
+                            }
+                        }
+                        if (n > 0) {
+                            commandCount += n;
+                            listener.onCommandCount(commandCount);
+                        }
+                    }
+                } catch (InterruptedException e) {
+                    return;
+                } catch (Exception e) {
+                    if (!running) {
+                        return;
+                    }
+                    failures++;
+                    if (up || failures == 1) {
+                        up = false;
+                        listener.onStatus("Reconnecting · " + phone, false);
+                    }
+                    try {
+                        Thread.sleep(600);
+                    } catch (InterruptedException ie) {
+                        return;
+                    }
+                    if (failures == 25) { // ~15 s without the phone: its address may have changed
+                        failures = 0;
+                        rediscover();
+                    }
+                }
+            }
+        }
+
+        /** Looks for the same phone (same key) at another address. */
+        private void rediscover() {
+            for (CasterDiscovery.Found f : CasterDiscovery.scan(settings.phonePort)) {
+                if (!running) {
+                    return;
+                }
+                if (f.host().equals(api.host)) {
+                    continue;
+                }
+                try {
+                    CasterApi candidate = new CasterApi(f.host(), f.port(), settings.key);
+                    if (candidate.get("/api/pc-remote/stats", 2000).ok()) {
+                        settings.phoneHost = f.host();
+                        settings.phonePort = f.port();
+                        settings.save();
+                        api = candidate;
+                        CasterClient.this.api = candidate; // clipboard, files and command output use this one
+                        if (udp != null) {
+                            udp.stop();
+                        }
+                        udp = new UdpInputServer(input, settings.key, InetAddress.getByName(f.host()));
+                        udp.start();
+                        return;
+                    }
+                } catch (Exception ignored) {
+                    // not our phone
+                }
+            }
+        }
+    }
+
+    // ---- clipboard and files ----
+
+    public boolean sendClipboard(String text) {
+        CasterApi a = api;
+        if (a == null || text == null || text.isEmpty()) {
+            return false;
+        }
+        try {
+            JsonObject o = new JsonObject();
+            o.addProperty("text", text);
+            return a.postJson("/api/clipboard", o.toString(), 4000).ok();
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /** The text last copied on the phone, or null. */
+    public String fetchClipboard() {
+        CasterApi a = api;
+        if (a == null) {
+            return null;
+        }
+        try {
+            CasterApi.Result r = a.get("/api/clipboard", 4000);
+            return r.ok() ? text(r.json(), "text") : null;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    public boolean sendFile(File file) {
+        CasterApi a = api;
+        if (a == null || file == null || !file.isFile()) {
+            return false;
+        }
+        try {
+            return a.postFile("/api/upload?name=" + CasterApi.enc(file.getName()), file.toPath(), 120_000).ok();
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    // ---- helpers ----
+
+    private static String text(JsonObject o, String k) {
+        try {
+            return o.has(k) && !o.get(k).isJsonNull() ? o.get(k).getAsString() : null;
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    static String osName() {
+        return switch (OperatingSystem.current()) {
+            case WINDOWS -> "windows";
+            case MAC -> "darwin";
+            default -> "linux";
+        };
+    }
+
+    private static String localHostName() {
+        try {
+            String n = InetAddress.getLocalHost().getHostName();
+            if (n != null && !n.isBlank()) {
+                return n;
+            }
+        } catch (Exception ignored) {
+            // fall through
+        }
+        return "PC";
+    }
+
+    private static Thread daemon(String name, Runnable r) {
+        Thread t = new Thread(r, name);
+        t.setDaemon(true);
+        t.start();
+        return t;
+    }
+}
