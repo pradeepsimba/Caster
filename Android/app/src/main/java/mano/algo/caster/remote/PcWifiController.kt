@@ -86,6 +86,21 @@ object PcWifiFileBridge {
     @Volatile
     private var selectedId: String? = null
 
+    /** Whether the active PC receives our UDP input packets (see [UdpPathState]). */
+    private val udpPath = UdpPathState()
+
+    /** True if mouse input may go out over UDP; false while the active PC says its UDP port is not reachable. */
+    fun udpUsable(): Boolean = udpPath.usable()
+
+    /** Records the PC's `udp=` poll parameter (ignored unless it comes from the active PC). */
+    fun noteUdpReport(pcId: String, param: String?) {
+        if (pcId != selectedId) return
+        udpPath.report(UdpPathState.parse(param))
+    }
+
+    /** True when the caller should send one harmless signed UDP packet now (the PC says UDP is not arriving). */
+    fun shouldProbeUdp(): Boolean = PcUdpInputClient.isConfigured() && udpPath.shouldProbe()
+
     @Volatile
     private var paused = false
 
@@ -133,6 +148,7 @@ object PcWifiFileBridge {
             val curId = selectedId
             val curDev = curId?.let { activeDevices[it] }
             if (curDev == null || now - curDev.lastSeenMs > STALE_MS) {
+                if (selectedId != pcId) udpPath.reset()
                 selectedId = pcId
             }
         }
@@ -144,11 +160,13 @@ object PcWifiFileBridge {
             activeDevices.clear()
             selectedId = null
             queue.clear()
+            udpPath.reset()
         } else {
             activeDevices.remove(pcId)
             if (selectedId == pcId) {
                 selectedId = null
                 queue.clear()
+                udpPath.reset()
             }
         }
         synchronized(waiter) { (waiter as Object).notifyAll() }

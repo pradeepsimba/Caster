@@ -1683,14 +1683,18 @@ fun PcTouchpadScreen(
                             "&key=" + java.net.URLEncoder.encode(key, "UTF-8") +
                             "&server=" + java.net.URLEncoder.encode(baseUrl, "UTF-8") +
                             "&secret=" + java.net.URLEncoder.encode(secret, "UTF-8")
-                        val ok = runCatching {
-                            val conn = java.net.URL("http://$host:$port/pair?$q").openConnection() as java.net.HttpURLConnection
-                            conn.connectTimeout = 3000
-                            conn.readTimeout = 3000
-                            val code = conn.responseCode
-                            conn.disconnect()
-                            code == 200
-                        }.getOrDefault(false)
+                        // The PC may have several addresses (Ethernet, Wi-Fi, ...): use the first one that answers.
+                        val hosts = host.split(',').map { it.trim() }.filter { it.isNotEmpty() }.take(4)
+                        val ok = hosts.any { h ->
+                            runCatching {
+                                val conn = java.net.URL("http://$h:$port/pair?$q").openConnection() as java.net.HttpURLConnection
+                                conn.connectTimeout = 3000
+                                conn.readTimeout = 3000
+                                val code = conn.responseCode
+                                conn.disconnect()
+                                code == 200
+                            }.getOrDefault(false)
+                        }
                         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
                             Toast.makeText(
                                 context,

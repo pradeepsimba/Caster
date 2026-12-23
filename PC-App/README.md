@@ -18,6 +18,17 @@ power, volume, brightness and the process and application lists. It runs on Wind
   can then run programs on this PC, so only switch it on when you want it.
 - **Network**: the phone must reach this PC on UDP 45777 (fast mouse input) and, for QR pairing, on the TCP port shown in
   the QR code. If the Windows/Linux firewall asks, allow Java on private networks.
+  - **Windows firewall**: Windows rules belong to one exact program path, so a new or moved `Caster.exe` has no rule, and
+    a Cancel on the Windows prompt creates a *Block* rule. Caster checks this at start-up; if it is missing or blocked, the
+    Phone page shows an **Allow Caster** button (one administrator prompt) that adds inbound Allow rules for this program
+    (UDP and TCP, all profiles, so Public networks such as a phone hotspot work) and removes this program's Block rules.
+  - **Mouse falls back automatically**: the PC reports `udp=1|0` (did a signed UDP packet arrive in the last 30 s) in every
+    poll. While it is `0` the phone sends mouse moves over the normal HTTP channel (slower, but it works through a
+    firewall) and probes UDP once in a while; it goes back to UDP as soon as packets get through.
+  - **Several networks**: the QR code carries every private address of this PC (real adapters first, virtual ones such as
+    Hyper-V/WSL/VMware last); the phone tries each one.
+- **Limits of any remote mouse**: Windows does not let a normal program control elevated (administrator) windows, the UAC
+  prompt or the lock screen; Wayland (Linux) and macOS need their own input permissions.
 - **Not supported**: WebRTC screen streaming (the phone falls back to JPEG pictures automatically), HTTPS phones
   (`https://` server address: turn HTTPS off in Caster's sharing settings), and PC audio streaming to the phone.
 

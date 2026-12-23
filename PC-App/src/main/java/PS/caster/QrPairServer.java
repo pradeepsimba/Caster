@@ -68,8 +68,9 @@ final class QrPairServer {
         return server == null ? 0 : server.getAddress().getPort();
     }
 
-    String uri(String id, String name, String host) {
-        return "caster-pc://pair?id=" + enc(id) + "&name=" + enc(name) + "&host=" + enc(host)
+    /** {@code hosts}: one address, or several separated by commas (the phone uses the first one that answers). */
+    String uri(String id, String name, String hosts) {
+        return "caster-pc://pair?id=" + enc(id) + "&name=" + enc(name) + "&host=" + enc(hosts)
                 + "&port=" + port() + "&secret=" + enc(secret);
     }
 

@@ -41,23 +41,44 @@ final class CasterDiscovery {
         return out;
     }
 
-    /** This PC's first private IPv4 address (what the phone should connect to), or null. */
-    static String localAddress() {
+    /** Adapters that exist only inside this PC (virtual machines, WSL, containers): the phone cannot be on them. */
+    static boolean looksVirtual(String adapterName) {
+        String n = adapterName == null ? "" : adapterName.toLowerCase(java.util.Locale.ROOT);
+        return n.contains("vethernet") || n.contains("hyper-v") || n.contains("vmware") || n.contains("virtualbox")
+                || n.contains("vbox") || n.contains("docker") || n.contains("wsl") || n.contains("loopback")
+                || n.contains("tap-") || n.contains("tailscale") || n.contains("zerotier");
+    }
+
+    /**
+     * Every private IPv4 address of this PC, the ones on real network cards first. A PC on Ethernet and Wi-Fi at the
+     * same time has two: the phone can only reach the one on its own network, so the QR code carries all of them.
+     */
+    static List<String> localAddresses() {
+        List<String> real = new ArrayList<>();
+        List<String> virtual = new ArrayList<>();
         try {
             for (NetworkInterface ni : Collections.list(NetworkInterface.getNetworkInterfaces())) {
                 if (!ni.isUp() || ni.isLoopback() || ni.isVirtual()) {
                     continue;
                 }
+                List<String> into = looksVirtual(ni.getDisplayName()) || looksVirtual(ni.getName()) ? virtual : real;
                 for (InetAddress ia : Collections.list(ni.getInetAddresses())) {
-                    if (ia instanceof Inet4Address && ia.isSiteLocalAddress()) {
-                        return ia.getHostAddress();
+                    if (ia instanceof Inet4Address && ia.isSiteLocalAddress() && !into.contains(ia.getHostAddress())) {
+                        into.add(ia.getHostAddress());
                     }
                 }
             }
         } catch (Exception ignored) {
             // no network
         }
-        return null;
+        real.addAll(virtual);
+        return real;
+    }
+
+    /** This PC's first (most likely) private IPv4 address, or null. */
+    static String localAddress() {
+        List<String> all = localAddresses();
+        return all.isEmpty() ? null : all.get(0);
     }
 
     static List<Found> scan(int port) {

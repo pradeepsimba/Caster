@@ -29,6 +29,9 @@ public final class CasterClient {
 
     public record Phone(String host, int port, String name) {}
 
+    /** How long after its last signed packet the PC still calls the UDP path working. */
+    static final long UDP_ALIVE_MS = 30_000;
+
     private final CasterSettings settings;
     private final Listener listener;
     private final String hostName = localHostName();
@@ -39,6 +42,7 @@ public final class CasterClient {
     private Session session;
     private volatile CasterApi api; // also used between sessions (clipboard, files)
     private volatile boolean pairCancel;
+    private volatile int udpPort;
     private volatile Thread pairThread;
     private QrPairServer qr;
 
@@ -51,6 +55,11 @@ public final class CasterClient {
 
     public CasterSettings settings() {
         return settings;
+    }
+
+    /** The UDP port the phone's fast mouse packets go to (0 while there is no session). */
+    int udpPort() {
+        return udpPort;
     }
 
     public boolean inputAvailable() {
@@ -73,7 +82,7 @@ public final class CasterClient {
      * ({@code caster-pc://pair?...}), or null if this PC has no network address.
      */
     public synchronized String startQrPairing() {
-        String ip = CasterDiscovery.localAddress();
+        String ip = qrHosts();
         if (ip == null) {
             return null;
         }
@@ -101,8 +110,14 @@ public final class CasterClient {
 
     /** The QR text again after a pairing used up its secret. */
     public synchronized String qrText() {
-        String ip = CasterDiscovery.localAddress();
+        String ip = qrHosts();
         return qr == null || ip == null ? null : qr.uri(settings.clientId, hostName, ip);
+    }
+
+    /** All of this PC's addresses, comma separated: the phone tries them in turn until one answers. */
+    private static String qrHosts() {
+        List<String> all = CasterDiscovery.localAddresses();
+        return all.isEmpty() ? null : String.join(",", all);
     }
 
     private void pairedByQr(String phoneName, String phoneBaseUrl, String key) {
@@ -264,7 +279,7 @@ public final class CasterClient {
         private final FramePusher frames;
         private final ToolsPusher toolsPusher;
         private final MicPlayer mic;
-        private UdpInputServer udp;
+        private volatile UdpInputServer udp;
         private long commandCount;
 
         Session(CasterApi api) {
@@ -278,7 +293,7 @@ public final class CasterClient {
         void begin() {
             try {
                 udp = new UdpInputServer(input, settings.key, InetAddress.getByName(api.host));
-                udp.start();
+                udpPort = udp.start();
             } catch (Exception e) {
                 udp = null;
                 listener.onNote("Fast mouse input is not available: " + e.getClass().getSimpleName());
@@ -308,9 +323,16 @@ public final class CasterClient {
             }
         }
 
+        /** The phone asks this before it sends mouse input over UDP: 1 = packets reach this PC, 0 = they do not (yet). */
+        private boolean udpWorks() {
+            UdpInputServer u = udp;
+            return u != null && u.receivedWithin(UDP_ALIVE_MS);
+        }
+
         private String eventsPath() {
             return "/api/pc-remote/events?id=" + CasterApi.enc(settings.clientId)
-                    + "&name=" + CasterApi.enc(hostName) + "&os=" + CasterApi.enc(osName());
+                    + "&name=" + CasterApi.enc(hostName) + "&os=" + CasterApi.enc(osName())
+                    + "&udp=" + (udpWorks() ? "1" : "0");
         }
 
         private void commandLoop() {
@@ -395,7 +417,7 @@ public final class CasterClient {
                             udp.stop();
                         }
                         udp = new UdpInputServer(input, settings.key, InetAddress.getByName(f.host()));
-                        udp.start();
+                        udpPort = udp.start();
                         return;
                     }
                 } catch (Exception ignored) {

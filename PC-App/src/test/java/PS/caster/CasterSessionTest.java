@@ -78,6 +78,22 @@ class CasterSessionTest {
     }
 
     @Test
+    void thePcTellsThePhoneWhetherItsUdpPacketsArrive() throws Exception {
+        pairWithCode();
+        // nothing has come in over UDP yet: the phone must use the normal channel for the mouse
+        await("first poll", () -> phone.lastEventsQuery != null && phone.lastEventsQuery.contains("udp=0"));
+        int port = client.udpPort();
+        assertTrue(port > 0);
+
+        // the phone's silent probe packet (move 0,0) arrives and is signed with the pairing key
+        byte[] probe = UdpInputServer.sign(FakePhone.KEY.getBytes(StandardCharsets.UTF_8), new byte[]{(byte) 0xC5, 2, 1, 0, 0, 0, 0});
+        try (java.net.DatagramSocket s = new java.net.DatagramSocket()) {
+            s.send(new java.net.DatagramPacket(probe, probe.length, java.net.InetAddress.getByName("127.0.0.1"), port));
+        }
+        await("udp reported as working", () -> phone.lastEventsQuery != null && phone.lastEventsQuery.contains("udp=1"));
+    }
+
+    @Test
     void pairingByApprovalOnThePhone() throws Exception {
         client.pair("127.0.0.1", phone.port, "");
         await("connected", () -> connected);
