@@ -53,4 +53,4 @@ keystore.properties
 
 # Local tool settings
 .claude/
-*.deb
+/pc-remote/applications/
