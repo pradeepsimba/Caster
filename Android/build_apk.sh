@@ -7,7 +7,7 @@ if [ -z "$ANDROID_HOME" ] && [ -d "/home/prasanth/android-sdk" ]; then
 fi
 
 # Match run.sh's JDK and gradle-daemon-jvm.properties (toolchainVersion=25).
-for jdk in "$HOME/.gradle/jdks/"*25* "/usr/lib/jvm/java-21-openjdk-amd64" "$HOME/.gradle/jdks/"*21*; do
+for jdk in "$HOME/.gradle/jdks/"*25*; do
     if [ -x "$jdk/bin/java" ]; then
         export JAVA_HOME="$jdk"
         break
