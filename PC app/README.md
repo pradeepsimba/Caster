@@ -25,6 +25,12 @@ Run it with `gradlew run` using any JDK (Gradle finds or needs JDK 25 through it
 `gradlew jpackage`. Tests: `gradlew test` runs the PC app against a fake phone (`src/test/java/PS/caster`); they run
 headless, so they never move the real mouse.
 
+## Building an installer
+
+`./build_installer.sh` builds the installer for the OS it runs on into `build/jpackage/`: a `.deb` on Linux, an `.exe`
+on Windows (run it in Git Bash; needs WiX Toolset plus the Windows build requirements below), a `.dmg` on macOS.
+`./build_installer.sh rpm` or `msi` builds the other format.
+
 ## Platform support
 
 The PC server runs on Windows, Linux and macOS. The OS-specific work (power, lock, blank screen, volume, media keys,
