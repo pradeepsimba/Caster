@@ -67,8 +67,10 @@ final class UdpInputServer {
     int start() throws Exception {
         DatagramSocket s;
         try {
+            // No SO_REUSEADDR: UDP has no waiting time after a close, and with it a second program (or a second
+            // copy of this one) could bind the same port and take the phone's packets. If the port is busy this copy
+            // uses another one, and the poll's udp=0 sends the phone's input over the normal channel instead.
             s = new DatagramSocket(null);
-            s.setReuseAddress(true);
             s.bind(new InetSocketAddress(DEFAULT_PORT));
         } catch (Exception busy) {
             s = new DatagramSocket(0);

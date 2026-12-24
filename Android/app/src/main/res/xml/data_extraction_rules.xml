@@ -31,6 +31,7 @@
         <exclude domain="sharedpref" path="caster_automation.xml" />
         <exclude domain="sharedpref" path="caster_ssh_quick.xml" />
         <exclude domain="sharedpref" path="caster_tools.xml" />
+        <exclude domain="sharedpref" path="caster_gamepad.xml" />
         <exclude domain="file" path="ssh_known_hosts.json" />
         <exclude domain="file" path="rdp_known_hosts.json" />
         <exclude domain="file" path="local_tls_pins.properties" />
@@ -65,6 +66,7 @@
         <exclude domain="sharedpref" path="caster_automation.xml" />
         <exclude domain="sharedpref" path="caster_ssh_quick.xml" />
         <exclude domain="sharedpref" path="caster_tools.xml" />
+        <exclude domain="sharedpref" path="caster_gamepad.xml" />
         <exclude domain="file" path="ssh_known_hosts.json" />
         <exclude domain="file" path="rdp_known_hosts.json" />
         <exclude domain="file" path="local_tls_pins.properties" />

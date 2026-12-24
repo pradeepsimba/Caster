@@ -38,6 +38,12 @@ public final class CasterSettings {
      * see {@link Gamepad} for the names and the defaults.
      */
     public java.util.Map<String, String> gamepadKeys;
+    /** Keys for one game, used while the phone's layout of that name is open: {@code {"Racing": {"cross": "SPACE"}}}. */
+    public java.util.Map<String, java.util.Map<String, String>> gamepadProfiles;
+    /** Speed of the mouse that the controller's right stick moves (pixels per step; 0 = the default). */
+    public int gamepadMouseSpeed;
+    /** How the Gamepad page names the buttons: generic, xbox, playstation or nintendo. */
+    public String gamepadStyle = "generic";
     /** The window's colour theme (dark by default, like the phone app). */
     public volatile boolean darkTheme = true;
 

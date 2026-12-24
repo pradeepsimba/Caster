@@ -31,7 +31,9 @@ class GamepadStateTest {
         assertEquals(1 shl 8, GamepadState.L1)
         assertEquals(1 shl 11, GamepadState.R2)
         assertEquals(1 shl 13, GamepadState.START)
-        assertEquals(0x3FFF, GamepadState.ALL_BUTTONS)
+        assertEquals(1 shl 14, GamepadState.L3)
+        assertEquals(1 shl 15, GamepadState.R3)
+        assertEquals(0xFFFF, GamepadState.ALL_BUTTONS)
     }
 
     @Test
@@ -58,8 +60,8 @@ class GamepadStateTest {
     fun theHttpCommandCarriesTheSameState() {
         assertEquals("gp:7,32,-100,50,0,127", GamepadPacket.httpCommand(7, GamepadState(buttons = 32, lx = -100, ly = 50, rx = 0, ry = 127)))
         assertEquals("gp:1,0,0,0,0,0", GamepadPacket.httpCommand(0x10001, GamepadState()))
-        // bits outside the 14 buttons are dropped
-        assertEquals("gp:2,16383,0,0,0,0", GamepadPacket.httpCommand(2, GamepadState(buttons = -1)))
+        // bits outside the 16 buttons are dropped
+        assertEquals("gp:2,65535,0,0,0,0", GamepadPacket.httpCommand(2, GamepadState(buttons = -1)))
     }
 
     @Test

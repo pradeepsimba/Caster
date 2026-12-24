@@ -15,6 +15,8 @@ final class ToolsPusher implements Runnable {
     private final CasterTools tools;
     private volatile boolean running = true;
     private long lastAppsAt;
+    private final Object wake = new Object();
+    private boolean poked;
 
     ToolsPusher(Supplier<CasterApi> api, CasterTools tools) {
         this.api = api;
@@ -23,13 +25,34 @@ final class ToolsPusher implements Runnable {
 
     void stop() {
         running = false;
+        poke();
+    }
+
+    /**
+     * The phone has just opened the task manager or the app list (it says so with {@code tools:now}): look at once
+     * instead of waiting for the next regular check.
+     */
+    void poke() {
+        synchronized (wake) {
+            poked = true;
+            wake.notifyAll();
+        }
+    }
+
+    private void pause(long ms) throws InterruptedException {
+        synchronized (wake) {
+            if (!poked) {
+                wake.wait(ms);
+            }
+            poked = false;
+        }
     }
 
     @Override
     public void run() {
         try {
             while (running) {
-                long sleep = 400; // a tiny request: keeps the delay before a list appears short
+                long sleep = 500; // a tiny request; a phone that says "look now" does not have to wait for it
                 CasterApi a = api.get();
                 if (a != null) {
                     try {
@@ -40,7 +63,7 @@ final class ToolsPusher implements Runnable {
                             boolean apps = flag(f, "apps");
                             if (tasks) {
                                 a.postJson("/api/pc-remote/data", tools.currentProcessesJson(), 4000);
-                                sleep = 1500;
+                                sleep = 1000; // the numbers on the phone move about once a second
                             }
                             long now = System.currentTimeMillis();
                             if (!apps) {
@@ -56,7 +79,7 @@ final class ToolsPusher implements Runnable {
                         System.out.println("Caster: tools update failed: " + e.getClass().getSimpleName());
                     }
                 }
-                Thread.sleep(sleep);
+                pause(sleep);
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();

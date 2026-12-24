@@ -47,6 +47,13 @@ object PcRemoteController {
         }
     }
 
+    /** Names the game layout that is open; the PC app uses the keys it has set for that name (see `gamepadProfiles`). */
+    fun sendGamepadProfile(name: String) {
+        if (_mode.value != Mode.WIFI_FILE) return
+        val clean = name.replace(Regex("[\\p{Cntrl}]"), " ").trim().take(GamepadLayout.MAX_NAME)
+        if (clean.isNotEmpty()) PcWifiFileBridge.sendGamepadProfile("gpl:$clean")
+    }
+
     fun setMode(newMode: Mode) {
         _mode.value = newMode
     }
@@ -122,6 +129,11 @@ object PcRemoteController {
                 PcWifiFileBridge.sendMouseUp(btn)
             }
         }
+    }
+
+    /** Tells the PC app to send the process or application list now (older PC apps ignore it and answer within a second). */
+    fun sendToolsNow() {
+        if (_mode.value == Mode.WIFI_FILE) PcWifiFileBridge.sendToolsNow()
     }
 
     fun sendSystemAction(action: String) {

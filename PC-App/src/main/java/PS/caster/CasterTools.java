@@ -41,6 +41,17 @@ final class CasterTools {
     });
     private volatile Set<String> knownApps = Set.of();
 
+    private volatile Runnable toolsPoke = () -> { };
+
+    /** Where {@code tools:now} goes: the running session's {@link ToolsPusher#poke}. */
+    void setToolsPoke(Runnable poke) {
+        toolsPoke = poke == null ? () -> { } : poke;
+    }
+
+    void pokeTools() {
+        toolsPoke.run();
+    }
+
     CasterTools(CasterSettings settings, Supplier<CasterApi> api) {
         this.settings = settings;
         this.api = api;

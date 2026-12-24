@@ -38,7 +38,9 @@ data class GamepadState(
         const val R2 = 1 shl 11
         const val SELECT = 1 shl 12
         const val START = 1 shl 13
-        const val ALL_BUTTONS = (1 shl 14) - 1
+        const val L3 = 1 shl 14
+        const val R3 = 1 shl 15
+        const val ALL_BUTTONS = (1 shl 16) - 1
 
         /** Axis values go from -[AXIS_MAX] to [AXIS_MAX]. */
         const val AXIS_MAX = 127

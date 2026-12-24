@@ -335,6 +335,7 @@ private enum class TaskSort(val label: String) { CPU("CPU"), MEMORY("Memory"), N
 private fun TaskManagerDialog(onDismiss: () -> Unit) {
     DisposableEffect(Unit) {
         PcTools.setWantTasks(true)
+        PcRemoteController.sendToolsNow()
         onDispose { PcTools.setWantTasks(false) }
     }
     val procs by PcTools.processes.collectAsStateWithLifecycle()
@@ -408,6 +409,7 @@ private fun TaskManagerDialog(onDismiss: () -> Unit) {
 private fun AppsDialog(onDismiss: () -> Unit) {
     DisposableEffect(Unit) {
         PcTools.setWantApps(true)
+        PcRemoteController.sendToolsNow()
         onDispose { PcTools.setWantApps(false) }
     }
     val apps by PcTools.apps.collectAsStateWithLifecycle()

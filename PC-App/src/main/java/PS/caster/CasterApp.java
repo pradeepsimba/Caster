@@ -138,7 +138,7 @@ public final class CasterApp {
         final StackPane root = new StackPane();
         final StackPane pages = new StackPane();
         final Label pageTitle = UiKit.label("", "title-l");
-        final String[] pageNames = {"Phone", "Controls", "Share", "About"};
+        final String[] pageNames = {"Phone", "Controls", "Gamepad", "Share", "About"};
         final ToggleGroup navGroup = new ToggleGroup();
 
         final VBox devices = new VBox(8);
@@ -261,7 +261,7 @@ public final class CasterApp {
             shell.setLeft(sidebar());
             BorderPane main = new BorderPane();
             main.setTop(topbar());
-            Node[] contents = {phonePage(), controlsPage(), sharePage(), aboutPage()};
+            Node[] contents = {phonePage(), controlsPage(), GamepadPage.build(settings, client, this::toast), sharePage(), aboutPage()};
             for (Node n : contents) {
                 ScrollPane sp = new ScrollPane(n);
                 sp.setFitToWidth(true);
@@ -319,7 +319,7 @@ public final class CasterApp {
             brand.setPadding(new Insets(0, 6, 18, 6));
             side.getChildren().add(brand);
 
-            String[][] items = {{"Phone", "phone"}, {"Controls", "tune"}, {"Share", "share"}, {"About", "info"}};
+            String[][] items = {{"Phone", "phone"}, {"Controls", "tune"}, {"Gamepad", "gamepad"}, {"Share", "share"}, {"About", "info"}};
             for (int i = 0; i < items.length; i++) {
                 ToggleButton b = new ToggleButton(items[i][0]);
                 b.setGraphic(UiKit.icon(items[i][1], 20));

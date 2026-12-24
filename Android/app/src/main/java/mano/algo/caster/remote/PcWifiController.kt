@@ -112,6 +112,12 @@ object PcWifiFileBridge {
         _gamepadCapable.value = param == "1"
     }
 
+    /** Tells the PC which game layout is open (`gpl:name`), so it can use that game's own keys; only the latest matters. */
+    fun sendGamepadProfile(command: String) {
+        queue.removeIf { it.startsWith("gpl:") }
+        enqueue(command)
+    }
+
     /** Sends one game controller state; a queued older state is dropped, as only the latest one matters. */
     fun sendGamepad(command: String) {
         queue.removeIf { it.startsWith("gp:") }
@@ -389,6 +395,11 @@ object PcWifiFileBridge {
 
     fun sendSystemAction(action: String) {
         enqueue("sys:$action")
+    }
+
+    /** `tools:now`: the task manager or app list was just opened, so the PC app should send its data at once. */
+    fun sendToolsNow() {
+        enqueue("tools:now")
     }
 
     /** `url:<link>`: the PC app opens it in its browser (it only accepts http/https). */

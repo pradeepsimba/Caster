@@ -6,6 +6,8 @@
 #define WINVER 0x0500
 #include <Windows.h>
 #include <pdh.h>
+#include <tlhelp32.h>
+#include <psapi.h>
 #include "tchar.h"
 
 #include <QDateTime>
@@ -24,6 +26,9 @@
 #include <QStringList>
 
 #include <array>
+#include <map>
+#include <vector>
+#include <algorithm>
 #include <iostream>
 #include <string>
 #include <stdexcept>
@@ -135,40 +140,53 @@ QMap<QString, WORD> virtualKeyList {
     {"y", 0x59}, {"z", 0x5a}, {" ", VK_SPACE}
 };
 
-QList<QFileInfo> recurseAndGetShortcutList(QDir dir, int recursions = 0) {
-    QList<QFileInfo> lnkList;
-    QFileInfoList dirInfoList = dir.entryInfoList();
-    for(int i=0; i<dirInfoList.length(); i++) {
-        QFileInfo info = dirInfoList.at(i);
-        if(info.isDir()) {
-            QDir recurDir(info.absoluteFilePath());
-            if(recurDir.absolutePath() != dir.absolutePath()
-            && recurDir.absolutePath().startsWith(dir.absolutePath())
-            // don't search nested start menu folders
-            && !recurDir.absolutePath().contains(QRegularExpression("/Roaming/Microsoft/Windows/Start Menu/Programs/.*/.*/"))) {
-                lnkList.append(recurseAndGetShortcutList(recurDir, recursions+1));
-            }
+// The applications the phone can start are the shortcuts of the Start Menu (this user's and all users'). Only those
+// two folders are read: scanning the whole of AppData\\Roaming took seconds and found almost nothing. The folders are
+// listed with the Win32 find calls (QDir asks Windows about every single file again, which is several times slower).
+static void scanStartMenu(const std::wstring &folder, int depth, QStringList &out) {
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileExW((folder + L"\\*").c_str(), FindExInfoBasic, &fd, FindExSearchNameMatch, NULL,
+                                2 /* FIND_FIRST_EX_LARGE_FETCH */);
+    if(h == INVALID_HANDLE_VALUE)
+        return;
+    do {
+        const std::wstring name = fd.cFileName;
+        if(name == L"." || name == L"..")
+            continue;
+        if(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+            if(depth < 3 && !(fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT))
+                scanStartMenu(folder + L"\\" + name, depth + 1, out);
+        } else if(name.size() > 4 && _wcsicmp(name.c_str() + name.size() - 4, L".lnk") == 0) {
+            out << QString::fromStdWString(folder + L"\\" + name);
         }
-        else if(info.isFile()) {
-            if(info.suffix() == "lnk"
-            && !info.absoluteFilePath().contains("/Roaming/Microsoft/Windows/Recent/")
-            && !info.absoluteFilePath().contains("/Roaming/Microsoft/Windows/SendTo/"))
-                lnkList.append(info);
-        }
-    }
-    return lnkList;
+    } while(FindNextFileW(h, &fd));
+    FindClose(h);
+}
+
+// What the phone shows and sends back for a shortcut: its file name without ".lnk".
+static QString shortcutName(const QString &path) {
+    return QFileInfo(path).completeBaseName();
 }
 
 QString programsList = "";
+static ULONGLONG g_programsAt = 0;
+
+// Rescanned when the last scan is older than 15 seconds, so a program installed a moment ago shows up
+// without restarting this app, and opening the list twice in a row costs nothing.
 QString getProgramsList() {
-    QDir dir(QDir::home().absolutePath() + "/AppData/Roaming");
-    QList<QFileInfo> exes = recurseAndGetShortcutList(dir);
-    QString programsList;
-    for(int i=0; i<exes.size(); i++) {
-        if(i != 0)
-            programsList += "\n";
-        programsList += exes.at(i).absoluteFilePath();
-    }
+    const ULONGLONG now = GetTickCount64();
+    if(!programsList.isEmpty() && now - g_programsAt < 15000)
+        return programsList;
+    QStringList files;
+    const std::wstring menu = L"\\Microsoft\\Windows\\Start Menu\\Programs";
+    const QString user = qEnvironmentVariable("APPDATA");
+    const QString all = qEnvironmentVariable("ProgramData");
+    if(!user.isEmpty())
+        scanStartMenu(QDir::toNativeSeparators(user).toStdWString() + menu, 0, files);
+    if(!all.isEmpty())
+        scanStartMenu(QDir::toNativeSeparators(all).toStdWString() + menu, 0, files);
+    programsList = files.join("\n");
+    g_programsAt = now;
     return programsList;
 }
 
@@ -366,7 +384,6 @@ static void ensureInit() {
                 cpuQueryReady = true;
             }
         }
-        programsList = getProgramsList();
     });
 }
 
@@ -491,38 +508,26 @@ QString getCommandSuggestions(QString command)
 }
 
 QString getApplicationNames() {
-    QStringList sorted = programsList.split("\n");
-    // Remove file extensions & prefix
-    for(int i=0; i<sorted.size(); i++) {
-        QString cur = sorted.at(i);
-        cur = cur.mid(cur.lastIndexOf("/")+1);
-        cur = cur.mid(0, cur.indexOf("."));
-        sorted[i] = cur;
+    QStringList names;
+    for(const QString &path : getProgramsList().split("\n", Qt::SkipEmptyParts)) {
+        const QString name = shortcutName(path);
+        // Remove uninstall program shortcuts
+        if(!name.isEmpty() && !name.startsWith("Uninstall "))
+            names << name;
     }
-    // Remove uninstall program shortcuts
-    for(int i=0; i<sorted.size(); i++)
-        if(sorted.at(i).startsWith("Uninstall "))
-            sorted.removeAt(i--);
-    // Sort alphabetically
-    for(int i=0; i<sorted.size()-1; i++)
-        for(int j=i+1; j<sorted.size(); j++)
-            if(sorted.at(i) > sorted.at(j))
-                sorted.swapItemsAt(i, j);
-    return sorted.join("\n");
+    names.removeDuplicates();
+    names.sort(Qt::CaseInsensitive);
+    return names.join("\n");
 }
 
 void startApplicationByName(QString name) {
     if(name.isEmpty())
         return;
-    QStringList apps = programsList.split("\n");
-    for(int i=0; i<apps.size(); i++) {
-        QString appName = apps.at(i);
+    for(const QString &appName : getProgramsList().split("\n", Qt::SkipEmptyParts)) {
         // compare with the same normalisation getApplicationNames() uses, so the
         // names we advertise are exactly the ones that can be started (and a
         // short name can't match the tail of an unrelated longer shortcut name)
-        QString baseName = appName.mid(appName.lastIndexOf("/")+1);
-        baseName = baseName.mid(0, baseName.indexOf("."));
-        if(baseName == name) {
+        if(shortcutName(appName) == name) {
             std::wstring wstr = appName.toStdWString();
             ShellExecuteW(NULL, NULL, wstr.data(), NULL, NULL, SW_NORMAL);
             break;
@@ -556,50 +561,123 @@ QString getRamUsage() {
     return QString::number(used/1000) + " " + QString::number(total/1000);
 }
 
-QString getProcessesFromPowershell() {
-    QProcess pShell;
-    // pid / cpu / mem / name
-    pShell.start("powershell.exe", QStringList()
-        << "-NoProfile"
-        << "$perflist = (get-wmiobject Win32_PerfFormattedData_PerfProc_Process); foreach ($p in $perflist) {'' + $p.IDProcess + ' ' + $p.PercentProcessorTime + ' ' + $p.WorkingSet + ' ' + $p.name}");
-    pShell.waitForFinished();
-    return QString::fromLocal8Bit(pShell.readAllStandardOutput());
+// ---- process list ----
+// Read straight from Windows (a snapshot plus two cheap calls per process, a few milliseconds), not by starting
+// PowerShell and WMI, which took seconds and always answered with the list of the time before.
+
+typedef BOOL (WINAPI *GetProcessMemoryInfoFn)(HANDLE, PPROCESS_MEMORY_COUNTERS, DWORD);
+
+struct RawProc {
+    DWORD pid = 0;
+    QString name;
+    ULONGLONG cpu = 0;      // user + kernel time so far, in 100 ns
+    ULONGLONG memory = 0;   // working set in bytes
+};
+
+static ULONGLONG fileTimeValue(const FILETIME &f) {
+    return (static_cast<ULONGLONG>(f.dwHighDateTime) << 32) | f.dwLowDateTime;
 }
 
-QFuture<QString> pFuture;
-QString lastFutureResult;
-qint64 lastFutureResultTime = 0;
+static ULONGLONG wallClock100ns() {
+    FILETIME ft;
+    GetSystemTimeAsFileTime(&ft);
+    return fileTimeValue(ft);
+}
+
+static std::vector<RawProc> snapshotProcesses() {
+    static GetProcessMemoryInfoFn memoryInfo = reinterpret_cast<GetProcessMemoryInfoFn>(
+        GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "K32GetProcessMemoryInfo"));
+    std::vector<RawProc> out;
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if(snap == INVALID_HANDLE_VALUE)
+        return out;
+    PROCESSENTRY32W pe;
+    ZeroMemory(&pe, sizeof(pe));
+    pe.dwSize = sizeof(pe);
+    if(Process32FirstW(snap, &pe)) {
+        do {
+            if(pe.th32ProcessID == 0)
+                continue; // the idle process
+            RawProc r;
+            r.pid = pe.th32ProcessID;
+            r.name = QString::fromWCharArray(pe.szExeFile);
+            if(r.name.endsWith(".exe", Qt::CaseInsensitive))
+                r.name.chop(4);
+            HANDLE h = OpenProcess(0x1000 /* PROCESS_QUERY_LIMITED_INFORMATION */, FALSE, pe.th32ProcessID);
+            if(h != NULL) {
+                FILETIME created, exited, kernel, user;
+                if(GetProcessTimes(h, &created, &exited, &kernel, &user))
+                    r.cpu = fileTimeValue(kernel) + fileTimeValue(user);
+                PROCESS_MEMORY_COUNTERS pmc;
+                ZeroMemory(&pmc, sizeof(pmc));
+                pmc.cb = sizeof(pmc);
+                if(memoryInfo != NULL && memoryInfo(h, &pmc, sizeof(pmc)))
+                    r.memory = pmc.WorkingSetSize;
+                CloseHandle(h);
+            }
+            out.push_back(r);
+        } while(Process32NextW(snap, &pe));
+    }
+    CloseHandle(snap);
+    return out;
+}
+
+static std::map<DWORD, ULONGLONG> g_cpuBefore; // pid -> cpu time at the previous sample
+static ULONGLONG g_wallBefore = 0;
+static QString g_lastProcesses;
+static ULONGLONG g_lastProcessesAt = 0;
 
 QString getProcesses() {
-    if(pFuture.isFinished() && QDateTime::currentMSecsSinceEpoch() - lastFutureResultTime > 3000) {
-        lastFutureResultTime = QDateTime::currentMSecsSinceEpoch();
-        if(pFuture.resultCount() > 0)
-            lastFutureResult = pFuture.result();
-        pFuture = QtConcurrent::run(getProcessesFromPowershell);
+    const ULONGLONG now = wallClock100ns();
+    // Asked again within half a second (two phones, or a quick refresh): the numbers would only be noise.
+    if(!g_lastProcesses.isEmpty() && now - g_lastProcessesAt < 5000000ULL)
+        return g_lastProcesses;
+
+    if(g_wallBefore == 0 || now - g_wallBefore > 600000000ULL) {
+        // No recent sample to compare with (first use, or the task manager was closed for a minute): take one
+        // and measure over a short moment, so the first list already has real CPU numbers.
+        std::vector<RawProc> first = snapshotProcesses();
+        g_cpuBefore.clear();
+        for(const RawProc &r : first)
+            g_cpuBefore[r.pid] = r.cpu;
+        g_wallBefore = wallClock100ns();
+        Sleep(120);
     }
 
-    // pid / cpu / mem / name
-    QString perfList = lastFutureResult;
+    std::vector<RawProc> procs = snapshotProcesses();
+    const ULONGLONG wall = wallClock100ns();
+    const double elapsed = static_cast<double>(wall - g_wallBefore);
 
-    QStringList toList = perfList.split("\n");
-    for(int i=0; i<toList.size(); i++) {
-        QStringList info = toList[i].simplified().split(" ");
-        if(info.size() < 3)
+    SYSTEM_INFO si;
+    GetSystemInfo(&si);
+    const double cores = si.dwNumberOfProcessors > 0 ? si.dwNumberOfProcessors : 1;
+    MEMORYSTATUSEX ms;
+    ZeroMemory(&ms, sizeof(ms));
+    ms.dwLength = sizeof(ms);
+    GlobalMemoryStatusEx(&ms);
+    const double totalRam = ms.ullTotalPhys > 0 ? static_cast<double>(ms.ullTotalPhys) : 8e9;
+
+    QStringList lines;
+    std::map<DWORD, ULONGLONG> after;
+    for(const RawProc &r : procs) {
+        after[r.pid] = r.cpu;
+        double cpu = 0;
+        auto prev = g_cpuBefore.find(r.pid);
+        if(prev != g_cpuBefore.end() && elapsed > 0 && r.cpu >= prev->second)
+            cpu = static_cast<double>(r.cpu - prev->second) / elapsed * 100.0 / cores; // like the Task Manager: of the whole PC
+        const double mem = static_cast<double>(r.memory) / totalRam * 100.0;
+        // filter junk processes
+        if(r.name.contains("svchost") || r.name.contains("powershell") || r.name.contains("conhost")
+          || r.name.contains("WifiMouseServer") || r.name == "Memory Compression" || r.name == "Registry")
             continue;
-        qulonglong pMemoryKbs = info[2].toULongLong()/1000;
-        float pctMem = ((float)pMemoryKbs)/((float)lastTotalRamKbs);
-        int pctMemInt = (pctMem*100.0f);
-        info[2] = QString::number(pctMemInt);
-        toList[i] = info.join(" ");
+        lines << QString::number(r.pid) + " " + QString::number(std::min(cpu, 100.0), 'f', 1) + " "
+                    + QString::number(mem, 'f', 1) + " " + r.name;
     }
-    // filter junk processes
-    for(int i=0; i<toList.size(); i++)
-        if(toList[i].endsWith("_Total") || toList[i].endsWith("Idle")
-          || toList[i].contains("WifiMouseServer")
-          || toList[i].contains("svchost") || toList[i].contains("powershell")
-          || toList[i].contains("conhost") || toList[i].endsWith("Memory Compression"))
-            toList.removeAt(i--);
-    return toList.join("\n");
+    g_cpuBefore.swap(after);
+    g_wallBefore = wall;
+    g_lastProcesses = lines.join("\n");
+    g_lastProcessesAt = wall;
+    return g_lastProcesses;
 }
 void killProcess(QString pid) {
     // the argument must be a plain numeric PID; pass it as a separate argument so it
@@ -673,8 +751,7 @@ jstring JNICALL Java_PS_remotecontrolpc_nativecodes_appname
 {
 
    std::lock_guard<std::recursive_mutex> lock(g_nativeMutex);
-   ensureInit();
-   QString str = getApplicationNames();
+   QString str = getApplicationNames(); // needs no set-up (the CPU counter is only for cpu())
 
    jstring js = env->NewString(reinterpret_cast<const jchar *>(str.constData()), str.size());
 
