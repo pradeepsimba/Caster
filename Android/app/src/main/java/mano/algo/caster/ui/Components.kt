@@ -1,5 +1,6 @@
 package mano.algo.caster.ui
 
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -126,7 +127,7 @@ fun StatusPill(label: String, color: Color, pulsing: Boolean) {
             horizontalArrangement = Arrangement.spacedBy(7.dp),
         ) {
             StatusDot(color, pulsing)
-            Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurface)
+            Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }
@@ -149,7 +150,7 @@ fun PairingCard(
             verticalArrangement = Arrangement.spacedBy(14.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Text("Connection request", style = MaterialTheme.typography.labelLarge, modifier = Modifier.alpha(0.8f))
+            Text("Connection request", style = MaterialTheme.typography.labelLarge, modifier = Modifier.alpha(0.8f), maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(
                 "${request.label} wants to connect",
                 style = MaterialTheme.typography.titleMedium,
@@ -159,7 +160,7 @@ fun PairingCard(
                 request.code.forEach { digit ->
                     Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surface) {
                         Box(modifier = Modifier.size(width = 56.dp, height = 72.dp), contentAlignment = Alignment.Center) {
-                            Text(digit.toString(), style = MaterialTheme.typography.displaySmall)
+                            Text(digit.toString(), style = MaterialTheme.typography.displaySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }
@@ -228,8 +229,8 @@ private fun NoteCard(
                 }
             }
             Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.weight(1f)) {
-                Text(title, style = MaterialTheme.typography.titleSmall, color = scheme.onSurface)
-                Text(text, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+                Text(title, style = MaterialTheme.typography.titleSmall, color = scheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(text, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 actions()
             }
         }
@@ -242,7 +243,7 @@ fun SetupWarningCard(warning: SetupWarning) {
         title = warning.title,
         text = warning.text,
     ) {
-        Button(onClick = warning.onClick, shape = RoundedCornerShape(14.dp)) { Text(warning.button) }
+        Button(onClick = warning.onClick, shape = RoundedCornerShape(14.dp)) { Text(warning.button, maxLines = 1, overflow = TextOverflow.Ellipsis) }
     }
 }
 
@@ -253,8 +254,8 @@ fun BatteryCard(onAllow: () -> Unit, onSettings: () -> Unit) {
         text = "Some phones freeze apps when the screen turns off, which stops sharing. Allow background running to prevent it.",
     ) {
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Button(onClick = onAllow, shape = RoundedCornerShape(14.dp)) { Text("Allow background") }
-            TextButton(onClick = onSettings) { Text("Battery settings") }
+            Button(onClick = onAllow, shape = RoundedCornerShape(14.dp)) { Text("Allow background", maxLines = 1, overflow = TextOverflow.Ellipsis) }
+            TextButton(onClick = onSettings) { Text("Battery settings", maxLines = 1, overflow = TextOverflow.Ellipsis) }
         }
     }
 }
@@ -271,12 +272,13 @@ fun EmptyState(title: String, message: String, modifier: Modifier = Modifier) {
             contentDescription = null,
             modifier = Modifier.size(64.dp).alpha(0.35f),
         )
-        Text(title, style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center)
+        Text(title, style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Text(
             message,
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center,
+            maxLines = 1, overflow = TextOverflow.Ellipsis,
         )
     }
 }

@@ -1,5 +1,6 @@
 package mano.algo.caster.ui
 
+import androidx.compose.ui.text.style.TextOverflow
 import android.app.Activity
 import android.content.Context
 import android.graphics.Bitmap
@@ -193,11 +194,13 @@ fun RdpScreen(
                         text = profile.displayTitle(),
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
                     Text(
                         text = if (profile.username.isNotBlank()) "${profile.username}@${profile.host}" else profile.host,
                         style = MaterialTheme.typography.bodySmall,
                         color = scheme.onSurfaceVariant,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
@@ -218,11 +221,13 @@ fun RdpScreen(
                             text = "Connecting to ${profile.host}...",
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Medium,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
                         )
                         Text(
                             text = "Negotiating RDP session",
                             style = MaterialTheme.typography.bodySmall,
                             color = scheme.onSurfaceVariant,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
@@ -259,6 +264,7 @@ fun RdpScreen(
                                 text = "Could not connect",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.SemiBold,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis,
                             )
                             Text(
                                 text = state.reason,
@@ -282,7 +288,7 @@ fun RdpScreen(
                                         .fillMaxWidth()
                                         .height(46.dp),
                                 ) {
-                                    Text("Trust New Certificate & Connect")
+                                    Text("Trust New Certificate & Connect", maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                             } else {
                                 Spacer(Modifier.height(4.dp))
@@ -516,7 +522,7 @@ fun RdpScreen(
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     CircularProgressIndicator()
                     Spacer(Modifier.height(12.dp))
-                    Text("Loading desktop...", color = Color.White.copy(alpha = 0.85f))
+                    Text("Loading desktop...", color = Color.White.copy(alpha = 0.85f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
         }
@@ -560,6 +566,7 @@ fun RdpScreen(
                                     if (pointerMode) "Mouse" else "Touch",
                                     color = Color.White,
                                     style = MaterialTheme.typography.labelMedium,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis,
                                 )
                             }
                             TextButton(
@@ -594,7 +601,7 @@ fun RdpScreen(
                                     onDismissRequest = { keysMenuOpen = false },
                                 ) {
                                     DropdownMenuItem(
-                                        text = { Text("Paste phone clipboard") },
+                                        text = { Text("Paste phone clipboard", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                                         onClick = {
                                             keysMenuOpen = false
                                             val cm = context.getSystemService(android.content.ClipboardManager::class.java)
@@ -603,7 +610,7 @@ fun RdpScreen(
                                         },
                                     )
                                     DropdownMenuItem(
-                                        text = { Text("Ctrl + Alt + Del") },
+                                        text = { Text("Ctrl + Alt + Del", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                                         onClick = {
                                             keysMenuOpen = false
                                             RdpSession.sendCtrlAltDel()
@@ -656,7 +663,7 @@ fun RdpScreen(
                                         "F5 (refresh)" to arrayOf(0x3F to false),
                                     ).forEach { (label, keys) ->
                                         DropdownMenuItem(
-                                            text = { Text(label) },
+                                            text = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                                             onClick = {
                                                 keysMenuOpen = false
                                                 RdpSession.sendChord(*keys)

@@ -1,5 +1,6 @@
 package mano.algo.caster.ui
 
+import androidx.compose.ui.text.style.TextOverflow
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -317,19 +318,21 @@ private fun PcAppLinksSection() {
                 "Shared PC App Links",
                 style = MaterialTheme.typography.bodyLarge,
                 fontWeight = FontWeight.SemiBold,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
             Text(
                 "Add download links for Windows (.exe) and Linux (.deb) to show them on the web page.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
         }
         OutlinedTextField(
             value = winUrl,
             onValueChange = { winUrl = it },
             enabled = isEditing,
-            label = { Text("Windows (.exe) link") },
-            placeholder = { Text("https://…/Caster.exe") },
+            label = { Text("Windows (.exe) link", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            placeholder = { Text("https://…/Caster.exe", maxLines = 1, overflow = TextOverflow.Ellipsis) },
             singleLine = true,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next),
             shape = RoundedCornerShape(14.dp),
@@ -340,8 +343,8 @@ private fun PcAppLinksSection() {
             value = linuxUrl,
             onValueChange = { linuxUrl = it },
             enabled = isEditing,
-            label = { Text("Linux (.deb) link") },
-            placeholder = { Text("https://…/caster-pc-remote_1.0.0_all.deb") },
+            label = { Text("Linux (.deb) link", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            placeholder = { Text("https://…/caster-pc-remote_1.0.0_all.deb", maxLines = 1, overflow = TextOverflow.Ellipsis) },
             singleLine = true,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Done),
             keyboardActions = KeyboardActions(
@@ -412,6 +415,7 @@ private fun SectionHeader(title: String) {
         letterSpacing = 1.2.sp,
         color = SshStyle.Accent,
         modifier = Modifier.padding(start = 4.dp, top = 2.dp),
+        maxLines = 1, overflow = TextOverflow.Ellipsis,
     )
 }
 
@@ -484,6 +488,7 @@ private fun AddressHeroCard(
                         fontWeight = FontWeight.Bold,
                         letterSpacing = 1.sp,
                         color = if (isRunning) LiveGreen else MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
                 }
 
@@ -506,6 +511,7 @@ private fun AddressHeroCard(
                     text = "Start sharing from the home screen to access your media link for TV or computer browsers.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
             } else {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -513,6 +519,7 @@ private fun AddressHeroCard(
                         text = "Browser Access Link",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
                     SelectionContainer {
                         Text(
@@ -576,12 +583,13 @@ private fun SettingsSwitchRow(
         horizontalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold, color = SshStyle.TextPrimary)
+            Text(title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold, color = SshStyle.TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (subtitle != null) {
                 Text(
                     subtitle,
                     style = MaterialTheme.typography.bodySmall,
                     color = SshStyle.TextMuted,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
             }
         }
@@ -601,11 +609,12 @@ private fun AutoStopSection(
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text("Auto-Stop Timer", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
+            Text("Auto-Stop Timer", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(
                 "Stop sharing after selected duration to preserve battery",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
         }
 
@@ -621,7 +630,7 @@ private fun AutoStopSection(
                 FilterChip(
                     selected = selected,
                     onClick = { onSelectMinutes(minutes) },
-                    label = { Text(label, fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal) },
+                    label = { Text(label, fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     shape = RoundedCornerShape(12.dp),
                     colors = FilterChipDefaults.filterChipColors(
                         selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
@@ -673,6 +682,7 @@ private fun AppLockRow(
                 if (lockOn) "Requires PIN to open Caster" else "Protect app settings and sharing with a PIN",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
         }
 
@@ -702,17 +712,18 @@ private fun TrustedWifiRow() {
         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Text("Trusted Wi-Fi auto-start", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Medium)
+        Text("Trusted Wi-Fi auto-start", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Text(
             "Comma-separated Wi-Fi names (SSIDs) where sharing starts automatically",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1, overflow = TextOverflow.Ellipsis,
         )
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedTextField(
                 value = text,
                 onValueChange = { text = it },
-                placeholder = { Text("HomeWiFi, Studio5G") },
+                placeholder = { Text("HomeWiFi, Studio5G", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 singleLine = true,
                 shape = RoundedCornerShape(14.dp),
                 colors = SshStyle.fieldColors(),
@@ -742,11 +753,12 @@ private fun LocalHttpsRow() {
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text("Local HTTPS (self-signed)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Medium)
+            Text("Local HTTPS (self-signed)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(
                 "Enables browser clipboard & wake-lock APIs; restart sharing to apply. Chromecast/DLNA require HTTP.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
         }
         Switch(
@@ -776,7 +788,7 @@ private fun WebPasswordRow(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Text("Web Access Password", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
+                Text("Web Access Password", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (password.isNotEmpty()) {
                     Surface(
                         shape = RoundedCornerShape(6.dp),
@@ -796,6 +808,7 @@ private fun WebPasswordRow(
                 else "Screens must enter this password before they can pair.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
         }
 
@@ -863,11 +876,12 @@ private fun HistoryRow(
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text("Resume Positions", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold, color = SshStyle.TextPrimary)
+            Text("Resume Positions", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold, color = SshStyle.TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(
                 "Clear saved playback timestamps (Watch History is in Tools)",
                 style = MaterialTheme.typography.bodySmall,
                 color = SshStyle.TextMuted,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
         }
         OutlinedButton(
@@ -914,7 +928,7 @@ private fun InfoHintButton(
     if (open) {
         AlertDialog(
             onDismissRequest = { open = false },
-            title = { Text(title) },
+            title = { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
             text = { Text(techDetails, style = MaterialTheme.typography.bodySmall) },
             confirmButton = {
                 TextButton(onClick = { open = false }) { Text("Got it") }
@@ -959,6 +973,7 @@ private fun SharingHoursRow() {
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = SshStyle.TextMuted,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
                 }
                 InfoHintButton(
@@ -990,7 +1005,7 @@ private fun SharingHoursRow() {
                                 cfg.copy(startHour = range.first, startMinute = 0, endHour = range.second, endMinute = 0),
                             )
                         },
-                        label = { Text(label, fontSize = 12.sp) },
+                        label = { Text(label, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     )
                 }
             }
@@ -1028,6 +1043,7 @@ private fun TouchSpeedRow() {
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = SshStyle.TextMuted,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
             }
             InfoHintButton(
@@ -1043,7 +1059,7 @@ private fun TouchSpeedRow() {
                         level = idx
                         prefs.edit().putInt("speed_level", idx).apply()
                     },
-                    label = { Text(label, fontSize = 12.sp) },
+                    label = { Text(label, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 )
             }
         }
@@ -1068,11 +1084,13 @@ private fun IrSupportRow() {
                 "Classic TV remote",
                 style = MaterialTheme.typography.bodyMedium,
                 fontWeight = FontWeight.SemiBold,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
             Text(
                 if (hasIr) "Ready — this phone has an infrared sensor" else "Not available on this phone",
                 style = MaterialTheme.typography.bodySmall,
                 color = SshStyle.TextMuted,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
         }
         if (hasIr) {
@@ -1095,7 +1113,7 @@ private fun IrSupportRow() {
         }
         AlertDialog(
             onDismissRequest = { showPad = false },
-            title = { Text("Classic TV remote") },
+            title = { Text("Classic TV remote", maxLines = 1, overflow = TextOverflow.Ellipsis) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
@@ -1155,6 +1173,7 @@ private fun AutoBackupScheduleRow() {
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = SshStyle.TextMuted,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
             }
             InfoHintButton(
@@ -1170,7 +1189,7 @@ private fun AutoBackupScheduleRow() {
                         days = d
                         mano.algo.caster.security.AutoBackupReceiver.schedule(context, d)
                     },
-                    label = { Text(label, fontSize = 12.sp) },
+                    label = { Text(label, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 )
             }
             TextButton(onClick = {
@@ -1213,6 +1232,7 @@ private fun PanicDisconnectRow() {
                 "Revoke all paired screens, stop sharing, and disconnect TV remote.",
                 style = MaterialTheme.typography.bodySmall,
                 color = SshStyle.TextMuted,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
         }
         OutlinedButton(
@@ -1226,7 +1246,7 @@ private fun PanicDisconnectRow() {
     if (showConfirm) {
         AlertDialog(
             onDismissRequest = { showConfirm = false },
-            title = { Text("Disconnect everything?") },
+            title = { Text("Disconnect everything?", maxLines = 1, overflow = TextOverflow.Ellipsis) },
             text = {
                 Text("This revokes every active web session, stops the sharing server, and disconnects any active TV remote link.")
             },
@@ -1267,11 +1287,13 @@ private fun AppearanceRow() {
                     "AMOLED true black",
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.SemiBold,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
                 Text(
                     "Use pure #000000 dark backgrounds to save OLED battery.",
                     style = MaterialTheme.typography.bodySmall,
                     color = SshStyle.TextMuted,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
             }
             Switch(
@@ -1292,7 +1314,7 @@ private fun AppearanceRow() {
                 FilterChip(
                     selected = themeConfig.accent == preset,
                     onClick = { ThemePrefs.setAccent(context, preset) },
-                    label = { Text(preset.label, fontSize = 12.sp) },
+                    label = { Text(preset.label, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     colors = FilterChipDefaults.filterChipColors(
                         selectedContainerColor = preset.darkContainer,
                         selectedLabelColor = preset.darkPrimary,
@@ -1335,11 +1357,12 @@ private fun DeviceNameRow(
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text("Device Hostname", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
+            Text("Device Hostname", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(
                 "Announced as http://$preferredName.local on local networks (Android 16+)",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
         }
 
@@ -1358,7 +1381,7 @@ private fun DeviceNameRow(
                 suffix = { Text(".local") },
                 singleLine = true,
                 isError = error != null,
-                supportingText = error?.let { { Text(it) } },
+                supportingText = error?.let { { Text(it, maxLines = 1, overflow = TextOverflow.Ellipsis) } },
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii, imeAction = ImeAction.Done),
                 keyboardActions = KeyboardActions(onDone = { apply() }),
                 shape = RoundedCornerShape(14.dp),
@@ -1429,6 +1452,7 @@ private fun PortRow(
                 portStatus,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
         }
 
@@ -1444,7 +1468,7 @@ private fun PortRow(
                 label = { Text("Port") },
                 singleLine = true,
                 isError = error != null,
-                supportingText = error?.let { { Text(it) } },
+                supportingText = error?.let { { Text(it, maxLines = 1, overflow = TextOverflow.Ellipsis) } },
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
                 keyboardActions = KeyboardActions(onDone = { apply() }),
                 shape = RoundedCornerShape(14.dp),
@@ -1489,7 +1513,7 @@ private fun AboutRow() {
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text("Caster Local Media Server", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
+            Text("Caster Local Media Server", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Surface(
                 shape = RoundedCornerShape(8.dp),
                 color = MaterialTheme.colorScheme.secondaryContainer,
@@ -1506,6 +1530,7 @@ private fun AboutRow() {
             "Caster streams media exclusively across your local Wi-Fi network. No cloud, no tracking, and no external relay servers.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1, overflow = TextOverflow.Ellipsis,
         )
     }
 }
@@ -1569,11 +1594,12 @@ private fun EncryptedBackupRow() {
             .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Text("Encrypted config backup", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
+        Text("Encrypted config backup", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Text(
             "Export or restore saved connections, SSH snippets, automations, and TV macros with a passphrase.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1, overflow = TextOverflow.Ellipsis,
         )
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             OutlinedButton(
@@ -1605,12 +1631,12 @@ private fun EncryptedBackupRow() {
                 pendingImportText = null
                 passphrase = ""
             },
-            title = { Text(if (isExport) "Encrypt Backup" else "Decrypt & Restore") },
+            title = { Text(if (isExport) "Encrypt Backup" else "Decrypt & Restore", maxLines = 1, overflow = TextOverflow.Ellipsis) },
             text = {
                 OutlinedTextField(
                     value = passphrase,
                     onValueChange = { passphrase = it },
-                    label = { Text("Passphrase (min 4 chars)") },
+                    label = { Text("Passphrase (min 4 chars)", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     singleLine = true,
                     visualTransformation = PasswordVisualTransformation(),
                     modifier = Modifier.fillMaxWidth(),
@@ -1648,7 +1674,7 @@ private fun EncryptedBackupRow() {
                         }
                     },
                 ) {
-                    Text(if (isExport) "Choose File" else "Restore")
+                    Text(if (isExport) "Choose File" else "Restore", maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             },
             dismissButton = {

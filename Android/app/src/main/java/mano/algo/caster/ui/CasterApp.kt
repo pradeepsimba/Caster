@@ -1,5 +1,6 @@
 package mano.algo.caster.ui
 
+import androidx.compose.ui.text.style.TextOverflow
 import android.Manifest
 import android.content.ActivityNotFoundException
 import android.content.ClipData
@@ -526,7 +527,7 @@ fun CasterApp(
     incoming?.let { item ->
         androidx.compose.material3.AlertDialog(
             onDismissRequest = { ShareIntake.clear() },
-            title = { Text("Play on a Chromecast") },
+            title = { Text("Play on a Chromecast", maxLines = 1, overflow = TextOverflow.Ellipsis) },
             text = {
                 Text(
                     if (state is ServerState.Running && item.fromOutside && castNow.device != null) {
@@ -566,12 +567,12 @@ fun CasterApp(
             title = { Text("Shared Link") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(shared.title, style = MaterialTheme.typography.titleSmall)
+                    Text(shared.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(
                         shared.url,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 3,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         androidx.compose.material3.FilledTonalButton(
@@ -653,7 +654,7 @@ fun CasterApp(
     if (limitTarget != null) {
         androidx.compose.material3.AlertDialog(
             onDismissRequest = { limitFor = null },
-            title = { Text("Limit ${limitTarget.label}") },
+            title = { Text("Limit ${limitTarget.label}", maxLines = 1, overflow = TextOverflow.Ellipsis) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(
@@ -666,6 +667,7 @@ fun CasterApp(
                                 if (limitTarget.limit == null) "None chosen" else "${limitTarget.limit.size} chosen",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis,
                             )
                         }
                         TextButton(onClick = { if (granted(STORAGE_PERMISSION)) limitPickingKind = "v" else pickerPermission.launch(STORAGE_PERMISSION) }) {
@@ -683,6 +685,7 @@ fun CasterApp(
                                     if (limitTarget.photoLimit == null) "None chosen" else "${limitTarget.photoLimit.size} chosen",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis,
                                 )
                             }
                             TextButton(onClick = { limitPickingKind = "i" }) {
@@ -699,6 +702,7 @@ fun CasterApp(
                                     if (limitTarget.musicLimit == null) "None chosen" else "${limitTarget.musicLimit.size} chosen",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis,
                                 )
                             }
                             TextButton(onClick = { limitPickingKind = "a" }) {
@@ -1052,6 +1056,7 @@ fun CasterApp(
                                         style = MaterialTheme.typography.bodySmall,
                                         color = scheme.onSurfaceVariant,
                                         modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp),
+                                        maxLines = 1, overflow = TextOverflow.Ellipsis,
                                     )
                                 } else {
                                     if (sharingLive) {
@@ -1390,7 +1395,7 @@ fun CasterApp(
     if (showHotspotDialog) {
         AlertDialog(
             onDismissRequest = { showHotspotDialog = false },
-            title = { Text("No Wi-Fi or hotspot") },
+            title = { Text("No Wi-Fi or hotspot", maxLines = 1, overflow = TextOverflow.Ellipsis) },
             text = { Text("Connect to a Wi-Fi network, or turn on Mobile Hotspot so other devices can reach Caster.") },
             confirmButton = {
                 TextButton(onClick = {

@@ -323,11 +323,13 @@ fun SshTerminalScreen(
                             text = "Connecting to ${profile.host}...",
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Medium,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
                         )
                         Text(
                             text = "Authenticating via SSH",
                             style = MaterialTheme.typography.bodySmall,
                             color = scheme.onSurfaceVariant,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
@@ -366,6 +368,7 @@ fun SshTerminalScreen(
                                 text = if (isTimeout) "Connection timed out" else "Could not connect",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.SemiBold,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis,
                             )
                             Text(
                                 text = state.reason,
@@ -390,7 +393,7 @@ fun SshTerminalScreen(
                                     onClick = { SshSession.trustNewHostKey(profile) },
                                     shape = RoundedCornerShape(14.dp),
                                     modifier = Modifier.fillMaxWidth().height(46.dp),
-                                ) { Text("Trust the new key") }
+                                ) { Text("Trust the new key", maxLines = 1, overflow = TextOverflow.Ellipsis) }
                             }
                         }
                     }
@@ -481,7 +484,7 @@ fun SshTerminalScreen(
         if (showSnippets) {
             AlertDialog(
                 onDismissRequest = { showSnippets = false },
-                title = { Text("SSH Command Snippets") },
+                title = { Text("SSH Command Snippets", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 text = {
                     Column(
                         modifier = Modifier
@@ -505,12 +508,12 @@ fun SshTerminalScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     Column(modifier = Modifier.weight(1f)) {
-                                        Text(snip.label, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
+                                        Text(snip.label, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         Text(
                                             snip.command,
                                             style = MaterialTheme.typography.bodySmall,
                                             color = scheme.onSurfaceVariant,
-                                            maxLines = 2,
+                                            maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                         )
                                     }
@@ -538,13 +541,13 @@ fun SshTerminalScreen(
                                 },
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
-                                Text("Install Key on Server (ssh-copy-id)")
+                                Text("Install Key on Server (ssh-copy-id)", maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
                         OutlinedTextField(
                             value = newSnippetLabel,
                             onValueChange = { newSnippetLabel = it },
-                            label = { Text("New snippet name") },
+                            label = { Text("New snippet name", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth(),
                         )
@@ -659,6 +662,7 @@ private fun ModePill(
                 style = MaterialTheme.typography.labelLarge,
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                 color = if (selected) scheme.onPrimaryContainer else scheme.onSurfaceVariant,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
         }
     }
@@ -1373,7 +1377,7 @@ private fun SftpPane(
     pendingDelete?.let { target ->
         AlertDialog(
             onDismissRequest = { pendingDelete = null },
-            title = { Text(if (target.isDir) "Delete folder?" else "Delete file?") },
+            title = { Text(if (target.isDir) "Delete folder?" else "Delete file?", maxLines = 1, overflow = TextOverflow.Ellipsis) },
             text = { Text("Delete \"${target.name}\" from the remote server?") },
             confirmButton = {
                 Button(
@@ -1499,7 +1503,7 @@ private fun SftpGridCard(
                     style = MaterialTheme.typography.bodySmall,
                     fontWeight = if (entry.isDir) FontWeight.SemiBold else FontWeight.Medium,
                     textAlign = TextAlign.Center,
-                    maxLines = 2,
+                    maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.fillMaxWidth(),
                 )

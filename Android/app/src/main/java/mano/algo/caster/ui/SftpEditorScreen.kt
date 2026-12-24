@@ -387,7 +387,7 @@ fun SftpEditorScreen(
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         CircularProgressIndicator(strokeWidth = 3.dp)
-                        Text("Opening ${entry.name}…", color = scheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                        Text("Opening ${entry.name}…", color = scheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
                 loadError != null -> {
@@ -495,7 +495,7 @@ fun SftpEditorScreen(
     if (showUnsavedDialog) {
         AlertDialog(
             onDismissRequest = { showUnsavedDialog = false },
-            title = { Text("Unsaved changes") },
+            title = { Text("Unsaved changes", maxLines = 1, overflow = TextOverflow.Ellipsis) },
             text = { Text("Save changes to \"${entry.name}\" before closing?") },
             confirmButton = {
                 Button(onClick = {

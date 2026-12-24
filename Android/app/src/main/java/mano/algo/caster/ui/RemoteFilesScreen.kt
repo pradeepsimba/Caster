@@ -255,7 +255,7 @@ fun RemoteFilesScreen(
     copyEntry?.let { source ->
         AlertDialog(
             onDismissRequest = { copyEntry = null },
-            title = { Text("Copy to another server") },
+            title = { Text("Copy to another server", maxLines = 1, overflow = TextOverflow.Ellipsis) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     copyTargets.forEach { dest ->
@@ -273,7 +273,7 @@ fun RemoteFilesScreen(
                             },
                             modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Text("${dest.displayTitle()} (${dest.protocol.name})")
+                            Text("${dest.displayTitle()} (${dest.protocol.name})", maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }
@@ -361,6 +361,7 @@ fun RemoteFilesScreen(
                 Text(
                     if (activeCount > 0) "Queue ($activeCount)" else "Queue",
                     fontWeight = FontWeight.SemiBold,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
             }
             IconButton(onClick = { loadDir(currentPath) }) {
@@ -537,7 +538,7 @@ fun RemoteFilesScreen(
     pendingDelete?.let { target ->
         AlertDialog(
             onDismissRequest = { pendingDelete = null },
-            title = { Text(if (target.isDir) "Delete folder?" else "Delete file?") },
+            title = { Text(if (target.isDir) "Delete folder?" else "Delete file?", maxLines = 1, overflow = TextOverflow.Ellipsis) },
             text = { Text("Delete \"${target.name}\" from the remote server?") },
             confirmButton = {
                 Button(
@@ -731,7 +732,7 @@ private fun RemoteFileViewerScreen(
                     modifier = Modifier.padding(24.dp),
                 ) {
                     Text(error!!, color = scheme.error)
-                    Button(onClick = onDownload) { Text("Download instead") }
+                    Button(onClick = onDownload) { Text("Download instead", maxLines = 1, overflow = TextOverflow.Ellipsis) }
                 }
                 imageBitmap != null -> Image(
                     bitmap = imageBitmap!!,
@@ -748,17 +749,19 @@ private fun RemoteFileViewerScreen(
                         text = entry.name,
                         style = MaterialTheme.typography.titleMedium,
                         textAlign = TextAlign.Center,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
                     Text(
                         text = "${formatBytes(entry.sizeBytes)} · Binary file",
                         style = MaterialTheme.typography.bodySmall,
                         color = scheme.onSurfaceVariant,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         if (onCast != null) {
                             FilledTonalButton(onClick = onCast) { Text("Cast to TV") }
                         }
-                        Button(onClick = onDownload) { Text("Download to phone") }
+                        Button(onClick = onDownload) { Text("Download to phone", maxLines = 1, overflow = TextOverflow.Ellipsis) }
                     }
                 }
             }
@@ -860,7 +863,7 @@ private fun RemoteFileGridCard(
                     style = MaterialTheme.typography.bodySmall,
                     fontWeight = if (entry.isDir) FontWeight.SemiBold else FontWeight.Medium,
                     textAlign = TextAlign.Center,
-                    maxLines = 2,
+                    maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -1058,7 +1061,7 @@ private fun RemoteConnectScreen(
                 CircularProgressIndicator(strokeWidth = 3.dp)
                 Text("Connecting…", style = MaterialTheme.typography.titleMedium)
             } else {
-                Text("Couldn't connect", style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center)
+                Text("Couldn't connect", style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             Text(
                 text = "${profile.displayTitle()}\n${profile.protocol.label} · ${profile.host}:${profile.port}",

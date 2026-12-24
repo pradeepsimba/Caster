@@ -158,7 +158,7 @@ fun ConnectionsScreen(
                     FilterChip(
                         selected = focusedSession == kind,
                         onClick = { focusedSession = kind },
-                        label = { Text(kind, fontSize = 11.sp) },
+                        label = { Text(kind, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     )
                 }
                 FilterChip(
@@ -330,6 +330,7 @@ fun ConnectionsScreen(
                         "Choose a protocol below to add or launch SSH, RDP, VNC, Telnet & file sessions.",
                         style = MaterialTheme.typography.bodySmall,
                         color = Color.White.copy(alpha = 0.82f),
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
@@ -344,6 +345,7 @@ fun ConnectionsScreen(
                         fontWeight = FontWeight.Bold,
                         letterSpacing = 1.2.sp,
                         color = scheme.primary,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
 
                     Row(
@@ -427,6 +429,7 @@ fun ConnectionsScreen(
                             fontWeight = FontWeight.Bold,
                             letterSpacing = 1.2.sp,
                             color = scheme.onSurfaceVariant,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
                         )
                         if (profiles.isNotEmpty()) {
                             Surface(
@@ -439,6 +442,7 @@ fun ConnectionsScreen(
                                     fontWeight = FontWeight.Bold,
                                     color = scheme.onSurfaceVariant,
                                     modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis,
                                 )
                             }
                         }
@@ -448,7 +452,7 @@ fun ConnectionsScreen(
                         OutlinedTextField(
                             value = connectionsUi.searchQuery,
                             onValueChange = { connectionsVm.setSearchQuery(it) },
-                            placeholder = { Text("Search saved servers…") },
+                            placeholder = { Text("Search saved servers…", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                             singleLine = true,
                             shape = RoundedCornerShape(14.dp),
                             modifier = Modifier.fillMaxWidth(),
@@ -462,7 +466,7 @@ fun ConnectionsScreen(
                             FilterChip(
                                 selected = filterProto == null,
                                 onClick = { connectionsVm.setProtocolFilter(null) },
-                                label = { Text("All (${profiles.size})") },
+                                label = { Text("All (${profiles.size})", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                             )
                             RemoteProtocol.entries.forEach { p ->
                                 val count = profiles.count { it.protocol == p }
@@ -470,7 +474,7 @@ fun ConnectionsScreen(
                                     FilterChip(
                                         selected = filterProto == p,
                                         onClick = { connectionsVm.setProtocolFilter(if (filterProto == p) null else p.name) },
-                                        label = { Text("${p.name} ($count)") },
+                                        label = { Text("${p.name} ($count)", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                                     )
                                 }
                             }
@@ -495,11 +499,13 @@ fun ConnectionsScreen(
                                 "No saved servers yet",
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.SemiBold,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis,
                             )
                             Text(
                                 "Tap SSH, RDP, VNC, or TELNET above to save a host for quick one-tap access.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = scheme.onSurfaceVariant,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis,
                             )
                         }
                     }
@@ -559,7 +565,7 @@ fun ConnectionsScreen(
         } else {
             AlertDialog(
                 onDismissRequest = { connectionsVm.askDelete(null) },
-                title = { Text("Delete connection?") },
+                title = { Text("Delete connection?", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 text = { Text("Remove ${target.displayTitle()} (${target.host}:${target.port}) from saved servers?") },
                 confirmButton = {
                     TextButton(
@@ -629,6 +635,7 @@ private fun ProtocolOptionCard(
                         style = MaterialTheme.typography.labelSmall,
                         color = scheme.onSurfaceVariant,
                         modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
@@ -637,6 +644,7 @@ private fun ProtocolOptionCard(
                     title,
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
                 Text(
                     subtitle,
@@ -676,9 +684,9 @@ private fun CompactProtocolPill(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Box(Modifier.size(8.dp).background(accent, CircleShape))
-                Text(title, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                Text(title, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            Text(":$port", style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant)
+            Text(":$port", style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }
@@ -804,12 +812,12 @@ private fun ConnectionCard(
                             val localCtx = LocalContext.current
                             AlertDialog(
                                 onDismissRequest = { showJumpDialog = false },
-                                title = { Text("Connect via jump server") },
+                                title = { Text("Connect via jump server", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                                 text = {
                                     OutlinedTextField(
                                         value = jumpInput,
                                         onValueChange = { jumpInput = it },
-                                        label = { Text("user@server:port") },
+                                        label = { Text("user@server:port", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                                         singleLine = true,
                                         modifier = Modifier.fillMaxWidth(),
                                     )

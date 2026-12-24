@@ -164,7 +164,7 @@ fun TelnetScreen(
                             color = Color(0xFF232836),
                             contentColor = Color.White,
                         ) {
-                            Text(label, fontSize = 12.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp))
+                            Text(label, fontSize = 12.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }

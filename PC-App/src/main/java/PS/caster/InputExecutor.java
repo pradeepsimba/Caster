@@ -282,6 +282,12 @@ final class InputExecutor implements UdpInputServer.Pointer {
             return;
         }
         synchronized (lock) {
+            if ((mods & Hid.META) != 0) {
+                String combo = Hid.xdotoolCombo(mods, usage);
+                if (combo != null && system.superShortcut(combo)) {
+                    return;
+                }
+            }
             int pressed = 0;
             try {
                 for (int m : mk) {

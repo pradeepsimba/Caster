@@ -180,6 +180,7 @@ fun PcShortcutDeck(
                 style = MaterialTheme.typography.labelLarge,
                 fontWeight = FontWeight.SemiBold,
                 color = scheme.onSurfaceVariant,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 repeat(pages.size) { index ->
@@ -224,7 +225,7 @@ fun PcShortcutDeck(
     ui.confirmPowerAction?.let { action ->
         AlertDialog(
             onDismissRequest = { viewModel.askPowerAction(null) },
-            title = { Text("Confirm PC ${action.replaceFirstChar { it.uppercase() }}?") },
+            title = { Text("Confirm PC ${action.replaceFirstChar { it.uppercase() }}?", maxLines = 1, overflow = TextOverflow.Ellipsis) },
             text = { Text("This will immediately send '$action' to your connected PC.") },
             confirmButton = {
                 TextButton(
@@ -304,6 +305,7 @@ private fun PcStatsLine() {
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.primary,
             modifier = Modifier.padding(horizontal = 4.dp),
+            maxLines = 1, overflow = TextOverflow.Ellipsis,
         )
     }
 }

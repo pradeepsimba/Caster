@@ -195,4 +195,12 @@ class CasterUnitTest {
         s.unpair();
         assertFalse(s.isPaired());
     }
+
+    @Test
+    void superShortcutsAreNamedForXdotool() {
+        assertEquals("super", Hid.xdotoolCombo(Hid.META, 0));
+        assertEquals("super+d", Hid.xdotoolCombo(Hid.META, 0x07));
+        assertEquals("ctrl+super+Left", Hid.xdotoolCombo(Hid.CTRL | Hid.META, 0x50));
+        assertNull(Hid.xdotoolCombo(Hid.META, 0x99));
+    }
 }

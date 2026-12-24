@@ -234,11 +234,13 @@ fun ToolsScreen(
                             style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.Bold,
                             color = Color.White,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
                         )
                         Text(
                             "Stream relay, LAN scanner, automation & sync utilities.",
                             style = MaterialTheme.typography.bodySmall,
                             color = Color.White.copy(alpha = 0.84f),
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
                         )
                     }
                     Surface(
@@ -290,7 +292,7 @@ fun ToolsScreen(
                 OutlinedTextField(
                     value = streamUrl,
                     onValueChange = { streamUrl = it },
-                    label = { Text("Stream URL (https://…)") },
+                    label = { Text("Stream URL (https://…)", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     singleLine = true,
                     shape = RoundedCornerShape(12.dp),
                     colors = SshStyle.fieldColors(),
@@ -299,7 +301,7 @@ fun ToolsScreen(
                 OutlinedTextField(
                     value = streamTitle,
                     onValueChange = { streamTitle = it },
-                    label = { Text("Title (optional)") },
+                    label = { Text("Title (optional)", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     singleLine = true,
                     shape = RoundedCornerShape(12.dp),
                     colors = SshStyle.fieldColors(),
@@ -355,13 +357,14 @@ fun ToolsScreen(
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = SshStyle.TextPrimary),
                         onClick = { DlnaRendererClient.discover(context) },
                     ) {
-                        Text(if (dlnaScanning) "Scanning DLNA…" else "Scan DLNA TVs")
+                        Text(if (dlnaScanning) "Scanning DLNA…" else "Scan DLNA TVs", maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     if (dlnaRenderers.isNotEmpty()) {
                         Text(
                             "${dlnaRenderers.size} found",
                             style = MaterialTheme.typography.bodySmall,
                             color = SshStyle.TextMuted,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
@@ -387,7 +390,7 @@ fun ToolsScreen(
                                         }
                                     }
                                 },
-                                label = { Text("Push to ${renderer.name}", color = SshStyle.TextPrimary) },
+                                label = { Text("Push to ${renderer.name}", color = SshStyle.TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                                 colors = AssistChipDefaults.assistChipColors(containerColor = SshStyle.CardBg),
                                 border = BorderStroke(1.dp, SshStyle.CardBorder),
                             )
@@ -403,6 +406,7 @@ fun ToolsScreen(
                                     Text(
                                         if (isSynced) "Syncing (${syncState.targetCount})" else "Sync",
                                         color = if (isSynced) SshStyle.Green else SshStyle.TextMuted,
+                                        maxLines = 1, overflow = TextOverflow.Ellipsis,
                                     )
                                 },
                                 colors = AssistChipDefaults.assistChipColors(
@@ -455,7 +459,7 @@ fun ToolsScreen(
                                     }
                                 }
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text(scene.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = SshStyle.TextPrimary)
+                                    Text(scene.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = SshStyle.TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     val details = buildList {
                                         if (scene.startMediaServer) add("Media Server")
                                         if (scene.wolMac.isNotBlank()) add("WoL ${scene.wolMac}")
@@ -471,7 +475,7 @@ fun ToolsScreen(
                         }
                     }
                     if (wolHosts.isNotEmpty()) {
-                        Text("Quick Wake-on-LAN", style = MaterialTheme.typography.labelMedium, color = SshStyle.TextMuted)
+                        Text("Quick Wake-on-LAN", style = MaterialTheme.typography.labelMedium, color = SshStyle.TextMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             wolHosts.forEach { h ->
                                 AssistChip(
@@ -481,7 +485,7 @@ fun ToolsScreen(
                                             Toast.makeText(context, if (ok) "WoL sent to ${h.hostname}" else "WoL failed", Toast.LENGTH_SHORT).show()
                                         }
                                     },
-                                    label = { Text("Wake ${h.hostname}", color = SshStyle.TextPrimary) },
+                                    label = { Text("Wake ${h.hostname}", color = SshStyle.TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                                     colors = AssistChipDefaults.assistChipColors(containerColor = SshStyle.ChipBg),
                                     border = BorderStroke(1.dp, SshStyle.CardBorder),
                                 )
@@ -492,13 +496,13 @@ fun ToolsScreen(
                         onClick = { showAddScene = !showAddScene },
                         border = BorderStroke(1.dp, SshStyle.CardBorder),
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = SshStyle.Violet),
-                    ) { Text(if (showAddScene) "Cancel" else "+ New Scene") }
+                    ) { Text(if (showAddScene) "Cancel" else "+ New Scene", maxLines = 1, overflow = TextOverflow.Ellipsis) }
                     AnimatedVisibility(visible = showAddScene) {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedTextField(value = sceneName, onValueChange = { sceneName = it }, label = { Text("Scene name (e.g. Movie Night)") }, singleLine = true, shape = RoundedCornerShape(12.dp), colors = SshStyle.fieldColors(), modifier = Modifier.fillMaxWidth())
-                            OutlinedTextField(value = sceneWolMac, onValueChange = { sceneWolMac = it }, label = { Text("PC MAC for Wake-on-LAN (optional)") }, singleLine = true, shape = RoundedCornerShape(12.dp), colors = SshStyle.fieldColors(), modifier = Modifier.fillMaxWidth())
-                            OutlinedTextField(value = sceneTvIp, onValueChange = { sceneTvIp = it }, label = { Text("TV IP address (optional)") }, singleLine = true, shape = RoundedCornerShape(12.dp), colors = SshStyle.fieldColors(), modifier = Modifier.fillMaxWidth())
-                            OutlinedTextField(value = sceneWebhook, onValueChange = { sceneWebhook = it }, label = { Text("Webhook URL (optional, e.g. Home Assistant)") }, singleLine = true, shape = RoundedCornerShape(12.dp), colors = SshStyle.fieldColors(), modifier = Modifier.fillMaxWidth())
+                            OutlinedTextField(value = sceneName, onValueChange = { sceneName = it }, label = { Text("Scene name (e.g. Movie Night)", maxLines = 1, overflow = TextOverflow.Ellipsis) }, singleLine = true, shape = RoundedCornerShape(12.dp), colors = SshStyle.fieldColors(), modifier = Modifier.fillMaxWidth())
+                            OutlinedTextField(value = sceneWolMac, onValueChange = { sceneWolMac = it }, label = { Text("PC MAC for Wake-on-LAN (optional)", maxLines = 1, overflow = TextOverflow.Ellipsis) }, singleLine = true, shape = RoundedCornerShape(12.dp), colors = SshStyle.fieldColors(), modifier = Modifier.fillMaxWidth())
+                            OutlinedTextField(value = sceneTvIp, onValueChange = { sceneTvIp = it }, label = { Text("TV IP address (optional)", maxLines = 1, overflow = TextOverflow.Ellipsis) }, singleLine = true, shape = RoundedCornerShape(12.dp), colors = SshStyle.fieldColors(), modifier = Modifier.fillMaxWidth())
+                            OutlinedTextField(value = sceneWebhook, onValueChange = { sceneWebhook = it }, label = { Text("Webhook URL (optional, e.g. Home Assistant)", maxLines = 1, overflow = TextOverflow.Ellipsis) }, singleLine = true, shape = RoundedCornerShape(12.dp), colors = SshStyle.fieldColors(), modifier = Modifier.fillMaxWidth())
                             Button(
                                 enabled = sceneName.isNotBlank(),
                                 colors = ButtonDefaults.buttonColors(containerColor = SshStyle.Violet, contentColor = SshStyle.OnAccent),
@@ -556,6 +560,7 @@ fun ToolsScreen(
                                 speedResult ?: (running?.announcedName ?: "Start sharing to run LAN speed test"),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = SshStyle.TextMuted,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis,
                             )
                         }
                         FilledTonalButton(
@@ -576,7 +581,7 @@ fun ToolsScreen(
                                     }
                                 }
                             },
-                        ) { Text(if (speedTesting) "Testing…" else "Speed Test") }
+                        ) { Text(if (speedTesting) "Testing…" else "Speed Test", maxLines = 1, overflow = TextOverflow.Ellipsis) }
                     }
                 }
 
@@ -623,6 +628,7 @@ fun ToolsScreen(
                             fontWeight = FontWeight.SemiBold,
                             color = SshStyle.Green,
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
@@ -637,7 +643,7 @@ fun ToolsScreen(
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("Custom Host & Port Probe", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, color = SshStyle.TextPrimary)
+                            Text("Custom Host & Port Probe", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, color = SshStyle.TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                                 OutlinedTextField(value = probeHostInput, onValueChange = { probeHostInput = it }, label = { Text("IP or Hostname") }, singleLine = true, shape = RoundedCornerShape(12.dp), colors = SshStyle.fieldColors(), modifier = Modifier.weight(1.7f))
                                 OutlinedTextField(value = probePortInput, onValueChange = { probePortInput = it.filter { ch -> ch.isDigit() }.take(5) }, label = { Text("Port") }, singleLine = true, shape = RoundedCornerShape(12.dp), colors = SshStyle.fieldColors(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1f))
@@ -646,7 +652,7 @@ fun ToolsScreen(
                                 listOf(22, 80, 443, 445, 3389, 8080).forEach { quickPort ->
                                     AssistChip(
                                         onClick = { probePortInput = quickPort.toString() },
-                                        label = { Text("${LanScanner.portLabel(quickPort)} ($quickPort)", color = SshStyle.TextPrimary) },
+                                        label = { Text("${LanScanner.portLabel(quickPort)} ($quickPort)", color = SshStyle.TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                                         colors = AssistChipDefaults.assistChipColors(containerColor = SshStyle.CardBg),
                                         border = BorderStroke(1.dp, SshStyle.CardBorder),
                                     )
@@ -667,7 +673,7 @@ fun ToolsScreen(
                                             }
                                         }
                                     },
-                                ) { Text(if (probing) "Probing…" else "Run Probe") }
+                                ) { Text(if (probing) "Probing…" else "Run Probe", maxLines = 1, overflow = TextOverflow.Ellipsis) }
                                 probeResult?.let { res ->
                                     Text(res.detail, style = MaterialTheme.typography.bodySmall, color = if (res.reachable) SshStyle.Green else MaterialTheme.colorScheme.error, modifier = Modifier.weight(1f))
                                 }
@@ -681,7 +687,7 @@ fun ToolsScreen(
                             FilterChip(
                                 selected = hostFilter == tag,
                                 onClick = { hostFilter = tag },
-                                label = { Text(tag) },
+                                label = { Text(tag, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                                 colors = FilterChipDefaults.filterChipColors(
                                     selectedContainerColor = SshStyle.Green.copy(alpha = 0.2f),
                                     selectedLabelColor = SshStyle.Green,
@@ -691,7 +697,7 @@ fun ToolsScreen(
                         }
                     }
                     if (hosts.size > 4 || hostQuery.isNotEmpty()) {
-                        OutlinedTextField(value = hostQuery, onValueChange = { hostQuery = it }, label = { Text("Filter by IP, hostname, or port") }, singleLine = true, shape = RoundedCornerShape(12.dp), colors = SshStyle.fieldColors(), modifier = Modifier.fillMaxWidth())
+                        OutlinedTextField(value = hostQuery, onValueChange = { hostQuery = it }, label = { Text("Filter by IP, hostname, or port", maxLines = 1, overflow = TextOverflow.Ellipsis) }, singleLine = true, shape = RoundedCornerShape(12.dp), colors = SshStyle.fieldColors(), modifier = Modifier.fillMaxWidth())
                     }
                 }
                 filteredHosts.forEach { host ->
@@ -753,15 +759,15 @@ fun ToolsScreen(
                             modifier = Modifier.fillMaxWidth().clickable { copyToClipboard(context, entry.source, entry.text) },
                         ) {
                             Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(entry.source, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, color = SshStyle.Teal)
-                                Text(entry.text, style = MaterialTheme.typography.bodySmall, color = SshStyle.TextPrimary, maxLines = 2)
+                                Text(entry.source, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, color = SshStyle.Teal, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(entry.text, style = MaterialTheme.typography.bodySmall, color = SshStyle.TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
                     }
                 }
                 if (recentUploads.isNotEmpty() || transferTasks.isNotEmpty()) {
                     HorizontalDivider(color = SshStyle.CardBorder)
-                    Text("Recent Uploads & Transfers", style = MaterialTheme.typography.labelMedium, color = SshStyle.TextMuted)
+                    Text("Recent Uploads & Transfers", style = MaterialTheme.typography.labelMedium, color = SshStyle.TextMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     recentUploads.take(3).forEach { up ->
                         Surface(
                             shape = RoundedCornerShape(10.dp),
@@ -784,7 +790,7 @@ fun ToolsScreen(
                         ) {
                             Column(modifier = Modifier.padding(10.dp)) {
                                 Text("${t.direction.name}: ${t.fileName}", style = MaterialTheme.typography.labelLarge, color = SshStyle.TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text("${t.protocol.name} · ${t.status.name}", style = MaterialTheme.typography.bodySmall, color = SshStyle.TextMuted)
+                                Text("${t.protocol.name} · ${t.status.name}", style = MaterialTheme.typography.bodySmall, color = SshStyle.TextMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
                     }
@@ -823,11 +829,13 @@ fun ToolsScreen(
                             "Open links automatically",
                             style = MaterialTheme.typography.bodyMedium,
                             color = SshStyle.TextPrimary,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
                         )
                         Text(
                             "Launch web links in your default browser right after scanning",
                             style = MaterialTheme.typography.bodySmall,
                             color = SshStyle.TextMuted,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
                         )
                     }
                     Switch(
@@ -872,6 +880,7 @@ fun ToolsScreen(
                                             fontWeight = FontWeight.Bold,
                                             color = if (scanned.type == QrContentType.URL) SshStyle.Accent else SshStyle.Amber,
                                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                            maxLines = 1, overflow = TextOverflow.Ellipsis,
                                         )
                                     }
                                     if (toolsUi.lastQrAutoOpened && scanned.urlToOpen != null) {
@@ -879,6 +888,7 @@ fun ToolsScreen(
                                             "Opened in browser",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = SshStyle.Green,
+                                            maxLines = 1, overflow = TextOverflow.Ellipsis,
                                         )
                                     }
                                 }
@@ -914,7 +924,7 @@ fun ToolsScreen(
                                             contentColor = SshStyle.Accent,
                                         ),
                                         onClick = { openUrlInBrowser(context, url) },
-                                    ) { Text("Open in Browser") }
+                                    ) { Text("Open in Browser", maxLines = 1, overflow = TextOverflow.Ellipsis) }
                                 }
                                 OutlinedButton(
                                     shape = RoundedCornerShape(10.dp),
@@ -946,7 +956,7 @@ fun ToolsScreen(
                 OutlinedTextField(
                     value = qrInput,
                     onValueChange = { qrInput = it },
-                    label = { Text("Text or URL to encode") },
+                    label = { Text("Text or URL to encode", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     singleLine = true,
                     shape = RoundedCornerShape(12.dp),
                     colors = SshStyle.fieldColors(),
@@ -1003,7 +1013,7 @@ fun ToolsScreen(
                                         }
                                     },
                                 ) {
-                                    Text("Download QR Code")
+                                    Text("Download QR Code", maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                                 OutlinedButton(
                                     shape = RoundedCornerShape(12.dp),
@@ -1191,13 +1201,13 @@ private fun LanHostRow(
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(host.hostname, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = SshStyle.TextPrimary)
+                    Text(host.hostname, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = SshStyle.TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     val meta = buildString {
                         append(host.ip)
                         append(" · ${host.latencyMs}ms")
                         if (!host.mac.isNullOrBlank()) append(" · ${host.mac}")
                     }
-                    Text(meta, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace, color = SshStyle.TextMuted)
+                    Text(meta, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace, color = SshStyle.TextMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     if (primaryWebUrl != null) {
@@ -1218,7 +1228,7 @@ private fun LanHostRow(
                     host.openPorts.forEach { port ->
                         AssistChip(
                             onClick = onInspect,
-                            label = { Text("${LanScanner.portLabel(port)} ($port)", color = SshStyle.TextPrimary) },
+                            label = { Text("${LanScanner.portLabel(port)} ($port)", color = SshStyle.TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                             colors = AssistChipDefaults.assistChipColors(containerColor = SshStyle.CardBg),
                             border = BorderStroke(1.dp, SshStyle.CardBorder),
                         )
@@ -1256,7 +1266,7 @@ private fun LanHostInspectorDialog(
         onDismissRequest = onDismiss,
         title = {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(host.hostname, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                Text(host.hostname, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(
                     buildString {
                         append("${host.ip} · ${host.latencyMs}ms")
@@ -1264,6 +1274,7 @@ private fun LanHostInspectorDialog(
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
             }
         },
@@ -1301,7 +1312,7 @@ private fun LanHostInspectorDialog(
                                 }
                             }
                         },
-                        label = { Text(if (scanningMore) "Scanning…" else "Scan More Ports") },
+                        label = { Text(if (scanningMore) "Scanning…" else "Scan More Ports", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     )
                     if (5555 in host.openPorts) {
                         AssistChip(onClick = { TvRemote.connectAdb(context, host.ip); Toast.makeText(context, "Connecting ADB to ${host.ip}…", Toast.LENGTH_SHORT).show() }, label = { Text("TV ADB") })
@@ -1319,7 +1330,7 @@ private fun LanHostInspectorDialog(
                     Surface(shape = RoundedCornerShape(10.dp), color = MaterialTheme.colorScheme.surfaceContainerHighest, modifier = Modifier.fillMaxWidth()) {
                         Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                Text("${LanScanner.portLabel(port)} · $port", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                                Text("${LanScanner.portLabel(port)} · $port", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                     TextButton(onClick = { scope.launch { banners[port] = LanScanner.probeDiagnostic(context, host.ip, port) } }) { Text("Probe") }
                                     if (webUrl != null) TextButton(onClick = { openUrlInBrowser(context, webUrl) }) { Text("Open") }
@@ -1337,9 +1348,9 @@ private fun LanHostInspectorDialog(
                 }
                 saveExpandedFor?.let { (proto, port) ->
                     HorizontalDivider()
-                    Text("Save ${proto.name} ($port) to Connect", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                    Text("Save ${proto.name} ($port) to Connect", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     OutlinedTextField(value = profileName, onValueChange = { profileName = it }, label = { Text("Profile Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(value = profileUser, onValueChange = { profileUser = it }, label = { Text("Username (optional)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = profileUser, onValueChange = { profileUser = it }, label = { Text("Username (optional)", maxLines = 1, overflow = TextOverflow.Ellipsis) }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(onClick = { onSaveToConnect(proto, port, profileName, profileUser); savedAny = true; saveExpandedFor = null }) { Text("Save Profile") }
                         OutlinedButton(onClick = { saveExpandedFor = null }) { Text("Cancel") }

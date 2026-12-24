@@ -1,5 +1,6 @@
 package mano.algo.caster.ui
 
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -43,7 +44,7 @@ fun PinPad(prompt: String, error: String?, okLabel: String = "OK", scroll: Boole
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        Text(prompt, style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center)
+        Text(prompt, style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.height(18.dp)) {
             repeat(pin.length) { Box(Modifier.size(14.dp).background(MaterialTheme.colorScheme.primary, CircleShape)) }
         }
@@ -68,7 +69,7 @@ fun PinPad(prompt: String, error: String?, okLabel: String = "OK", scroll: Boole
                         modifier = Modifier.size(width = 76.dp, height = 56.dp),
                         shape = RoundedCornerShape(16.dp),
                         contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp),
-                    ) { Text(key, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Medium) }
+                    ) { Text(key, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis) }
                 }
             }
         }
@@ -92,7 +93,7 @@ fun LockScreen(attempt: (String) -> PinLock.Attempt, onUnlocked: () -> Unit) {
         verticalArrangement = Arrangement.Center,
     ) {
         Spacer(Modifier.height(48.dp))
-        Text("Caster is locked", style = MaterialTheme.typography.headlineMedium)
+        Text("Caster is locked", style = MaterialTheme.typography.headlineMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Spacer(Modifier.height(24.dp))
         PinPad("Enter your PIN", error) { pin ->
             when (val result = attempt(pin)) {
@@ -104,7 +105,7 @@ fun LockScreen(attempt: (String) -> PinLock.Attempt, onUnlocked: () -> Unit) {
         if (biometricReady) {
             Spacer(Modifier.height(16.dp))
             TextButton(onClick = { PinLock.authenticateBiometric(context, onSuccess = onUnlocked, onError = { error = it }) }) {
-                Text("Unlock with Fingerprint / Face")
+                Text("Unlock with Fingerprint / Face", maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
     }
@@ -119,7 +120,7 @@ fun SetPinDialog(title: String, onDone: (String) -> Unit, onDismiss: () -> Unit)
         onDismissRequest = onDismiss,
         confirmButton = {},
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
-        title = { Text(title) },
+        title = { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
         text = {
             PinPad(
                 prompt = if (first == null) "Choose a PIN of ${PinLock.MIN_LENGTH} to ${PinLock.MAX_LENGTH} digits" else "Type it once more",
@@ -150,7 +151,7 @@ fun VerifyPinDialog(title: String, attempt: (String) -> PinLock.Attempt, onOk: (
         onDismissRequest = onDismiss,
         confirmButton = {},
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
-        title = { Text(title) },
+        title = { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
         text = {
             PinPad("Enter the current PIN", error, scroll = true) { pin ->
                 when (val result = attempt(pin)) {

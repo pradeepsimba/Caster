@@ -275,6 +275,7 @@ fun PcTouchpadScreen(
                                     fontWeight = FontWeight.Bold,
                                     letterSpacing = 0.9.sp,
                                     color = Color.White,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis,
                                 )
                             }
                         }
@@ -308,6 +309,7 @@ fun PcTouchpadScreen(
                             "Wireless touchpad, keyboard & media deck over Wi-Fi PC App, Bluetooth, or USB Dongle.",
                             style = MaterialTheme.typography.bodySmall,
                             color = Color.White.copy(alpha = 0.86f),
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
@@ -331,6 +333,7 @@ fun PcTouchpadScreen(
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold,
                                 color = scheme.onPrimaryContainer,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis,
                             )
                             Text(
                                 "${req.name}${if (req.ip.isNotBlank()) " (${req.ip})" else ""} wants to connect.",
@@ -366,6 +369,7 @@ fun PcTouchpadScreen(
                 fontWeight = FontWeight.Bold,
                 letterSpacing = 1.2.sp,
                 color = scheme.primary,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
 
             // 1. Bluetooth HID Card
@@ -514,7 +518,7 @@ fun PcTouchpadScreen(
                                     if (st.runningDevices.size > 1) "${st.pcName} · ${st.runningDevices.size} running"
                                     else "${st.pcName} · Tap to open remote"
                             }
-                            Text(fileSub, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+                            Text(fileSub, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                     Row(
@@ -571,6 +575,7 @@ fun PcTouchpadScreen(
                                 fontWeight = FontWeight.Bold,
                                 letterSpacing = 0.8.sp,
                                 color = scheme.onSurfaceVariant,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis,
                             )
                             runningPcs.forEach { pc ->
                                 val isActive = pc.id == activePcId && wifiFileState is PcWifiFileBridge.State.Connected
@@ -611,6 +616,7 @@ fun PcTouchpadScreen(
                                                     pc.ip,
                                                     style = MaterialTheme.typography.labelSmall,
                                                     color = scheme.onSurfaceVariant,
+                                                    maxLines = 1, overflow = TextOverflow.Ellipsis,
                                                 )
                                             }
                                         }
@@ -657,14 +663,14 @@ fun PcTouchpadScreen(
                     ) {
                         Icon(PlugDongleIcon, contentDescription = null, tint = Indigo40, modifier = Modifier.size(20.dp))
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Wi-Fi USB Dongle", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                            Text("Wi-Fi USB Dongle", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             val dSub = when (val st = dongleState) {
                                 PcWifiDongleController.State.Unconfigured -> "ESP32-S3 / Pico W over Wi-Fi"
                                 PcWifiDongleController.State.Searching -> "Searching for dongles…"
                                 is PcWifiDongleController.State.Connected -> "${st.host} · Connected (Tap to open)"
                                 is PcWifiDongleController.State.Error -> st.message
                             }
-                            Text(dSub, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+                            Text(dSub, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                     if (dongleDevices.isNotEmpty()) {
@@ -675,6 +681,7 @@ fun PcTouchpadScreen(
                                 fontWeight = FontWeight.Bold,
                                 letterSpacing = 0.8.sp,
                                 color = scheme.onSurfaceVariant,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis,
                             )
                             dongleDevices.forEach { dev ->
                                 val isActive = activeDongle != null && activeDongle.host == dev.host && activeDongle.port == dev.port
@@ -717,6 +724,7 @@ fun PcTouchpadScreen(
                                                     dev.address,
                                                     style = MaterialTheme.typography.labelSmall,
                                                     color = scheme.onSurfaceVariant,
+                                                    maxLines = 1, overflow = TextOverflow.Ellipsis,
                                                 )
                                             }
                                         }
@@ -729,6 +737,7 @@ fun PcTouchpadScreen(
                                             style = MaterialTheme.typography.labelSmall,
                                             fontWeight = FontWeight.SemiBold,
                                             color = if (isActive) LiveGreen else scheme.primary,
+                                            maxLines = 1, overflow = TextOverflow.Ellipsis,
                                         )
                                     }
                                 }
@@ -1267,6 +1276,7 @@ fun PcTouchpadScreen(
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.Medium,
                                     color = scheme.onSurfaceVariant.copy(alpha = 0.7f),
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis,
                                 )
                             }
                         }
@@ -1347,6 +1357,7 @@ fun PcTouchpadScreen(
                             if (touchpadOpen) "1-finger move · 2-finger scroll · 3-finger nav" else "Tap to open trackpad & mouse buttons",
                             style = MaterialTheme.typography.labelSmall,
                             color = scheme.onSurfaceVariant,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
                         )
                     }
                     Row(
@@ -1366,6 +1377,7 @@ fun PcTouchpadScreen(
                                     fontWeight = FontWeight.SemiBold,
                                     color = scheme.onSurfaceVariant,
                                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis,
                                 )
                             }
                         }
@@ -1436,7 +1448,7 @@ fun PcTouchpadScreen(
                     textToType = if (next.length > 80) next.takeLast(40) else next
                 },
                 enabled = isConnected,
-                placeholder = { Text(if (isConnected) "Type live to PC…" else "Connect to type…") },
+                placeholder = { Text(if (isConnected) "Type live to PC…" else "Connect to type…", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                 keyboardActions = KeyboardActions(
@@ -1598,7 +1610,7 @@ fun PcTouchpadScreen(
         val code = remember { PcWifiFileBridge.pairCode(context) }
         AlertDialog(
             onDismissRequest = { showPairCodeDialog = false },
-            title = { Text("Link PC Desktop App") },
+            title = { Text("Link PC Desktop App", maxLines = 1, overflow = TextOverflow.Ellipsis) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
@@ -1654,12 +1666,12 @@ fun PcTouchpadScreen(
     if (showDongleIpDialog) {
         AlertDialog(
             onDismissRequest = { showDongleIpDialog = false },
-            title = { Text("Wi-Fi USB Dongle") },
+            title = { Text("Wi-Fi USB Dongle", maxLines = 1, overflow = TextOverflow.Ellipsis) },
             text = {
                 OutlinedTextField(
                     value = dongleIpInput,
                     onValueChange = { dongleIpInput = it },
-                    placeholder = { Text("192.168.1.50 or dongle.local") },
+                    placeholder = { Text("192.168.1.50 or dongle.local", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     singleLine = true,
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.fillMaxWidth(),
@@ -1699,6 +1711,7 @@ private fun BtDeviceRow(
                 fontWeight = FontWeight.Bold,
                 letterSpacing = 0.8.sp,
                 color = scheme.onSurfaceVariant,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
             paired.forEach { dev ->
                 val isActive = dev.address == activeAddress
@@ -1733,6 +1746,7 @@ private fun BtDeviceRow(
                                 dev.address,
                                 style = MaterialTheme.typography.labelSmall,
                                 color = scheme.onSurfaceVariant,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis,
                             )
                         }
                         Text(
@@ -1740,13 +1754,14 @@ private fun BtDeviceRow(
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.SemiBold,
                             color = if (isActive) LiveGreen else scheme.primary,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
             }
         }
         OutlinedButton(onClick = onPairNew, shape = RoundedCornerShape(12.dp)) {
-            Text(if (paired.isEmpty()) "Pair PC" else "+ Pair Another PC")
+            Text(if (paired.isEmpty()) "Pair PC" else "+ Pair Another PC", maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }
@@ -1766,7 +1781,7 @@ private fun PadActionButton(
         modifier = modifier.height(46.dp),
     ) {
         Box(contentAlignment = Alignment.Center) {
-            Text(label, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+            Text(label, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }

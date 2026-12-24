@@ -129,7 +129,7 @@ fun VncScreen(
                     if (state is VncSession.State.Connected) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             Box(Modifier.size(7.dp).background(LiveGreen, RoundedCornerShape(50)))
-                            Text("${state.width}×${state.height} · RFB", color = Color(0xFF9CA3AF), fontSize = 11.sp)
+                            Text("${state.width}×${state.height} · RFB", color = Color(0xFF9CA3AF), fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }
@@ -141,7 +141,7 @@ fun VncScreen(
                 FilterChip(
                     selected = pointerMode,
                     onClick = { pointerMode = !pointerMode },
-                    label = { Text(if (pointerMode) "Trackpad" else "Touch", fontSize = 11.sp) },
+                    label = { Text(if (pointerMode) "Trackpad" else "Touch", fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     colors = FilterChipDefaults.filterChipColors(
                         selectedContainerColor = VncViolet.copy(alpha = 0.25f),
                         selectedLabelColor = Color.White,
@@ -177,7 +177,7 @@ fun VncScreen(
                 is VncSession.State.Connecting -> {
                     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         CircularProgressIndicator(color = VncViolet)
-                        Text("Connecting to ${state.profile.host}:${state.profile.port}…", color = Color(0xFFD1D5DB))
+                        Text("Connecting to ${state.profile.host}:${state.profile.port}…", color = Color(0xFFD1D5DB), maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
                 is VncSession.State.Error -> {
@@ -367,6 +367,6 @@ private fun VncKeyPill(label: String, onClick: () -> Unit) {
         color = Color(0xFF232836),
         contentColor = Color.White,
     ) {
-        Text(label, fontSize = 12.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp))
+        Text(label, fontSize = 12.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }

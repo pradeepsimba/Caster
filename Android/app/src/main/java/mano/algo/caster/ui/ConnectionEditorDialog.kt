@@ -1,5 +1,6 @@
 package mano.algo.caster.ui
 
+import androidx.compose.ui.text.style.TextOverflow
 import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -93,7 +94,7 @@ internal fun ConnectionEditorDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(if (initial == null) "New ${protocol.name} Connection" else "Edit ${protocol.name} Connection") },
+        title = { Text(if (initial == null) "New ${protocol.name} Connection" else "Edit ${protocol.name} Connection", maxLines = 1, overflow = TextOverflow.Ellipsis) },
         text = {
             Column(
                 modifier = Modifier
@@ -104,8 +105,8 @@ internal fun ConnectionEditorDialog(
                 OutlinedTextField(
                     value = host,
                     onValueChange = { host = it.trim() },
-                    label = { Text("Server / PC IP or Hostname") },
-                    placeholder = { Text(if (protocol == RemoteProtocol.RDP) "192.168.1.50" else "ec2-xx.compute.amazonaws.com") },
+                    label = { Text("Server / PC IP or Hostname", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    placeholder = { Text(if (protocol == RemoteProtocol.RDP) "192.168.1.50" else "ec2-xx.compute.amazonaws.com", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -113,7 +114,7 @@ internal fun ConnectionEditorDialog(
                 OutlinedTextField(
                     value = username,
                     onValueChange = { username = it },
-                    label = { Text(if (protocol == RemoteProtocol.SSH) "Username (e.g. ubuntu, ec2-user)" else "Username") },
+                    label = { Text(if (protocol == RemoteProtocol.SSH) "Username (e.g. ubuntu, ec2-user)" else "Username", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -126,7 +127,7 @@ internal fun ConnectionEditorDialog(
                                 onClick = { authMethod = m },
                                 shape = SegmentedButtonDefaults.itemShape(idx, AuthMethod.entries.size),
                             ) {
-                                Text(if (m == AuthMethod.PASSWORD) "Password" else ".pem Key")
+                                Text(if (m == AuthMethod.PASSWORD) "Password" else ".pem Key", maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
                     }
@@ -148,7 +149,7 @@ internal fun ConnectionEditorDialog(
                         onClick = { pemPicker.launch(arrayOf("*/*")) },
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Text(if (privateKeyPem.isBlank()) "Import .pem Key File" else ".pem Key Loaded (Tap to replace)")
+                        Text(if (privateKeyPem.isBlank()) "Import .pem Key File" else ".pem Key Loaded (Tap to replace)", maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                         OutlinedButton(
@@ -167,7 +168,7 @@ internal fun ConnectionEditorDialog(
                             },
                             enabled = !keyBusy,
                             modifier = Modifier.weight(1f),
-                        ) { Text(if (keyBusy) "Generating…" else "Generate Key") }
+                        ) { Text(if (keyBusy) "Generating…" else "Generate Key", maxLines = 1, overflow = TextOverflow.Ellipsis) }
                         if (privateKeyPem.isNotBlank()) {
                             OutlinedButton(
                                 onClick = {

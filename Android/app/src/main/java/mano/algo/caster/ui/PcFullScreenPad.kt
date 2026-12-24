@@ -1,5 +1,6 @@
 package mano.algo.caster.ui
 
+import androidx.compose.ui.text.style.TextOverflow
 import android.content.Context
 import android.text.InputType
 import android.view.KeyEvent
@@ -146,7 +147,7 @@ internal fun PcFullScreenPad(
 
 @Composable
 private fun BarButton(label: String, onClick: () -> Unit) {
-    TextButton(onClick = onClick) { Text(label, color = Color.White) }
+    TextButton(onClick = onClick) { Text(label, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis) }
 }
 
 /** Takes what the phone's keyboard types and sends it to the PC. */

@@ -123,6 +123,7 @@ fun PcToolsCard(
                     if (isConnected) "Control and look after the computer" else "Connect to a computer to use these",
                     style = MaterialTheme.typography.labelSmall,
                     color = scheme.onSurfaceVariant,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
             }
 
@@ -162,7 +163,7 @@ fun PcToolsCard(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     TILT_LEVELS.forEachIndexed { i, (label, _) ->
-                        FilterChip(selected = tiltLevel == i, onClick = { tiltLevel = i }, label = { Text(label) })
+                        FilterChip(selected = tiltLevel == i, onClick = { tiltLevel = i }, label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) })
                     }
                     Spacer(Modifier.weight(1f))
                     TextButton(onClick = { recenterTick++ }) { Text("Recenter") }
@@ -180,6 +181,7 @@ fun PcToolsCard(
                     if (liveOn) "Showing the PC's camera in the live view." else "Turn on Live View (the screen icon at the top) to see the PC's camera.",
                     style = MaterialTheme.typography.labelSmall,
                     color = scheme.onSurfaceVariant,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
             }
 
@@ -235,6 +237,7 @@ fun PcToolsCard(
                     "The game controller needs the latest Caster PC app.",
                     style = MaterialTheme.typography.labelSmall,
                     color = scheme.onSurfaceVariant,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
             }
         }
@@ -355,7 +358,7 @@ private fun TaskManagerDialog(onDismiss: () -> Unit) {
                 SearchField(query, "Search programs") { query = it }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     TaskSort.entries.forEach { s ->
-                        FilterChip(selected = sort == s, onClick = { sort = s }, label = { Text(s.label) })
+                        FilterChip(selected = sort == s, onClick = { sort = s }, label = { Text(s.label, maxLines = 1, overflow = TextOverflow.Ellipsis) })
                     }
                 }
                 if (procs.isEmpty()) Waiting("Reading the running programs…")
@@ -389,7 +392,7 @@ private fun TaskManagerDialog(onDismiss: () -> Unit) {
     toKill?.let { p ->
         AlertDialog(
             onDismissRequest = { toKill = null },
-            title = { Text("Close ${p.name}?") },
+            title = { Text("Close ${p.name}?", maxLines = 1, overflow = TextOverflow.Ellipsis) },
             text = { Text("The PC will force-close this program (PID ${p.pid}). Unsaved work in it is lost.") },
             confirmButton = {
                 TextButton(onClick = { PcTools.killOnPc(p.pid); toKill = null }) {
@@ -415,7 +418,7 @@ private fun AppsDialog(onDismiss: () -> Unit) {
     AlertDialog(
         onDismissRequest = onDismiss,
         icon = { Icon(DeckIcons.overview, contentDescription = null) },
-        title = { Text("Start an app on the PC") },
+        title = { Text("Start an app on the PC", maxLines = 1, overflow = TextOverflow.Ellipsis) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 SearchField(query, "Search apps") { query = it }
@@ -426,6 +429,7 @@ private fun AppsDialog(onDismiss: () -> Unit) {
                         "${shown.size} apps · tap to start",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
                 }
                 LazyColumn(modifier = Modifier.heightIn(max = 360.dp)) {
@@ -458,7 +462,7 @@ private fun SearchField(query: String, label: String, onChange: (String) -> Unit
         value = query,
         onValueChange = onChange,
         singleLine = true,
-        placeholder = { Text(label) },
+        placeholder = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
         leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
         trailingIcon = if (query.isEmpty()) {
             null
@@ -474,7 +478,7 @@ private fun SearchField(query: String, label: String, onChange: (String) -> Unit
 private fun Waiting(text: String) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-        Text(text, style = MaterialTheme.typography.bodySmall)
+        Text(text, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -489,6 +493,7 @@ private fun Initial(name: String) {
             name.firstOrNull()?.uppercase() ?: "?",
             style = MaterialTheme.typography.labelLarge,
             color = MaterialTheme.colorScheme.onSecondaryContainer,
+            maxLines = 1, overflow = TextOverflow.Ellipsis,
         )
     }
 }
@@ -530,9 +535,9 @@ fun PcInputBar(pcApp: Boolean, isConnected: Boolean, liveField: @Composable () -
                 singleLine = true,
                 enabled = isConnected,
                 isError = badLink,
-                placeholder = { Text(if (isCommand) "Command to run on the PC" else "https://… to open on the PC") },
+                placeholder = { Text(if (isCommand) "Command to run on the PC" else "https://… to open on the PC", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 supportingText = if (badLink) {
-                    { Text("Only http:// and https:// links can be opened.") }
+                    { Text("Only http:// and https:// links can be opened.", maxLines = 1, overflow = TextOverflow.Ellipsis) }
                 } else {
                     null
                 },
@@ -553,7 +558,7 @@ fun PcInputBar(pcApp: Boolean, isConnected: Boolean, liveField: @Composable () -
             ) {
                 Icon(if (isCommand) DeckIcons.terminal else DeckIcons.link, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
-                Text(if (isCommand) "Run on PC" else "Open on PC")
+                Text(if (isCommand) "Run on PC" else "Open on PC", maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
 
@@ -581,6 +586,7 @@ fun PcInputBar(pcApp: Boolean, isConnected: Boolean, liveField: @Composable () -
                 "Runs once and shows what it prints (30 s limit). The PC app must have \"Allow the phone to run commands\" switched on.",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
             if (log.isNotEmpty()) {
                 TextButton(onClick = { PcTools.clearRunLog() }) { Text("Clear output") }

@@ -27,6 +27,48 @@ final class LinuxSystemControl extends UnixSystemControl {
         return true;
     }
 
+    /** Java's Robot has no key for Super on Linux (it silently presses nothing), so xdotool does these. */
+    @Override
+    public boolean superShortcut(String combo) {
+        if (Cmd.runOk("xdotool", "key", combo)) {
+            return true;
+        }
+        System.out.println("Caster: install xdotool for shortcuts that use the Super key (sudo apt install xdotool)");
+        return false;
+    }
+
+    private static final java.util.regex.Pattern PLAYER =
+            java.util.regex.Pattern.compile("org\\.mpris\\.MediaPlayer2\\.[A-Za-z0-9_.-]+");
+
+    /**
+     * Talks to the media player itself (MPRIS over D-Bus), which works on Wayland where faked media keys often do
+     * not: the one that is playing, else the first. False if no player is running or it did not answer.
+     */
+    private static boolean mpris(String method) {
+        String names = Cmd.output("gdbus", "call", "--session", "--dest", "org.freedesktop.DBus",
+                "--object-path", "/org/freedesktop/DBus", "--method", "org.freedesktop.DBus.ListNames");
+        if (names == null) {
+            return false;
+        }
+        String chosen = null;
+        var found = PLAYER.matcher(names);
+        while (found.find()) {
+            String player = found.group();
+            String status = Cmd.output("gdbus", "call", "--session", "--dest", player, "--object-path",
+                    "/org/mpris/MediaPlayer2", "--method", "org.freedesktop.DBus.Properties.Get",
+                    "org.mpris.MediaPlayer2.Player", "PlaybackStatus");
+            if (status != null && status.contains("Playing")) {
+                chosen = player;
+                break;
+            }
+            if (chosen == null) {
+                chosen = player;
+            }
+        }
+        return chosen != null && Cmd.runOk("gdbus", "call", "--session", "--dest", chosen, "--object-path",
+                "/org/mpris/MediaPlayer2", "--method", "org.mpris.MediaPlayer2.Player." + method);
+    }
+
     @Override
     public void shutdown() {
         async(() -> {
@@ -166,6 +208,9 @@ final class LinuxSystemControl extends UnixSystemControl {
             if (tryNative(() -> nativecodes.keys("PrevSong"))) {
                 return; // libpsfe did it
             }
+            if (mpris("Previous")) {
+                return;
+            }
             Cmd.firstOk("previous track",
                     Cmd.of("playerctl", "previous"),
                     Cmd.of("xdotool", "key", "XF86AudioPrev"));
@@ -178,6 +223,9 @@ final class LinuxSystemControl extends UnixSystemControl {
             if (tryNative(() -> nativecodes.keys("PauseSong"))) {
                 return; // libpsfe did it
             }
+            if (mpris("PlayPause")) {
+                return;
+            }
             Cmd.firstOk("play/pause",
                     Cmd.of("playerctl", "play-pause"),
                     Cmd.of("xdotool", "key", "XF86AudioPlay"));
@@ -189,6 +237,9 @@ final class LinuxSystemControl extends UnixSystemControl {
         async(() -> {
             if (tryNative(() -> nativecodes.keys("NextSong"))) {
                 return; // libpsfe did it
+            }
+            if (mpris("Next")) {
+                return;
             }
             Cmd.firstOk("next track",
                     Cmd.of("playerctl", "next"),

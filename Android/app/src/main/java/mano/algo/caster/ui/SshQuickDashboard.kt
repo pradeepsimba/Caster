@@ -220,6 +220,7 @@ fun ServerDashboardPane(modifier: Modifier = Modifier) {
                             color = if (isSelected) accent else Color.White,
                             fontSize = 12.sp,
                             fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
@@ -243,11 +244,13 @@ fun ServerDashboardPane(modifier: Modifier = Modifier) {
                         color = Color.White,
                         fontSize = 14.sp,
                         fontWeight = FontWeight.SemiBold,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
                     Text(
                         text = active.description,
                         color = QuickMuted,
                         fontSize = 11.sp,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
                 }
                 if (active != QuickPreset.DEPLOY) {
@@ -267,6 +270,7 @@ fun ServerDashboardPane(modifier: Modifier = Modifier) {
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Medium,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                maxLines = 1, overflow = TextOverflow.Ellipsis,
                             )
                         }
                         IconButton(
@@ -310,6 +314,7 @@ fun ServerDashboardPane(modifier: Modifier = Modifier) {
                                 text = "Fetching ${active?.label ?: "data"}…",
                                 color = QuickMuted,
                                 fontSize = 13.sp,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis,
                             )
                         }
                     }
@@ -330,12 +335,14 @@ fun ServerDashboardPane(modifier: Modifier = Modifier) {
                                     color = Color.White,
                                     fontSize = 15.sp,
                                     fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis,
                                 )
                                 Text(
                                     text = "Inspect server health, manage Docker, or deploy projects without interrupting your terminal.",
                                     color = QuickMuted,
                                     fontSize = 12.sp,
                                     lineHeight = 17.sp,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis,
                                 )
                             }
                         }
@@ -481,6 +488,7 @@ private fun QuickErrorCard(message: String) {
                 color = QuickText,
                 fontSize = 12.sp,
                 lineHeight = 17.sp,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
         }
     }
@@ -499,6 +507,7 @@ private fun StatusBadge(text: String, color: Color) {
             fontSize = 10.sp,
             fontWeight = FontWeight.SemiBold,
             modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+            maxLines = 1, overflow = TextOverflow.Ellipsis,
         )
     }
 }
@@ -511,7 +520,7 @@ private fun KeyValueRow(label: String, value: String) {
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(text = label, color = QuickMuted, fontSize = 12.sp)
+        Text(text = label, color = QuickMuted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Spacer(Modifier.width(12.dp))
         Text(
             text = value,
@@ -649,7 +658,7 @@ private fun SystemInfoContent(
                                 }
                             }
                             cacheMessage?.let { msg ->
-                                Text(text = msg, color = Color(0xFF22C55E), fontSize = 11.sp)
+                                Text(text = msg, color = Color(0xFF22C55E), fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                             cacheError?.let { err ->
                                 Text(text = err, color = Color(0xFFF59E0B), fontSize = 11.sp)
@@ -791,7 +800,7 @@ private fun DiskSpaceContent(
             containerColor = QuickCardBg,
             titleContentColor = Color.White,
             textContentColor = QuickText,
-            title = { Text(action.confirmTitle) },
+            title = { Text(action.confirmTitle, maxLines = 1, overflow = TextOverflow.Ellipsis) },
             text = { Text(action.confirmMessage, fontSize = 13.sp) },
             confirmButton = {
                 TextButton(
@@ -863,7 +872,7 @@ private fun DiskSpaceContent(
             titleContentColor = Color.White,
             textContentColor = QuickText,
             title = {
-                Text("Browse Folder or File", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                Text("Browse Folder or File", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1026,6 +1035,7 @@ private fun DiskSpaceContent(
                             color = QuickAccent,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
                         )
                         if (checkingPath) {
                             CircularProgressIndicator(
@@ -1052,6 +1062,7 @@ private fun DiskSpaceContent(
                         fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.padding(top = 4.dp),
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -1114,6 +1125,7 @@ private fun DiskSpaceContent(
                                                 text = if (res.isDirectory) "Selected Folder" else "Selected File",
                                                 color = QuickMuted,
                                                 fontSize = 10.sp,
+                                                maxLines = 1, overflow = TextOverflow.Ellipsis,
                                             )
                                         }
                                         Spacer(Modifier.width(8.dp))
@@ -1182,6 +1194,7 @@ private fun DiskSpaceContent(
                     fontSize = 11.sp,
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.padding(top = 4.dp, start = 2.dp),
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
             }
             items(physical, key = { "${it.filesystem}:${it.mountPoint}" }) { disk ->
@@ -1195,6 +1208,7 @@ private fun DiskSpaceContent(
                         fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.padding(top = 6.dp, start = 2.dp),
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
                 }
                 items(virtual, key = { "${it.filesystem}:${it.mountPoint}" }) { disk ->
@@ -1246,9 +1260,9 @@ private fun DiskItemCard(disk: QuickDiskEntry) {
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Text("Used: ${formatKb(disk.usedKb)}", color = QuickText, fontSize = 11.sp)
-                Text("Avail: ${formatKb(disk.availKb)}", color = QuickMuted, fontSize = 11.sp)
-                Text("Total: ${formatKb(disk.totalKb)}", color = QuickMuted, fontSize = 11.sp)
+                Text("Used: ${formatKb(disk.usedKb)}", color = QuickText, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("Avail: ${formatKb(disk.availKb)}", color = QuickMuted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("Total: ${formatKb(disk.totalKb)}", color = QuickMuted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
     }
@@ -1362,7 +1376,7 @@ private fun DockerContent(
             containerColor = QuickCardBg,
             titleContentColor = Color.White,
             textContentColor = QuickText,
-            title = { Text("Remove container?") },
+            title = { Text("Remove container?", maxLines = 1, overflow = TextOverflow.Ellipsis) },
             text = {
                 Text(
                     text = "This will force-remove \"$target\" (`docker rm -f`). Any unsaved container data will be lost.",
@@ -1501,6 +1515,7 @@ private fun DockerContent(
                                                 color = if (selected) chipColor else QuickMuted,
                                                 fontSize = 11.sp,
                                                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                                maxLines = 1, overflow = TextOverflow.Ellipsis,
                                             )
                                         }
                                         if (idx < filterItems.lastIndex) {
@@ -1589,7 +1604,7 @@ private fun DockerContent(
             is QuickDockerResult.Containers -> {
                 if (containers.isEmpty()) {
                     QuickCard {
-                        Text("No Docker containers found.", color = QuickMuted, fontSize = 12.sp)
+                        Text("No Docker containers found.", color = QuickMuted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 } else {
                     LazyColumn(
@@ -1604,7 +1619,7 @@ private fun DockerContent(
                         if (filteredContainers.isEmpty()) {
                             item {
                                 QuickCard {
-                                    Text("No matching containers.", color = QuickMuted, fontSize = 12.sp)
+                                    Text("No matching containers.", color = QuickMuted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                             }
                         }
@@ -1843,6 +1858,7 @@ private fun DockerContainerCard(
                                                     text = k,
                                                     color = QuickMuted,
                                                     fontSize = 10.sp,
+                                                    maxLines = 1, overflow = TextOverflow.Ellipsis,
                                                 )
                                                 Text(
                                                     text = v,
@@ -1989,6 +2005,7 @@ private fun DockerTopProcessesPanel(processes: List<QuickDockerProcess>) {
                             fontSize = 9.sp,
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
                         )
                     }
                     Text(
@@ -2468,7 +2485,7 @@ private fun DeployContent(
                     OutlinedTextField(
                         value = searchQuery,
                         onValueChange = { searchQuery = it },
-                        placeholder = { Text("Filter .sh scripts…", fontSize = 12.sp, color = QuickMuted) },
+                        placeholder = { Text("Filter .sh scripts…", fontSize = 12.sp, color = QuickMuted, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         leadingIcon = {
                             Icon(
                                 imageVector = Icons.Default.Search,
@@ -2520,6 +2537,7 @@ private fun DeployContent(
                             fontSize = 13.sp,
                             fontWeight = FontWeight.SemiBold,
                             modifier = Modifier.padding(vertical = 10.dp, horizontal = 14.dp),
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
                         )
                     }
                 } else if (lastCommand != null && activeLabel != null && activePath != null) {
@@ -2590,7 +2608,7 @@ private fun DeployContent(
                                 modifier = Modifier.size(26.dp),
                             )
                             Spacer(Modifier.height(10.dp))
-                            Text("Scanning .sh scripts…", color = QuickMuted, fontSize = 13.sp)
+                            Text("Scanning .sh scripts…", color = QuickMuted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }
@@ -2607,6 +2625,7 @@ private fun DeployContent(
                             },
                             color = QuickMuted,
                             fontSize = 12.sp,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
@@ -2848,6 +2867,7 @@ private fun DeployContent(
                                         fontSize = 10.sp,
                                         fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
                                         modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                        maxLines = 1, overflow = TextOverflow.Ellipsis,
                                     )
                                 }
                             }
@@ -2872,6 +2892,7 @@ private fun DeployContent(
                             text = "${activeLabel ?: "Deploy"} completed in ${formatDuration(elapsedSec)}.",
                             color = Color(0xFF86EFAC),
                             fontSize = 12.sp,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
                         )
                     } else if (errorDetail != null) {
                         Text(
@@ -2949,7 +2970,7 @@ private fun DeployContent(
             containerColor = QuickCardBg,
             titleContentColor = Color.White,
             textContentColor = QuickText,
-            title = { Text("Run $scriptName?") },
+            title = { Text("Run $scriptName?", maxLines = 1, overflow = TextOverflow.Ellipsis) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
@@ -3033,9 +3054,9 @@ private fun TopCpuContent(raw: String) {
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         Text("PID ${proc.pid}", color = QuickMuted, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
-                        Text("User: ${proc.user}", color = QuickMuted, fontSize = 11.sp)
+                        Text("User: ${proc.user}", color = QuickMuted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         if (proc.rssKb > 0) {
-                            Text("RSS: ${formatKb(proc.rssKb)}", color = QuickMuted, fontSize = 11.sp)
+                            Text("RSS: ${formatKb(proc.rssKb)}", color = QuickMuted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                     Text(
@@ -3116,7 +3137,7 @@ private fun PortsContent(raw: String) {
                     ) {
                         StatusBadge(entry.protocol, protoColor)
                         if (entry.state.isNotBlank()) {
-                            Text(entry.state, color = QuickMuted, fontSize = 10.sp)
+                            Text(entry.state, color = QuickMuted, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }

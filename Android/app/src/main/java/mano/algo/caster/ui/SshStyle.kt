@@ -1,5 +1,6 @@
 package mano.algo.caster.ui
 
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -137,10 +138,11 @@ internal fun SshStyledCard(
                         fontWeight = FontWeight.Bold,
                         color = badgeColor,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
                 }
-                Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = SshStyle.TextPrimary)
-                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = SshStyle.TextMuted)
+                Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = SshStyle.TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = SshStyle.TextMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             content()
         }

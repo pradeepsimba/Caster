@@ -290,6 +290,7 @@ fun HomeScreen(
                                     fontWeight = FontWeight.Bold,
                                     letterSpacing = 0.8.sp,
                                     color = pillTextColor,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis,
                                 )
                             }
                         }
@@ -310,6 +311,7 @@ fun HomeScreen(
                                     fontWeight = FontWeight.SemiBold,
                                     color = Color.White.copy(alpha = 0.92f),
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis,
                                 )
                             }
                         }
@@ -410,7 +412,7 @@ fun HomeScreen(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .height(40.dp),
-                                ) { Text("Starting… Cancel") }
+                                ) { Text("Starting… Cancel", maxLines = 1, overflow = TextOverflow.Ellipsis) }
                             }
                         }
                     }
@@ -570,6 +572,7 @@ private fun LiveMirrorCard(
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = if (screenActive || cameraRunning) LiveGreen else MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
                 }
                 IconButton(onClick = onClose) {
@@ -621,7 +624,7 @@ private fun LiveMirrorCard(
                         modifier = Modifier.weight(1f),
                         shape = RoundedCornerShape(12.dp),
                     ) {
-                        Text(if (castState.device != null && !castState.connecting) "Cast Live" else "Pick Chromecast")
+                        Text(if (castState.device != null && !castState.connecting) "Cast Live" else "Pick Chromecast", maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     if (tvState is TvRemote.State.Connected) {
                         OutlinedButton(
@@ -708,6 +711,7 @@ private fun QuickHubGrid(
                         "Received Uploads",
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.SemiBold,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
                     Text(
                         if (uploads.isEmpty()) "Files sent from paired browsers appear here"
@@ -729,6 +733,7 @@ private fun QuickHubGrid(
                             fontWeight = FontWeight.Bold,
                             color = Indigo40,
                             modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
@@ -741,7 +746,7 @@ private fun QuickHubGrid(
         val scope = rememberCoroutineScope()
         AlertDialog(
             onDismissRequest = { showUploadsDialog = false },
-            title = { Text("Received uploads") },
+            title = { Text("Received uploads", maxLines = 1, overflow = TextOverflow.Ellipsis) },
             text = {
                 Column(
                     modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp).verticalScroll(rememberScrollState()),
@@ -851,6 +856,7 @@ private fun UploadListRow(
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
@@ -929,6 +935,7 @@ private fun HomeSectionLabel(text: String) {
         letterSpacing = 1.2.sp,
         color = MaterialTheme.colorScheme.primary,
         modifier = Modifier.padding(top = 2.dp),
+        maxLines = 1, overflow = TextOverflow.Ellipsis,
     )
 }
 

@@ -9,6 +9,57 @@ final class Hid {
     /** Modifier bits of the phone's {@code k:} command. */
     static final int CTRL = 1, SHIFT = 2, ALT = 4, META = 8;
 
+    /** The shortcut in xdotool's words ({@code ctrl+super+d}), or null for a key it is not needed for. */
+    static String xdotoolCombo(int mods, int usage) {
+        String key = null;
+        if (usage >= 0x04 && usage <= 0x1D) {
+            key = String.valueOf((char) ('a' + usage - 0x04));
+        } else if (usage >= 0x1E && usage <= 0x27) {
+            key = String.valueOf("1234567890".charAt(usage - 0x1E));
+        } else if (usage >= 0x3A && usage <= 0x45) {
+            key = "F" + (usage - 0x3A + 1);
+        } else if (usage != 0) {
+            key = switch (usage) {
+                case 0x28 -> "Return";
+                case 0x29 -> "Escape";
+                case 0x2A -> "BackSpace";
+                case 0x2B -> "Tab";
+                case 0x2C -> "space";
+                case 0x37 -> "period";
+                case 0x4A -> "Home";
+                case 0x4B -> "Page_Up";
+                case 0x4C -> "Delete";
+                case 0x4D -> "End";
+                case 0x4E -> "Page_Down";
+                case 0x4F -> "Right";
+                case 0x50 -> "Left";
+                case 0x51 -> "Down";
+                case 0x52 -> "Up";
+                default -> null;
+            };
+            if (key == null) {
+                return null;
+            }
+        }
+        StringBuilder combo = new StringBuilder();
+        if ((mods & CTRL) != 0) {
+            combo.append("ctrl+");
+        }
+        if ((mods & SHIFT) != 0) {
+            combo.append("shift+");
+        }
+        if ((mods & ALT) != 0) {
+            combo.append("alt+");
+        }
+        if ((mods & META) != 0) {
+            combo.append("super+");
+        }
+        if (key != null) {
+            return combo.append(key).toString();
+        }
+        return combo.isEmpty() ? null : combo.substring(0, combo.length() - 1); // modifiers alone
+    }
+
     /** The {@link KeyEvent} VK_ code for a HID usage, or -1 if this key is not supported. */
     static int toVirtualKey(int usage) {
         if (usage >= 0x04 && usage <= 0x1D) {

@@ -97,6 +97,7 @@ fun YourScreensSection(
                 "Screens you connect will be listed here.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
         }
         return
@@ -183,6 +184,7 @@ private fun ScreenRow(
                         style = MaterialTheme.typography.bodySmall,
                         color = if (live.isNotEmpty()) LiveGreen else scheme.onSurfaceVariant,
                         fontWeight = FontWeight.Medium,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
                     val endsAt = live.maxOfOrNull { it.expiresAt } ?: 0L
                     if (endsAt > now) {
@@ -206,7 +208,7 @@ private fun ScreenRow(
             }
             Column(horizontalAlignment = Alignment.End) {
                 if (live.isNotEmpty()) TextButton(onClick = onDisconnect) { Text("Disconnect") }
-                TextButton(onClick = onLimit) { Text(if (limitedCount == null) "Limit" else "Limited · $limitedCount") }
+                TextButton(onClick = onLimit) { Text(if (limitedCount == null) "Limit" else "Limited · $limitedCount", maxLines = 1, overflow = TextOverflow.Ellipsis) }
             }
         }
     }
@@ -443,7 +445,7 @@ private fun MediaShareCard(
     CasterCard(high = false) {
         Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(
                     when {
                         !hasStorageAccess -> accessOff
@@ -453,9 +455,10 @@ private fun MediaShareCard(
                     },
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
                 if (kind == MediaKind.VIDEO && !hasStorageAccess) {
-                    TextButton(onClick = onAllowAccess) { Text("Allow video access") }
+                    TextButton(onClick = onAllowAccess) { Text("Allow video access", maxLines = 1, overflow = TextOverflow.Ellipsis) }
                 }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -495,6 +498,7 @@ private fun MediaShareCard(
                             style = MaterialTheme.typography.labelLarge,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.weight(1f),
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
                         )
                         TextButton(onClick = { showFolders = true }) { Text("Change") }
                     }
@@ -509,11 +513,11 @@ private fun MediaShareCard(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
                                 Text(folder.name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                                Text("${folder.count} $itemNoun", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text("${folder.count} $itemNoun", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
                     }
-                    Text(autoHint, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(autoHint, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 ShareMode.ALL -> Unit
             }
@@ -534,7 +538,7 @@ private fun FoldersDialog(
     val pickedSet = remember(picked) { picked.toSet() }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(title) },
+        title = { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
         text = {
             if (folders == null) {
                 Text("Looking for folders…", style = MaterialTheme.typography.bodyMedium)
@@ -555,7 +559,7 @@ private fun FoldersDialog(
                             Checkbox(checked = on, onCheckedChange = null)
                             Column(modifier = Modifier.padding(start = 12.dp)) {
                                 Text(folder.name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text("${folder.count} items", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text("${folder.count} items", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
                     }
@@ -563,7 +567,7 @@ private fun FoldersDialog(
             }
         },
         // Unticking every folder is allowed: then no folder is shared.
-        confirmButton = { TextButton(onClick = { onSave(pickedSet) }) { Text(if (pickedSet.isEmpty()) "Share none" else "Share ${pickedSet.size}") } },
+        confirmButton = { TextButton(onClick = { onSave(pickedSet) }) { Text(if (pickedSet.isEmpty()) "Share none" else "Share ${pickedSet.size}", maxLines = 1, overflow = TextOverflow.Ellipsis) } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
 }
@@ -612,11 +616,12 @@ private fun ChosenMediaList(
                 style = MaterialTheme.typography.labelLarge,
                 color = scheme.onSurfaceVariant,
                 modifier = Modifier.weight(1f),
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
-            TextButton(onClick = onAdd) { Text(if (ids.isEmpty()) addLabel else "Add more") }
+            TextButton(onClick = onAdd) { Text(if (ids.isEmpty()) addLabel else "Add more", maxLines = 1, overflow = TextOverflow.Ellipsis) }
         }
         if (kind == MediaKind.VIDEO && ids.isNotEmpty()) {
-            Text("Tap a video to play it on the connected Chromecast.", style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+            Text("Tap a video to play it on the connected Chromecast.", style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         val shown = if (expanded) list else list.take(CHOSEN_SHOWN)
         shown.forEach { item ->
@@ -649,7 +654,7 @@ private fun ChosenMediaList(
                         } else {
                             "${formatDuration(item.durationMs)} · ${formatBytes(item.size)}"
                         }
-                        Text(meta, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+                        Text(meta, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         if (resumePoint != null && resumePoint.durationSec > 0) {
                             val frac = (resumePoint.positionSec.toFloat() / resumePoint.durationSec).coerceIn(0f, 1f)
                             Spacer(Modifier.height(4.dp))
@@ -669,7 +674,7 @@ private fun ChosenMediaList(
         }
         if (list.size > CHOSEN_SHOWN) {
             TextButton(onClick = { expanded = !expanded }, modifier = Modifier.fillMaxWidth()) {
-                Text(if (expanded) "Show fewer" else "Show all ${list.size}")
+                Text(if (expanded) "Show fewer" else "Show all ${list.size}", maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
     }

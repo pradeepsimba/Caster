@@ -1,5 +1,6 @@
 package mano.algo.caster.ui
 
+import androidx.compose.ui.text.style.TextOverflow
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
@@ -149,11 +150,11 @@ internal fun PcGamepadScreen(onClose: () -> Unit) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                         TextButton(onClick = onClose) { Text("Exit", color = Color.White) }
                         TextButton(onClick = { steering = !steering; sensorMissing = false; wheel = 0 }) {
-                            Text(if (steering) "Steering: ON" else "Steering", color = if (steering) ACCENT else Color.White)
+                            Text(if (steering) "Steering: ON" else "Steering", color = if (steering) ACCENT else Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                         if (steering) {
                             TextButton(onClick = { invert = !invert }) {
-                                Text(if (invert) "Flipped" else "Flip", color = Color.White)
+                                Text(if (invert) "Flipped" else "Flip", color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
                     }
@@ -164,6 +165,7 @@ internal fun PcGamepadScreen(onClose: () -> Unit) {
                         color = Color(0xFFFFB4AB),
                         fontSize = 12.sp,
                         modifier = Modifier.align(Alignment.TopCenter).padding(top = 52.dp),
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
                 }
 
@@ -257,7 +259,7 @@ private fun PadButton(
                 }
             },
     ) {
-        Text(label, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = if (wide) 13.sp else 18.sp)
+        Text(label, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = if (wide) 13.sp else 18.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 

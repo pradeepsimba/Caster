@@ -1,5 +1,6 @@
 package mano.algo.caster.ui
 
+import androidx.compose.ui.text.style.TextOverflow
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
@@ -50,12 +51,13 @@ fun DiagnosticsCard() {
     val scheme = MaterialTheme.colorScheme
     CasterCard(high = false) {
         Column(modifier = Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("If the app keeps closing", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+            Text("If the app keeps closing", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (!loaded) {
                 Text(
                     "Checking diagnostics…",
                     style = MaterialTheme.typography.bodySmall,
                     color = scheme.onSurfaceVariant,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
             } else if (report.isBlank()) {
                 Text(
@@ -89,7 +91,7 @@ fun DiagnosticsCard() {
                         context.startActivity(
                             Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null)),
                         )
-                    }, shape = RoundedCornerShape(14.dp)) { Text("Open app settings") }
+                    }, shape = RoundedCornerShape(14.dp)) { Text("Open app settings", maxLines = 1, overflow = TextOverflow.Ellipsis) }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(onClick = {

@@ -134,6 +134,7 @@ fun VideoPickerScreen(
                     "${selected.size} selected",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
             }
             TextButton(onClick = { videos?.let { list -> selected.addAll(list.map { it.id }) } }) { Text("All") }
@@ -148,6 +149,7 @@ fun VideoPickerScreen(
                     "No videos found on this phone.",
                     style = MaterialTheme.typography.bodyLarge,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
                 else -> LazyColumn(modifier = Modifier.fillMaxSize()) {
                     items(list, key = { it.id }) { video ->
@@ -170,6 +172,7 @@ fun VideoPickerScreen(
                 if (selected.isEmpty()) "Share no videos"
                 else "Share ${selected.size} video${if (selected.size == 1) "" else "s"}",
                 style = MaterialTheme.typography.titleSmall,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
         }
     }
@@ -187,11 +190,12 @@ private fun VideoRow(video: PickerVideo, checked: Boolean?, onToggle: () -> Unit
         Thumbnail(video.id)
         Spacer(Modifier.width(14.dp))
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(video.name, style = MaterialTheme.typography.bodyLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(video.name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(
                 "${formatDuration(video.durationMs)} · ${formatBytes(video.size)}",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
         }
         if (checked != null) Checkbox(checked = checked, onCheckedChange = null)
@@ -313,13 +317,14 @@ fun CastPickerScreen(
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.SemiBold,
                 modifier = Modifier.weight(1f),
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
             if (!items.isNullOrEmpty()) {
                 TextButton(onClick = {
                     selectMode = !selectMode
                     if (!selectMode) selectedIds = emptySet()
                 }) {
-                    Text(if (selectMode) "Done" else "Select")
+                    Text(if (selectMode) "Done" else "Select", maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
         }
@@ -330,7 +335,7 @@ fun CastPickerScreen(
                     Tab(
                         selected = selectedTab == index,
                         onClick = { selectedTab = index },
-                        text = { Text(title) },
+                        text = { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     )
                 }
             }
@@ -351,7 +356,7 @@ fun CastPickerScreen(
                         enabled = chosen.isNotEmpty(),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Text(if (chosen.isEmpty()) "Select items to cast" else "Cast ${chosen.size} selected")
+                        Text(if (chosen.isEmpty()) "Select items to cast" else "Cast ${chosen.size} selected", maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 } else {
                     val castItems = remember(list, currentKind) {
@@ -361,7 +366,7 @@ fun CastPickerScreen(
                         onClick = { onPlayAll(castItems, false) },
                         modifier = Modifier.weight(1f),
                     ) {
-                        Text(if (currentKind == "i") "Start slideshow" else "Play all")
+                        Text(if (currentKind == "i") "Start slideshow" else "Play all", maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     androidx.compose.material3.FilledTonalButton(
                         onClick = { onPlayAll(castItems, true) },
@@ -376,6 +381,7 @@ fun CastPickerScreen(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 20.dp),
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
         }
         Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -385,6 +391,7 @@ fun CastPickerScreen(
                     "No shared ${currentTab.lowercase()}. Choose them on the main page first.",
                     style = MaterialTheme.typography.bodyLarge,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
                 else -> LazyColumn(modifier = Modifier.fillMaxSize()) {
                     items(list, key = { it.id }) { item ->
@@ -416,8 +423,8 @@ fun CastPickerScreen(
                                 Spacer(Modifier.width(14.dp))
                             }
                             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(item.name, style = MaterialTheme.typography.bodyLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                Text(item.detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(item.name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(item.detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
                     }
@@ -488,7 +495,7 @@ fun PhotoPickerScreen(
             IconButton(onClick = onCancel) { Icon(Icons.Filled.Close, contentDescription = "Cancel") }
             Column(modifier = Modifier.weight(1f)) {
                 Text("Choose photos", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-                Text("${selected.size} selected", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("${selected.size} selected", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             TextButton(onClick = { photos?.let { list -> selected.addAll(list.map { it.id }) } }) { Text("All") }
             TextButton(onClick = { selected.clear() }) { Text("None") }
@@ -498,7 +505,7 @@ fun PhotoPickerScreen(
         Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
             when {
                 list == null -> CircularProgressIndicator()
-                list.isEmpty() -> Text("No photos found on this phone.", style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                list.isEmpty() -> Text("No photos found on this phone.", style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 else -> LazyColumn(modifier = Modifier.fillMaxSize()) {
                     items(list, key = { it.id }) { photo ->
                         Row(
@@ -511,8 +518,8 @@ fun PhotoPickerScreen(
                             Thumbnail(photo.id, kind = "i")
                             Spacer(Modifier.width(14.dp))
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(photo.name, style = MaterialTheme.typography.bodyLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                Text(formatBytes(photo.size), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(photo.name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(formatBytes(photo.size), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                             Checkbox(checked = photo.id in selected, onCheckedChange = null)
                         }
@@ -526,7 +533,7 @@ fun PhotoPickerScreen(
             modifier = Modifier.fillMaxWidth().padding(16.dp).height(54.dp),
             shape = RoundedCornerShape(16.dp),
         ) {
-            Text(if (selected.isEmpty()) "Share no photos" else "Share ${selected.size} photo${if (selected.size == 1) "" else "s"}")
+            Text(if (selected.isEmpty()) "Share no photos" else "Share ${selected.size} photo${if (selected.size == 1) "" else "s"}", maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }
@@ -594,7 +601,7 @@ fun MusicPickerScreen(
             IconButton(onClick = onCancel) { Icon(Icons.Filled.Close, contentDescription = "Cancel") }
             Column(modifier = Modifier.weight(1f)) {
                 Text("Choose music", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-                Text("${selected.size} selected", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("${selected.size} selected", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             TextButton(onClick = { music?.let { list -> selected.addAll(list.map { it.id }) } }) { Text("All") }
             TextButton(onClick = { selected.clear() }) { Text("None") }
@@ -604,7 +611,7 @@ fun MusicPickerScreen(
         Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
             when {
                 list == null -> CircularProgressIndicator()
-                list.isEmpty() -> Text("No music found on this phone.", style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                list.isEmpty() -> Text("No music found on this phone.", style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 else -> LazyColumn(modifier = Modifier.fillMaxSize()) {
                     items(list, key = { it.id }) { track ->
                         Row(
@@ -615,8 +622,8 @@ fun MusicPickerScreen(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(track.name, style = MaterialTheme.typography.bodyLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                Text("${formatDuration(track.durationMs)} · ${formatBytes(track.size)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(track.name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text("${formatDuration(track.durationMs)} · ${formatBytes(track.size)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                             Checkbox(checked = track.id in selected, onCheckedChange = null)
                         }
@@ -630,7 +637,7 @@ fun MusicPickerScreen(
             modifier = Modifier.fillMaxWidth().padding(16.dp).height(54.dp),
             shape = RoundedCornerShape(16.dp),
         ) {
-            Text(if (selected.isEmpty()) "Share no music" else "Share ${selected.size} track${if (selected.size == 1) "" else "s"}")
+            Text(if (selected.isEmpty()) "Share no music" else "Share ${selected.size} track${if (selected.size == 1) "" else "s"}", maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }

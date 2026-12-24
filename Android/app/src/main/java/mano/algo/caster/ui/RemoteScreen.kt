@@ -774,6 +774,7 @@ fun RemoteScreen(
                         fontWeight = FontWeight.SemiBold,
                         color = if (sleepMins > 0) MaterialTheme.colorScheme.onPrimaryContainer else Color.White,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
@@ -1287,6 +1288,7 @@ private fun TvUpperPage(
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
                         color = scheme.onSurface,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
                     if (caps.dpad) {
                         Spacer(Modifier.height(3.dp))
@@ -1483,6 +1485,7 @@ private fun AppsUpperPage(
                             "Tap to open · Hold & drag to reorder",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
@@ -1614,7 +1617,7 @@ private fun AppsUpperPage(
         ) {
             if (apps.isEmpty()) {
                 Box(contentAlignment = Alignment.Center) {
-                    Text("No apps reported by TV", color = scheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+                    Text("No apps reported by TV", color = scheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             } else {
                 val cols = if (showVolume) 3 else 4
@@ -2032,8 +2035,8 @@ private fun ExtraUpperPage(
                             valueRange = 0f..remote.durationSec.toFloat(),
                         )
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text(formatClock(shown.toInt()), style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant)
-                            Text(formatClock(remote.durationSec), style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant)
+                            Text(formatClock(shown.toInt()), style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(formatClock(remote.durationSec), style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                     if (caps.subtitles) {
@@ -2075,7 +2078,7 @@ private fun ExtraUpperPage(
                             onTypedChange(new)
                             onTyped(prev, new)
                         },
-                        placeholder = { Text("Type text for TV…") },
+                        placeholder = { Text("Type text for TV…", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         singleLine = true,
                         visualTransformation = if (isPasswordField && !passwordVisible) {
                             PasswordVisualTransformation()
@@ -2353,6 +2356,7 @@ private fun TouchpadLowerCard(
                 style = MaterialTheme.typography.labelSmall,
                 color = scheme.onSurfaceVariant.copy(alpha = 0.65f),
                 modifier = Modifier.align(Alignment.Center),
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
         }
 
@@ -2443,7 +2447,7 @@ private fun CastOrWebLowerCard(
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Medium,
                     color = scheme.onSurface,
-                    maxLines = 2,
+                    maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     textAlign = TextAlign.Center,
                 )
@@ -2464,8 +2468,8 @@ private fun CastOrWebLowerCard(
                             modifier = Modifier.height(28.dp),
                         )
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text(formatClock(shown.toInt()), style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant)
-                            Text(formatClock(remote.durationSec), style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant)
+                            Text(formatClock(shown.toInt()), style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(formatClock(remote.durationSec), style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }
@@ -2564,6 +2568,7 @@ private fun CastOrWebLowerCard(
                 "Browse index & select a video",
                 style = MaterialTheme.typography.labelMedium,
                 color = scheme.onSurfaceVariant,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
 
             // D-pad (Up, Down, Left, Right, Click) + Playlist button for browsing the index page
@@ -2715,7 +2720,7 @@ private fun CastOrWebLowerCard(
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Medium,
                 color = scheme.onSurface,
-                maxLines = 2,
+                maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 textAlign = TextAlign.Center,
             )
@@ -2747,8 +2752,8 @@ private fun CastOrWebLowerCard(
                     modifier = Modifier.height(28.dp),
                 )
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text(formatClock(shown.toInt()), style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant)
-                    Text(formatClock(durSec), style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant)
+                    Text(formatClock(shown.toInt()), style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(formatClock(durSec), style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
         }
@@ -2865,7 +2870,7 @@ private fun PlaylistSheetOverlay(
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     if (target is RemoteTarget.Cast && shareUrl != null) {
                         TextButton(onClick = { editingCastQueue = !editingCastQueue }) {
-                            Text(if (editingCastQueue) "View queue" else "Select videos", color = scheme.primary)
+                            Text(if (editingCastQueue) "View queue" else "Select videos", color = scheme.primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                     TextButton(onClick = onDismiss) { Text("Close", color = scheme.primary) }
@@ -2880,7 +2885,7 @@ private fun PlaylistSheetOverlay(
                     }
                 } else if (list.isEmpty()) {
                     Box(modifier = Modifier.fillMaxWidth().height(260.dp)) {
-                        Text("No shared videos found.", style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant)
+                        Text("No shared videos found.", style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 } else {
                     androidx.compose.foundation.lazy.LazyColumn(
@@ -2925,7 +2930,7 @@ private fun PlaylistSheetOverlay(
                     }
                 } else if (list.isEmpty()) {
                     Box(modifier = Modifier.fillMaxWidth().height(260.dp)) {
-                        Text("No shared videos found.", style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant)
+                        Text("No shared videos found.", style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 } else {
                     val currentTitle = when (target) {
@@ -2972,7 +2977,7 @@ private fun PlaylistSheetOverlay(
                     enabled = chosen.isNotEmpty(),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text(if (chosen.isEmpty()) "Select videos to cast" else "Play ${chosen.size} selected")
+                    Text(if (chosen.isEmpty()) "Select videos to cast" else "Play ${chosen.size} selected", maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
         }
@@ -3146,7 +3151,7 @@ private fun NumpadLowerCard(
                             },
                         contentAlignment = Alignment.Center,
                     ) {
-                        Text(label, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Medium, color = scheme.onSurface)
+                        Text(label, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Medium, color = scheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }
@@ -3304,6 +3309,7 @@ private fun InputsSheetOverlay(
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold,
                     color = scheme.onSurface,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
                 TextButton(onClick = onManageDevices) {
                     Text("Manage devices", color = scheme.primary)
@@ -3314,7 +3320,7 @@ private fun InputsSheetOverlay(
             if (targets.size > 1 || (targets.isNotEmpty() && tvInputs.isEmpty())) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     if (tvInputs.isNotEmpty()) {
-                        Text("Connected devices", style = MaterialTheme.typography.labelMedium, color = scheme.onSurfaceVariant)
+                        Text("Connected devices", style = MaterialTheme.typography.labelMedium, color = scheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     Row(
                         modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
@@ -3343,7 +3349,7 @@ private fun InputsSheetOverlay(
             if (tvInputs.isNotEmpty()) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     if (targets.size > 1) {
-                        Text("${activeTarget?.label ?: "TV"} ports", style = MaterialTheme.typography.labelMedium, color = scheme.onSurfaceVariant)
+                        Text("${activeTarget?.label ?: "TV"} ports", style = MaterialTheme.typography.labelMedium, color = scheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     Row(
                         modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
@@ -3373,6 +3379,7 @@ private fun InputsSheetOverlay(
                     "No devices connected yet. Tap \"Manage devices\" to connect a TV, Chromecast, or Web screen.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = scheme.onSurfaceVariant,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
             }
 
@@ -3439,7 +3446,7 @@ private fun InputCircleItem(
             text = label,
             style = MaterialTheme.typography.labelMedium,
             color = if (connected || selected) scheme.onSurface else scheme.onSurfaceVariant.copy(alpha = 0.6f),
-            maxLines = 2,
+            maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             textAlign = TextAlign.Center,
         )
@@ -3516,7 +3523,7 @@ private fun VerticalRockerTile(
                 onStep = onTop,
                 modifier = Modifier.fillMaxWidth().weight(1f),
             )
-            Text(label, style = MaterialTheme.typography.labelLarge, color = scheme.onSurfaceVariant, fontWeight = FontWeight.Medium)
+            Text(label, style = MaterialTheme.typography.labelLarge, color = scheme.onSurfaceVariant, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             RockerHalfHitArea(
                 label = "$label down",
                 symbol = bottomSymbol,
@@ -3571,7 +3578,7 @@ private fun RockerHalfHitArea(
             },
         contentAlignment = Alignment.Center,
     ) {
-        Text(symbol, style = MaterialTheme.typography.headlineSmall, color = scheme.onSurface)
+        Text(symbol, style = MaterialTheme.typography.headlineSmall, color = scheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -3802,7 +3809,7 @@ private fun DevicesPanel(
         val valid = WakeOnLan.normalize(mac) != null
         AlertDialog(
             onDismissRequest = { macFor = null },
-            title = { Text("Turn on $address") },
+            title = { Text("Turn on $address", maxLines = 1, overflow = TextOverflow.Ellipsis) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
@@ -3828,7 +3835,7 @@ private fun DevicesPanel(
     if (showManualDialog) {
         AlertDialog(
             onDismissRequest = { showManualDialog = false },
-            title = { Text("Connect TV by IP") },
+            title = { Text("Connect TV by IP", maxLines = 1, overflow = TextOverflow.Ellipsis) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
@@ -3915,6 +3922,7 @@ private fun DevicesPanel(
                             fontWeight = FontWeight.SemiBold,
                             color = scheme.onSurface,
                             textAlign = TextAlign.Center,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
                         )
                         Text(
                             when {
@@ -3953,10 +3961,10 @@ private fun DevicesPanel(
                             typed.filter { it in '0'..'9' }.take(pinLength)
                         }
                     },
-                    label = { Text("Code from the TV") },
+                    label = { Text("Code from the TV", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     singleLine = true,
                     isError = needsPin.error != null,
-                    supportingText = needsPin.error?.let { message -> { Text(message) } },
+                    supportingText = needsPin.error?.let { message -> { Text(message, maxLines = 1, overflow = TextOverflow.Ellipsis) } },
                     keyboardOptions = KeyboardOptions(
                         keyboardType = if (androidTvCode) KeyboardType.Ascii else KeyboardType.NumberPassword,
                         capitalization = if (androidTvCode) KeyboardCapitalization.Characters else KeyboardCapitalization.None,
@@ -4020,12 +4028,14 @@ private fun DevicesPanel(
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold,
                                 color = scheme.onSurface,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis,
                             )
                             Text(
                                 "Connected · Tap to open remote",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = LiveGreen,
                                 fontWeight = FontWeight.SemiBold,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis,
                             )
                         }
                         if (state is TvRemote.State.Connected) {
@@ -4073,7 +4083,7 @@ private fun DevicesPanel(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = scheme.primary)
-                    Text("Searching for TVs on Wi-Fi…", style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant)
+                    Text("Searching for TVs on Wi-Fi…", style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
 
@@ -4090,7 +4100,7 @@ private fun DevicesPanel(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         Box(modifier = Modifier.size(8.dp).background(scheme.onSurfaceVariant.copy(alpha = 0.6f), CircleShape))
-                        Text(it.message, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+                        Text(it.message, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }

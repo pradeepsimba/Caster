@@ -1,5 +1,6 @@
 package mano.algo.caster.ui
 
+import androidx.compose.ui.text.style.TextOverflow
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.ContentValues
@@ -136,7 +137,7 @@ fun ConnectScreenDialog(state: ServerState.Running, onDismiss: () -> Unit) {
                 }
             }) { Text("Copy address") }
         },
-        title = { Text("Connect a screen") },
+        title = { Text("Connect a screen", maxLines = 1, overflow = TextOverflow.Ellipsis) },
         text = {
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,

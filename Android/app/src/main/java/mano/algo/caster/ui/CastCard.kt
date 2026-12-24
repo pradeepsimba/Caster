@@ -147,6 +147,7 @@ fun CastCard(onChooseVideo: () -> Unit, modifier: Modifier = Modifier) {
                                 if (scanningDirect) "Searching this network…" else "Cast to a TV on the same Wi-Fi",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = scheme.onSurfaceVariant,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis,
                             )
                         }
                     }
@@ -159,6 +160,7 @@ fun CastCard(onChooseVideo: () -> Unit, modifier: Modifier = Modifier) {
                         "Chromecast needs Google Play services, which this phone doesn't have.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = scheme.onSurfaceVariant,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
                     return@Column
                 }
@@ -198,7 +200,7 @@ fun CastCard(onChooseVideo: () -> Unit, modifier: Modifier = Modifier) {
                         onClick = { openChooser() },
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(14.dp),
-                    ) { Text("Choose Chromecast") }
+                    ) { Text("Choose Chromecast", maxLines = 1, overflow = TextOverflow.Ellipsis) }
                 }
             }
         }
@@ -216,7 +218,7 @@ fun CastCard(onChooseVideo: () -> Unit, modifier: Modifier = Modifier) {
                             (if (cast.playing) "Playing: " else if (mediaLoaded) "Paused: " else "Stopped on TV: ") + it,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 2,
+                            maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
@@ -261,7 +263,7 @@ fun CastCard(onChooseVideo: () -> Unit, modifier: Modifier = Modifier) {
     if (showDirectChooser) {
         AlertDialog(
             onDismissRequest = { showDirectChooser = false },
-            title = { Text("Choose Chromecast") },
+            title = { Text("Choose Chromecast", maxLines = 1, overflow = TextOverflow.Ellipsis) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     if (scanningDirect && directDevices.isEmpty()) {
@@ -290,7 +292,7 @@ fun CastCard(onChooseVideo: () -> Unit, modifier: Modifier = Modifier) {
                 TextButton(
                     onClick = { CastController.scanDirect(context) },
                     enabled = !scanningDirect,
-                ) { Text(if (scanningDirect) "Scanning…" else "Scan again") }
+                ) { Text(if (scanningDirect) "Scanning…" else "Scan again", maxLines = 1, overflow = TextOverflow.Ellipsis) }
             },
             dismissButton = {
                 TextButton(onClick = { showDirectChooser = false }) { Text("Close") }
@@ -375,6 +377,6 @@ private fun DeviceRow(name: String, status: String, dot: DeviceDot, onClick: (()
     ) {
         Box(modifier = Modifier.size(10.dp).background(color, CircleShape))
         Text(name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Text(status, style = MaterialTheme.typography.labelMedium, color = if (dot == DeviceDot.Away) scheme.onSurfaceVariant else color)
+        Text(status, style = MaterialTheme.typography.labelMedium, color = if (dot == DeviceDot.Away) scheme.onSurfaceVariant else color, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }

@@ -1,5 +1,6 @@
 package mano.algo.caster.ui
 
+import androidx.compose.ui.text.style.TextOverflow
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
@@ -101,11 +102,13 @@ fun QrScannerDialog(
                     title,
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
                 Text(
                     subtitle,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
                 if (!hasCamera) {
                     val activity = context as? Activity
@@ -135,7 +138,7 @@ fun QrScannerDialog(
                         },
                         shape = RoundedCornerShape(12.dp),
                     ) {
-                        Text(if (permanentlyDenied) "Open Settings" else "Allow Camera")
+                        Text(if (permanentlyDenied) "Open Settings" else "Allow Camera", maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 } else {
                     Box(

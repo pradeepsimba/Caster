@@ -33,6 +33,14 @@ public interface SystemControl {
 
     void mediaPrevious();
 
+    /**
+     * Presses a shortcut that uses the Super (Windows) key, written like {@code super+d}. False if this system has no
+     * way of its own to do it, so the caller presses the keys itself.
+     */
+    default boolean superShortcut(String combo) {
+        return false;
+    }
+
     void mediaPlayPause();
 
     void mediaNext();

@@ -94,7 +94,8 @@ runtime {
         }
         else if (currentOs.linux) {
             // Debian package names must be lower case
-            installerOptions += ['--linux-package-name', 'caster-pc-remote', '--linux-shortcut']
+            installerOptions += ['--linux-package-name', 'caster-pc-remote', '--linux-shortcut',
+                    '--linux-package-deps', 'xdotool']
         }
         else if (currentOs.macOsX) {
             installerOptions += ['--mac-package-name', 'Caster']
