@@ -1152,6 +1152,10 @@ startWebRtc();
         }
         val os = session.parameters["os"]?.firstOrNull().orEmpty()
         mano.algo.caster.remote.PcWifiFileBridge.markAlive(pcId, name, ip, os)
+        // "Connect" was pressed on the PC: that also undoes a Disconnect made on the phone.
+        if (session.parameters["resume"]?.firstOrNull() == "1") {
+            mano.algo.caster.remote.PcWifiFileBridge.selectDevice(pcId)
+        }
         // The PC says whether our UDP packets arrive. If not, input uses this channel, and a probe packet lets the PC
         // notice when UDP starts to work (e.g. after its firewall was fixed).
         val udpParam = session.parameters["udp"]?.firstOrNull()
@@ -1162,7 +1166,9 @@ startWebRtc();
         val cmds = mano.algo.caster.remote.PcWifiFileBridge.drainOrWait(pcId, 5_000L)
         val arr = JSONArray()
         cmds.forEach { arr.put(it) }
-        return json(JSONObject().put("commands", arr))
+        return json(
+            JSONObject().put("commands", arr).put("paused", mano.algo.caster.remote.PcWifiFileBridge.isPaused()),
+        )
     }
 
     /** Server-Sent Events stream for instant pairing approval/denial updates. */

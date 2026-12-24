@@ -47,14 +47,19 @@ object PcTools {
     @Volatile private var wantTasks = false
     @Volatile private var wantApps = false
 
+    /** The last lists are kept after a dialog closes, so it opens filled next time and is then refreshed. */
     fun setWantTasks(want: Boolean) {
         wantTasks = want
-        if (!want) _processes.value = emptyList()
     }
 
     fun setWantApps(want: Boolean) {
         wantApps = want
-        if (!want) _apps.value = emptyList()
+    }
+
+    /** The lists belong to one computer: forget them when the phone leaves it. */
+    fun clearLists() {
+        _processes.value = emptyList()
+        _apps.value = emptyList()
     }
 
     /** Whether a text field has the keyboard focus on the PC, as far as the PC app can tell. */
@@ -138,7 +143,10 @@ object PcTools {
     }
 
     fun killOnPc(pid: Long) {
-        if (pid > 0) PcWifiFileBridge.sendKillProcess(pid)
+        if (pid <= 0) return
+        PcWifiFileBridge.sendKillProcess(pid)
+        // Gone from the list at once; the PC's next report puts it back if it did not close.
+        _processes.value = _processes.value.filterNot { it.pid == pid }
     }
 
     private val idChars = ('a'..'z') + ('0'..'9')

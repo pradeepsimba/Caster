@@ -89,13 +89,20 @@ class PcToolsTest {
         PcTools.onData("""{"type":"apps","items":["Firefox"," ","Notepad"]}""")
         assertEquals(listOf("Firefox", "Notepad"), PcTools.apps.value)
 
+        // A closed dialog keeps its last list (to open filled next time) and takes no more reports.
         PcTools.setWantTasks(false)
-        assertTrue(PcTools.processes.value.isEmpty())
         assertEquals("""{"tasks":false,"apps":true}""", PcTools.featuresJson())
+        PcTools.onData("""{"type":"processes","items":[]}""")
+        assertEquals(1, PcTools.processes.value.size)
+
+        PcTools.clearLists()
+        assertTrue(PcTools.processes.value.isEmpty())
+        assertTrue(PcTools.apps.value.isEmpty())
     }
 
     @Test
     fun garbageDataDoesNotCrash() {
+        PcTools.clearLists()
         PcTools.setWantTasks(true)
         PcTools.onData("not json")
         PcTools.onData("""{"type":"processes"}""")

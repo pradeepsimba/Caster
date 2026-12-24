@@ -45,6 +45,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import mano.algo.caster.remote.HidReports
@@ -60,7 +61,7 @@ private class DeckButton(
     val icon: ImageVector,
     val selected: Boolean = false,
     val danger: Boolean = false,
-    val badge: String? = null,
+    val label: String = name,
     val onClick: () -> Unit,
 )
 
@@ -78,15 +79,15 @@ fun PcShortcutDeck(
     val scheme = MaterialTheme.colorScheme
     val ui by viewModel.ui.collectAsStateWithLifecycle()
 
-    fun key(name: String, icon: ImageVector, mod: Int, code: Int) =
-        DeckButton(name, icon) { PcRemoteController.sendKey(mod, code) }
+    fun key(name: String, icon: ImageVector, mod: Int, code: Int, label: String = name) =
+        DeckButton(name, icon, label = label) { PcRemoteController.sendKey(mod, code) }
 
     val pages = mutableListOf<Pair<String, List<DeckButton>>>()
     pages += "Keys" to listOf(
         key("Escape", DeckIcons.escape, 0, HidReports.KEY_ESC),
         key("Tab", DeckIcons.tab, 0, HidReports.KEY_TAB),
         key("Alt+Tab", DeckIcons.windows, HidReports.MOD_LALT, HidReports.KEY_TAB),
-        key("Start menu", DeckIcons.start, HidReports.MOD_LGUI, 0),
+        key("Start menu", DeckIcons.start, HidReports.MOD_LGUI, 0, label = "Start"),
         key("Copy", DeckIcons.copy, HidReports.MOD_LCTRL, 0x06),
         key("Paste", DeckIcons.paste, HidReports.MOD_LCTRL, 0x19),
         key("Undo", DeckIcons.undo, HidReports.MOD_LCTRL, 0x1D),
@@ -97,7 +98,7 @@ fun PcShortcutDeck(
         key("Close tab", DeckIcons.close, HidReports.MOD_LCTRL, 0x1A),
         key("Reopen tab", DeckIcons.reopen, HidReports.MOD_LCTRL or HidReports.MOD_LSHIFT, 0x17),
         key("Next tab", DeckIcons.nextTab, HidReports.MOD_LCTRL, HidReports.KEY_TAB),
-        key("Address bar", DeckIcons.link, HidReports.MOD_LCTRL, 0x0F),
+        key("Address bar", DeckIcons.link, HidReports.MOD_LCTRL, 0x0F, label = "Address"),
         key("Reload", DeckIcons.reload, HidReports.MOD_LCTRL, 0x15),
     )
     // What only the PC app understands.
@@ -131,14 +132,14 @@ fun PcShortcutDeck(
                 viewModel.setDragLocked(next)
                 if (next) PcRemoteController.sendMouseDown(1) else PcRemoteController.sendMouseUp(1)
             },
-            if (monitorCount < 2) null else DeckButton("Show screen ${if (monitor == 1) 2 else 1}", DeckIcons.monitor, badge = "$monitor") {
+            if (monitorCount < 2) null else DeckButton("Show screen ${if (monitor == 1) 2 else 1}", DeckIcons.monitor, label = "To screen ${if (monitor == 1) 2 else 1}") {
                 monitor = if (monitor == 1) 2 else 1
                 qualityPrefs.edit().putInt("monitor_index", monitor).apply()
                 applyScreen()
             },
         ) + RemoteQualityPreset.entries.mapIndexed { index, option ->
             val icon = listOf(DeckIcons.fast, DeckIcons.balanced, DeckIcons.sharp)[index.coerceAtMost(2)]
-            DeckButton("${option.label} picture", icon, selected = preset == option) {
+            DeckButton("${option.label} picture", icon, label = option.label, selected = preset == option) {
                 preset = option
                 qualityPrefs.edit().putString("quality_preset", option.name).apply()
                 applyScreen()
@@ -150,7 +151,7 @@ fun PcShortcutDeck(
         }
         pages += "System" to listOf(
             DeckButton("Mute", DeckIcons.mute) { PcRemoteController.sendSystemAction("mute") },
-            DeckButton("Send files to PC", DeckIcons.sendFile) { pickFiles.launch(arrayOf("*/*")) },
+            DeckButton("Send files to PC", DeckIcons.sendFile, label = "Send files") { pickFiles.launch(arrayOf("*/*")) },
             DeckButton("Lock PC", DeckIcons.lock) { PcRemoteController.sendSystemAction("lock") },
             DeckButton("Sleep", DeckIcons.sleep) { viewModel.askPowerAction("sleep") },
             DeckButton("Shut down", DeckIcons.power, danger = true) { viewModel.askPowerAction("shutdown") },
@@ -159,11 +160,11 @@ fun PcShortcutDeck(
 
     val wsMod = if (isWindowsTarget) HidReports.MOD_LCTRL or HidReports.MOD_LGUI else HidReports.MOD_LCTRL or HidReports.MOD_LALT
     val navButtons = listOfNotNull(
-        key("Previous workspace", DeckIcons.workspaceLeft, wsMod, HidReports.KEY_LEFT),
+        key("Previous workspace", DeckIcons.workspaceLeft, wsMod, HidReports.KEY_LEFT, label = "Prev space"),
         // Elsewhere the overview is the Start key alone, which the Keys page already has.
         if (isWindowsTarget) key("Task view", DeckIcons.overview, HidReports.MOD_LGUI, HidReports.KEY_TAB) else null,
-        key("Show desktop", DeckIcons.desktop, HidReports.MOD_LGUI, 0x07),
-        key("Next workspace", DeckIcons.workspaceRight, wsMod, HidReports.KEY_RIGHT),
+        key("Show desktop", DeckIcons.desktop, HidReports.MOD_LGUI, 0x07, label = "Desktop"),
+        key("Next workspace", DeckIcons.workspaceRight, wsMod, HidReports.KEY_RIGHT, label = "Next space"),
     )
 
     val pagerState = rememberPagerState(pageCount = { pages.size })
@@ -203,12 +204,12 @@ fun PcShortcutDeck(
         ) { index ->
             // Two rows on every page, so the keyboard field below doesn't move while swiping.
             Column(
-                modifier = Modifier.fillMaxWidth().height(108.dp),
+                modifier = Modifier.fillMaxWidth().height(124.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 pages[index].second.chunked(4).forEach { row ->
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        row.forEach { DeckKey(it, Modifier.weight(1f).height(50.dp)) }
+                        row.forEach { DeckKey(it, Modifier.weight(1f).height(58.dp)) }
                         repeat(4 - row.size) { Spacer(Modifier.weight(1f)) }
                     }
                 }
@@ -216,7 +217,7 @@ fun PcShortcutDeck(
         }
 
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            navButtons.forEach { DeckKey(it, Modifier.weight(1f).height(44.dp)) }
+            navButtons.forEach { DeckKey(it, Modifier.weight(1f).height(54.dp)) }
         }
     }
 
@@ -252,7 +253,7 @@ private fun DeckKey(button: DeckButton, modifier: Modifier) {
         else -> scheme.onSurface
     }
     Surface(
-        shape = RoundedCornerShape(22.dp),
+        shape = RoundedCornerShape(16.dp),
         color = if (button.selected) scheme.primaryContainer else scheme.surfaceContainerHigh,
         border = BorderStroke(1.dp, scheme.outlineVariant.copy(alpha = 0.45f)),
         modifier = modifier,
@@ -267,9 +268,16 @@ private fun DeckKey(button: DeckButton, modifier: Modifier) {
                 },
             ),
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                Icon(button.icon, contentDescription = button.name, tint = tint, modifier = Modifier.size(22.dp))
-                button.badge?.let { Text(it, style = MaterialTheme.typography.labelSmall, color = tint) }
+            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Icon(button.icon, contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))
+                Text(
+                    button.label,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = tint,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 2.dp),
+                )
             }
         }
     }
@@ -300,12 +308,17 @@ private fun PcStatsLine() {
     }
 }
 
-private object DeckIcons {
+internal object DeckIcons {
     private fun icon(name: String, path: String): ImageVector =
         ImageVector.Builder(name, 24.dp, 24.dp, 24f, 24f)
             .addPath(pathData = addPathNodes(path), fill = SolidColor(Color.Black))
             .build()
 
+    val tilt = icon("tilt", "M16.48,2.52c3.27,1.55 5.61,4.72 5.97,8.48h1.5C23.44,4.84 18.29,0 12,0l-0.66,0.03 3.81,3.81zM10.23,1.75c-0.59,-0.59 -1.54,-0.59 -2.12,0L1.75,8.11c-0.59,0.59 -0.59,1.54 0,2.12l12.02,12.02c0.59,0.59 1.54,0.59 2.12,0l6.36,-6.36c0.59,-0.59 0.59,-1.54 0,-2.12zM14.83,21.19L2.81,9.17l6.36,-6.36 12.02,12.02zM7.52,21.48C4.25,19.94 1.91,16.76 1.55,13H0.05C0.56,19.16 5.71,24 12,24l0.66,-0.03 -3.81,-3.81z")
+    val camera = icon("camera", "M17,10.5V7c0,-0.55 -0.45,-1 -1,-1H4C3.45,6 3,6.45 3,7v10c0,0.55 0.45,1 1,1h12c0.55,0 1,-0.45 1,-1v-3.5l4,4v-11z")
+    val brightness = icon("brightness", "M20,8.69V4h-4.69L12,0.69 8.69,4H4v4.69L0.69,12 4,15.31V20h4.69L12,23.31 15.31,20H20v-4.69L23.31,12 20,8.69zM12,18c-3.31,0 -6,-2.69 -6,-6s2.69,-6 6,-6 6,2.69 6,6 -2.69,6 -6,6z")
+    val blank = icon("blank", "M21,2H3C1.9,2 1,2.9 1,4v12c0,1.1 0.9,2 2,2h7v2H8v2h8v-2h-2v-2h7c1.1,0 2,-0.9 2,-2V4C23,2.9 22.1,2 21,2z")
+    val tasks = icon("tasks", "M3,5h2v2H3zM7,5h14v2H7zM3,11h2v2H3zM7,11h14v2H7zM3,17h2v2H3zM7,17h14v2H7z")
     val escape = icon("escape", "M21,5H3C1.9,5 1,5.9 1,7v10c0,1.1 0.9,2 2,2h18c1.1,0 2,-0.9 2,-2V7C23,5.9 22.1,5 21,5zM16,14.6L14.6,16 12,13.4 9.4,16 8,14.6 10.6,12 8,9.4 9.4,8 12,10.6 14.6,8 16,9.4 13.4,12z")
     val tab = icon("tab", "M11.59,7.41L15.17,11H1v2h14.17l-3.59,3.59L13,18l6,-6 -6,-6zM20,6v12h2V6z")
     val windows = icon("windows", "M4,6H2v14c0,1.1 0.9,2 2,2h14v-2H4zM20,2H8C6.9,2 6,2.9 6,4v12c0,1.1 0.9,2 2,2h12c1.1,0 2,-0.9 2,-2V4C22,2.9 21.1,2 20,2z")

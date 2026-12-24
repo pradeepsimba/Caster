@@ -14,8 +14,6 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -26,7 +24,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -39,6 +36,27 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
@@ -51,16 +69,16 @@ import mano.algo.caster.remote.PcTools
 import mano.algo.caster.remote.TiltPointer
 
 /**
- * "PC tools" panel of the PC touchpad screen (Wi-Fi mode): tilt-to-move mouse, PC camera view, brightness,
- * blank screen, open a link on the PC, task manager, app launcher and run-a-command.
+ * "PC tools" panel of the PC touchpad screen (Wi-Fi mode): tilt-to-move mouse, PC camera view, blank screen,
+ * brightness, task manager and app launcher.
  */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun PcToolsCard(
     isConnected: Boolean,
     modifier: Modifier = Modifier,
 ) {
     val scheme = MaterialTheme.colorScheme
+    val haptic = LocalHapticFeedback.current
     var showTasks by remember { mutableStateOf(false) }
     var showApps by remember { mutableStateOf(false) }
     var tiltOn by remember { mutableStateOf(false) }
@@ -80,34 +98,69 @@ fun PcToolsCard(
         },
     )
 
+    // Felt at once, before the PC has had time to react.
+    fun system(action: String) {
+        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        PcRemoteController.sendSystemAction(action)
+    }
+
     Surface(
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(20.dp),
         color = scheme.surfaceContainerLow,
         border = BorderStroke(1.dp, scheme.outlineVariant.copy(alpha = 0.5f)),
         modifier = modifier.fillMaxWidth(),
     ) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("PC tools", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                FilterChip(
-                    selected = tiltOn,
-                    enabled = isConnected,
-                    onClick = { tiltOn = !tiltOn; tiltMissing = false },
-                    label = { Text(if (tiltOn) "Tilt mouse: ON" else "Tilt mouse") },
+            Column {
+                Text("PC tools", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                Text(
+                    if (isConnected) "Control and look after the computer" else "Connect to a computer to use these",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = scheme.onSurfaceVariant,
                 )
-                if (tiltOn) {
+            }
+
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ToolTile(
+                    icon = DeckIcons.tilt,
+                    title = "Tilt mouse",
+                    detail = if (tiltOn) "On" else "Move by tilting",
+                    enabled = isConnected,
+                    selected = tiltOn,
+                    modifier = Modifier.weight(1f),
+                    onClick = { tiltOn = !tiltOn; tiltMissing = false },
+                )
+                ToolTile(
+                    icon = DeckIcons.camera,
+                    title = "PC camera",
+                    detail = if (source == "webcam") "On" else "See the webcam",
+                    enabled = isConnected,
+                    selected = source == "webcam",
+                    modifier = Modifier.weight(1f),
+                    onClick = { PcReverseStream.setScreenSource(if (source == "webcam") "screen" else "webcam") },
+                )
+                ToolTile(
+                    icon = DeckIcons.blank,
+                    title = "Blank screen",
+                    detail = "Turn display off",
+                    enabled = isConnected,
+                    modifier = Modifier.weight(1f),
+                    onClick = { system("blank") },
+                )
+            }
+
+            if (tiltOn) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     TILT_LEVELS.forEachIndexed { i, (label, _) ->
                         FilterChip(selected = tiltLevel == i, onClick = { tiltLevel = i }, label = { Text(label) })
                     }
-                    OutlinedButton(shape = RoundedCornerShape(12.dp), onClick = { recenterTick++ }) { Text("Recenter") }
+                    Spacer(Modifier.weight(1f))
+                    TextButton(onClick = { recenterTick++ }) { Text("Recenter") }
                 }
-                FilterChip(
-                    selected = source == "webcam",
-                    enabled = isConnected,
-                    onClick = { PcReverseStream.setScreenSource(if (source == "webcam") "screen" else "webcam") },
-                    label = { Text(if (source == "webcam") "PC camera view: ON" else "PC camera view") },
-                )
             }
             if (tiltMissing) {
                 Text(
@@ -124,33 +177,97 @@ fun PcToolsCard(
                 )
             }
 
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                OutlinedButton(
-                    enabled = isConnected,
-                    shape = RoundedCornerShape(12.dp),
-                    onClick = { PcRemoteController.sendSystemAction("brightness_down") },
-                ) { Text("Brightness −") }
-                OutlinedButton(
-                    enabled = isConnected,
-                    shape = RoundedCornerShape(12.dp),
-                    onClick = { PcRemoteController.sendSystemAction("brightness_up") },
-                ) { Text("Brightness +") }
-                OutlinedButton(
-                    enabled = isConnected,
-                    shape = RoundedCornerShape(12.dp),
-                    onClick = { PcRemoteController.sendSystemAction("blank") },
-                ) { Text("Blank screen") }
+            Surface(shape = RoundedCornerShape(16.dp), color = scheme.surfaceContainerHigh) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(start = 14.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(DeckIcons.brightness, contentDescription = null, modifier = Modifier.size(22.dp), tint = scheme.primary)
+                    Text("Brightness", style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
+                    FilledTonalButton(
+                        enabled = isConnected,
+                        onClick = { system("brightness_down") },
+                        modifier = Modifier.semantics { contentDescription = "Brightness down" },
+                    ) { Text("−", style = MaterialTheme.typography.titleMedium) }
+                    FilledTonalButton(
+                        enabled = isConnected,
+                        onClick = { system("brightness_up") },
+                        modifier = Modifier.semantics { contentDescription = "Brightness up" },
+                    ) { Text("+", style = MaterialTheme.typography.titleMedium) }
+                }
             }
 
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                OutlinedButton(enabled = isConnected, shape = RoundedCornerShape(12.dp), onClick = { showTasks = true }) { Text("Task manager") }
-                OutlinedButton(enabled = isConnected, shape = RoundedCornerShape(12.dp), onClick = { showApps = true }) { Text("Apps") }
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ToolTile(
+                    icon = DeckIcons.tasks,
+                    title = "Task manager",
+                    detail = "Close programs",
+                    enabled = isConnected,
+                    modifier = Modifier.weight(1f),
+                    onClick = { showTasks = true },
+                )
+                ToolTile(
+                    icon = DeckIcons.overview,
+                    title = "Apps",
+                    detail = "Start a program",
+                    enabled = isConnected,
+                    modifier = Modifier.weight(1f),
+                    onClick = { showApps = true },
+                )
             }
         }
     }
 
     if (showTasks) TaskManagerDialog(onDismiss = { showTasks = false })
     if (showApps) AppsDialog(onDismiss = { showApps = false })
+}
+
+@Composable
+private fun ToolTile(
+    icon: ImageVector,
+    title: String,
+    detail: String,
+    enabled: Boolean,
+    modifier: Modifier = Modifier,
+    selected: Boolean = false,
+    onClick: () -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    Surface(
+        onClick = onClick,
+        enabled = enabled,
+        shape = RoundedCornerShape(16.dp),
+        color = if (selected) scheme.primaryContainer else scheme.surfaceContainerHigh,
+        modifier = modifier.alpha(if (enabled) 1f else 0.45f),
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Icon(
+                icon,
+                contentDescription = null,
+                modifier = Modifier.size(24.dp),
+                tint = if (selected) scheme.onPrimaryContainer else scheme.primary,
+            )
+            Text(
+                title,
+                style = MaterialTheme.typography.labelLarge,
+                color = if (selected) scheme.onPrimaryContainer else scheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                detail,
+                style = MaterialTheme.typography.labelSmall,
+                color = if (selected) scheme.onPrimaryContainer else scheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
 }
 
 private val TILT_LEVELS = listOf("Low" to 0.6f, "Medium" to 1.0f, "High" to 1.8f)
@@ -187,6 +304,8 @@ private fun TiltMouseEffect(enabled: Boolean, sensitivity: Float, recenterTick: 
     }
 }
 
+private enum class TaskSort(val label: String) { CPU("CPU"), MEMORY("Memory"), NAME("Name") }
+
 @Composable
 private fun TaskManagerDialog(onDismiss: () -> Unit) {
     DisposableEffect(Unit) {
@@ -195,40 +314,49 @@ private fun TaskManagerDialog(onDismiss: () -> Unit) {
     }
     val procs by PcTools.processes.collectAsStateWithLifecycle()
     var query by remember { mutableStateOf("") }
+    var sort by rememberSaveable { mutableStateOf(TaskSort.CPU) }
     var toKill by remember { mutableStateOf<PcTools.Proc?>(null) }
-    val shown = remember(procs, query) {
-        if (query.isBlank()) procs else procs.filter { it.name.contains(query.trim(), ignoreCase = true) }
+    val shown = remember(procs, query, sort) {
+        val found = if (query.isBlank()) procs else procs.filter { it.name.contains(query.trim(), ignoreCase = true) }
+        when (sort) {
+            TaskSort.CPU -> found.sortedByDescending { it.cpu }
+            TaskSort.MEMORY -> found.sortedByDescending { it.mem }
+            TaskSort.NAME -> found.sortedBy { it.name.lowercase() }
+        }
     }
     AlertDialog(
         onDismissRequest = onDismiss,
+        icon = { Icon(DeckIcons.tasks, contentDescription = null) },
         title = { Text("Task manager") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                OutlinedTextField(
-                    value = query,
-                    onValueChange = { query = it },
-                    singleLine = true,
-                    label = { Text("Search") },
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                if (procs.isEmpty()) {
-                    Text("Waiting for the PC…", style = MaterialTheme.typography.bodySmall)
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                SearchField(query, "Search programs") { query = it }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    TaskSort.entries.forEach { s ->
+                        FilterChip(selected = sort == s, onClick = { sort = s }, label = { Text(s.label) })
+                    }
                 }
-                LazyColumn(modifier = Modifier.heightIn(max = 380.dp)) {
+                if (procs.isEmpty()) Waiting("Reading the running programs…")
+                LazyColumn(modifier = Modifier.heightIn(max = 340.dp)) {
                     items(shown, key = { it.pid }) { p ->
                         Row(
                             modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
+                            Initial(p.name)
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(p.name, style = MaterialTheme.typography.bodyMedium, maxLines = 1)
+                                Text(p.name, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Text(
-                                    "PID ${p.pid} · CPU ${"%.1f".format(p.cpu)}% · RAM ${"%.1f".format(p.mem)}%",
+                                    "CPU ${"%.1f".format(p.cpu)}% · RAM ${"%.1f".format(p.mem)}% · PID ${p.pid}",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
                                 )
                             }
-                            TextButton(onClick = { toKill = p }) { Text("Close", color = MaterialTheme.colorScheme.error) }
+                            IconButton(onClick = { toKill = p }) {
+                                Icon(DeckIcons.close, contentDescription = "Close ${p.name}", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
+                            }
                         }
                     }
                 }
@@ -264,38 +392,83 @@ private fun AppsDialog(onDismiss: () -> Unit) {
     }
     AlertDialog(
         onDismissRequest = onDismiss,
+        icon = { Icon(DeckIcons.overview, contentDescription = null) },
         title = { Text("Start an app on the PC") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                OutlinedTextField(
-                    value = query,
-                    onValueChange = { query = it },
-                    singleLine = true,
-                    label = { Text("Search") },
-                    modifier = Modifier.fillMaxWidth(),
-                )
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                SearchField(query, "Search apps") { query = it }
                 if (apps.isEmpty()) {
-                    Text("Waiting for the PC's app list…", style = MaterialTheme.typography.bodySmall)
+                    Waiting("Reading the app list…")
+                } else {
+                    Text(
+                        "${shown.size} apps · tap to start",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
-                LazyColumn(modifier = Modifier.heightIn(max = 380.dp)) {
+                LazyColumn(modifier = Modifier.heightIn(max = 360.dp)) {
                     items(shown, key = { it }) { name ->
-                        Text(
-                            name,
-                            style = MaterialTheme.typography.bodyLarge,
+                        Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable {
                                     PcTools.launchOnPc(name)
                                     onDismiss()
                                 }
-                                .padding(vertical = 10.dp),
-                        )
+                                .padding(vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Initial(name)
+                            Text(name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
                     }
                 }
             }
         },
         confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } },
     )
+}
+
+@Composable
+private fun SearchField(query: String, label: String, onChange: (String) -> Unit) {
+    OutlinedTextField(
+        value = query,
+        onValueChange = onChange,
+        singleLine = true,
+        placeholder = { Text(label) },
+        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+        trailingIcon = if (query.isEmpty()) {
+            null
+        } else {
+            { IconButton(onClick = { onChange("") }) { Icon(Icons.Default.Clear, contentDescription = "Clear search") } }
+        },
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier.fillMaxWidth(),
+    )
+}
+
+@Composable
+private fun Waiting(text: String) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+        Text(text, style = MaterialTheme.typography.bodySmall)
+    }
+}
+
+/** The first letter of a program's name, in place of an icon the phone does not have. */
+@Composable
+private fun Initial(name: String) {
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier.size(34.dp).clip(CircleShape).background(MaterialTheme.colorScheme.secondaryContainer),
+    ) {
+        Text(
+            name.firstOrNull()?.uppercase() ?: "?",
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSecondaryContainer,
+        )
+    }
 }
 
 private enum class InputMode { TYPE, COMMAND, LINK }

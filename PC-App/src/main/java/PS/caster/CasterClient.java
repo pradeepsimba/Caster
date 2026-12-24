@@ -49,6 +49,7 @@ public final class CasterClient {
     private volatile int udpPort;
     private volatile Thread pairThread;
     private QrPairServer qr;
+    private volatile boolean disconnected; // by the Disconnect button on this PC
 
     public CasterClient(CasterSettings settings, Listener listener) {
         this.settings = settings;
@@ -146,6 +147,34 @@ public final class CasterClient {
         qrListener = r;
     }
 
+    /** True between {@link #disconnect()} and the next connection. */
+    public boolean isDisconnected() {
+        return disconnected;
+    }
+
+    /** Ends the session and tells the phone, but keeps the pairing. */
+    public void disconnect() {
+        disconnected = true;
+        Session s;
+        synchronized (sessionLock) {
+            s = session;
+            session = null;
+        }
+        if (s != null) {
+            daemon("Caster goodbye", () -> s.end(true)); // the goodbye is a network call: not on the UI thread
+        }
+        listener.onStatus("Disconnected", false);
+    }
+
+    /** Connects again after {@link #disconnect()}, also if the phone had disconnected. */
+    public void connect() {
+        if (!settings.isPaired()) {
+            return;
+        }
+        listener.onStatus("Connecting…", false);
+        daemon("Caster connect", () -> startSession(true));
+    }
+
     /** Says goodbye to the phone and stops everything. */
     public void stop() {
         pairCancel = true;
@@ -161,6 +190,7 @@ public final class CasterClient {
 
     /** Forgets the phone and its key. */
     public void forget() {
+        disconnected = false;
         stopSession(true);
         settings.unpair();
         settings.save();
@@ -256,9 +286,15 @@ public final class CasterClient {
     // ---- session ----
 
     private void startSession() {
+        startSession(false);
+    }
+
+    private void startSession(boolean resume) {
         synchronized (sessionLock) {
             stopSession(false);
+            disconnected = false;
             Session s = new Session(new CasterApi(settings.phoneHost, settings.phonePort, settings.key));
+            s.resume = resume;
             session = s;
             api = s.api;
             s.begin();
@@ -287,6 +323,7 @@ public final class CasterClient {
         private volatile Thread fileThread;
         private volatile TextFocusWatcher focusWatcher;
         private long commandCount;
+        volatile boolean resume; // ask the phone to take this PC back, on the first answered poll
 
         Session(CasterApi api) {
             this.api = api;
@@ -392,9 +429,13 @@ public final class CasterClient {
             String phone = settings.phoneName == null ? "phone" : settings.phoneName;
             int failures = 0;
             boolean up = false; // "Connected" is announced when the link comes up, not on every poll
+            boolean paused = false; // the phone pressed Disconnect; keep asking, so it can reconnect
             while (running) {
                 try {
-                    CasterApi.Result r = api.get(eventsPath(), 12_000);
+                    CasterApi.Result r = api.get(eventsPath() + (resume ? "&resume=1" : ""), 12_000);
+                    if (!running) {
+                        return; // disconnected while the request was waiting
+                    }
                     if (r.status() == 401) {
                         settings.key = null;
                         settings.save();
@@ -407,11 +448,22 @@ public final class CasterClient {
                         throw new java.io.IOException("HTTP " + r.status()); // handled like a lost connection
                     }
                     failures = 0;
+                    resume = false;
+                    JsonObject o = r.json();
+                    if (o.has("paused") && o.get("paused").getAsBoolean()) {
+                        if (!paused) {
+                            paused = true;
+                            up = false;
+                            listener.onStatus("Disconnected by the phone. Reconnect from Caster on your phone.", false);
+                        }
+                        Thread.sleep(300);
+                        continue;
+                    }
+                    paused = false;
                     if (!up) {
                         up = true;
                         listener.onStatus("Connected · " + phone, true);
                     }
-                    JsonObject o = r.json();
                     if (o.has("commands") && o.get("commands").isJsonArray()) {
                         int n = 0;
                         for (JsonElement c : o.getAsJsonArray("commands")) {

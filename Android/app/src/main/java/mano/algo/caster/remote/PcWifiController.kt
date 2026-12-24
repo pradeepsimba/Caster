@@ -156,6 +156,7 @@ object PcWifiFileBridge {
     }
 
     fun markStopped(pcId: String? = null) {
+        if (pcId == null || pcId == selectedId) PcTools.clearLists()
         if (pcId == null) {
             activeDevices.clear()
             selectedId = null
@@ -177,6 +178,9 @@ object PcWifiFileBridge {
         paused = false
     }
 
+    /** True after "Disconnect" on the phone, until the phone (or the PC's Connect button) reconnects. */
+    fun isPaused(): Boolean = paused
+
     fun selectDevice(pcId: String): Boolean {
         val now = System.currentTimeMillis()
         val dev = activeDevices[pcId] ?: return false
@@ -186,6 +190,7 @@ object PcWifiFileBridge {
             return false
         }
         paused = false
+        if (selectedId != pcId) PcTools.clearLists()
         selectedId = pcId
         queue.clear()
         synchronized(waiter) { (waiter as Object).notifyAll() }
@@ -444,8 +449,10 @@ object PcWifiFileBridge {
         }
         if (waitMs <= 0L) return emptyList()
         val deadline = System.currentTimeMillis() + waitMs
+        val wasPaused = paused
         synchronized(waiter) {
-            while (true) {
+            // A disconnect or reconnect ends the wait at once, so the PC hears about it without delay.
+            while (paused == wasPaused) {
                 if (isActiveSelected()) {
                     drain().takeIf { it.isNotEmpty() }?.let { return it }
                 }

@@ -9,7 +9,7 @@
     -danger: #EF4444;
     -secondary: #38BDF8;
 }
-.root.dark {
+.root, .root.dark {
     -bg: #07090E;
     -surface: #0E121B;
     -card: #141926;

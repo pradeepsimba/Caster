@@ -225,7 +225,7 @@ public final class CasterApp {
             if (!kind.equals("idle")) {
                 statusPill.getStyleClass().add(kind);
             }
-            pillText.setText(isConnected ? "Connected" : text.length() > 40 ? text.substring(0, 38) + "…" : text);
+            pillText.setText(isConnected ? "Connected" : text.startsWith("Disconnected") ? "Disconnected" : text.length() > 40 ? text.substring(0, 38) + "…" : text);
             if (cameUp) {
                 log("Connected to " + phoneName());
             }
@@ -562,9 +562,22 @@ public final class CasterApp {
             }
             hero.getChildren().addAll(badge, text, UiKit.spacer());
             if (isPaired) {
+                boolean off = client.isDisconnected();
+                Button link = UiKit.button(off ? "Connect" : "Disconnect", "btn-hero", null);
+                link.setOnAction(e -> {
+                    if (off) {
+                        client.connect();
+                    } else {
+                        client.disconnect();
+                        log("Disconnected from " + phoneName());
+                    }
+                });
                 Button forget = UiKit.button("Forget phone", "btn-hero", null);
                 forget.setOnAction(e -> confirmForget());
-                hero.getChildren().add(forget);
+                HBox actions = new HBox(10, link, forget);
+                actions.setAlignment(javafx.geometry.Pos.CENTER_RIGHT);
+                actions.setMinWidth(Region.USE_PREF_SIZE);
+                hero.getChildren().add(actions);
             }
         }
 

@@ -29,7 +29,7 @@ final class ToolsPusher implements Runnable {
     public void run() {
         try {
             while (running) {
-                long sleep = 1000;
+                long sleep = 400; // a tiny request: keeps the delay before a list appears short
                 CasterApi a = api.get();
                 if (a != null) {
                     try {
@@ -43,7 +43,9 @@ final class ToolsPusher implements Runnable {
                                 sleep = 1500;
                             }
                             long now = System.currentTimeMillis();
-                            if (apps && now - lastAppsAt > 8000) {
+                            if (!apps) {
+                                lastAppsAt = 0; // send at once the next time the list is opened
+                            } else if (now - lastAppsAt > 8000) {
                                 lastAppsAt = now;
                                 a.postJson("/api/pc-remote/data", tools.applicationsJson(), 4000);
                             }
