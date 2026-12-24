@@ -4,40 +4,23 @@ import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.pm.ActivityInfo
-import android.hardware.Sensor
-import android.hardware.SensorEvent
-import android.hardware.SensorEventListener
-import android.hardware.SensorManager
 import android.view.WindowManager
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -52,7 +35,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -74,23 +56,24 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
-import mano.algo.caster.remote.GamepadControl
 import mano.algo.caster.remote.GamepadLayout
 import mano.algo.caster.remote.GamepadLayoutStore
-import mano.algo.caster.remote.GamepadMath
+import mano.algo.caster.remote.GamepadOptions
+import mano.algo.caster.remote.GamepadSensors
 import mano.algo.caster.remote.GamepadState
-import mano.algo.caster.remote.LayoutItem
 import mano.algo.caster.remote.PcRemoteController
-import mano.algo.caster.remote.TiltPointer
-import kotlin.math.hypot
+import mano.algo.caster.remote.SensorMode
 import kotlin.math.roundToInt
 
-private enum class PadMode { PLAY, LAYOUTS, EDIT }
+private enum class PadMode { PLAY, LAYOUTS, OPTIONS, EDIT }
 
 /**
  * A game controller on the whole screen (landscape). The controls come from a layout: the built-in one has a D-pad,
  * two sticks, four face buttons, L1/L2/R1/R2, Select and Start, and the owner can make a layout for each game
- * (add, move, resize and remove controls) and switch between them. An optional steering mode turns the phone into a wheel.
+ * (add, move, resize and remove controls) and switch between them. The buttons can be named like an Xbox, PlayStation 5
+ * or Nintendo controller, and the motion sensor can steer, tilt the left stick or look around with the mouse (see
+ * [GamepadOptions]; the maths is in [GamepadSensors]). The pieces live in `PcGamepadControls`, `PcGamepadPanels` and
+ * `PcGamepadSensor`.
  *
  * The PC app turns it into keyboard keys and mouse movement (no driver needed); which key each button presses is
  * written in the PC app's README, and a layout can have its own keys there (matched by the layout's name). Several
@@ -102,6 +85,7 @@ internal fun PcGamepadScreen(onClose: () -> Unit) {
     val context = LocalContext.current
     GamepadLayoutStore.init(context) // reads the saved layouts once; later calls do nothing
     val book by GamepadLayoutStore.book.collectAsStateWithLifecycle()
+    val options by GamepadLayoutStore.options.collectAsStateWithLifecycle()
 
     var mode by remember { mutableStateOf(PadMode.PLAY) }
     var draft by remember { mutableStateOf<GamepadLayout?>(null) } // the layout being edited
@@ -110,21 +94,20 @@ internal fun PcGamepadScreen(onClose: () -> Unit) {
     val layout = if (mode == PadMode.EDIT) draft ?: book.current() else book.current()
 
     var pad by remember { mutableStateOf(GamepadState()) }
-    var steering by remember { mutableStateOf(false) }
-    var invert by remember { mutableStateOf(false) }
-    var wheel by remember { mutableIntStateOf(0) }
+    var tilt by remember { mutableStateOf(0 to 0) } // what the motion sensor says (x, y)
+    var recenter by remember { mutableIntStateOf(0) }
     var sensorMissing by remember { mutableStateOf(false) }
     var barOpen by remember { mutableStateOf(true) }
 
     // Each control changes only its own part of the state, from the latest state (two fingers can land in one frame).
     val update: ((GamepadState) -> GamepadState) -> Unit = { change -> pad = change(pad) }
 
-    // Steering overrides the left stick's sideways axis while the stick is not used sideways.
-    val shown = if (steering && mode == PadMode.PLAY && pad.lx == 0) pad.copy(lx = if (invert) -wheel else wheel) else pad
+    // The sensor fills in the stick it drives while that stick is not being touched.
+    val shown = if (mode == PadMode.PLAY) GamepadSensors.merge(pad, options.sensor, tilt.first, tilt.second) else pad
 
     fun idle() {
         pad = GamepadState()
-        wheel = 0
+        tilt = 0 to 0
     }
 
     fun finishEditing() {
@@ -171,10 +154,16 @@ internal fun PcGamepadScreen(onClose: () -> Unit) {
         latestDraft?.let { done -> GamepadLayoutStore.update { it.with(done) } }
     }
 
-    SteeringEffect(enabled = steering, onWheel = { wheel = it }, onUnavailable = {
-        steering = false
-        sensorMissing = true
-    })
+    GamepadSensorEffect(
+        mode = if (mode == PadMode.PLAY || mode == PadMode.OPTIONS) options.sensor else SensorMode.OFF,
+        options = options,
+        recenter = recenter,
+        onAxes = { x, y -> tilt = x to y },
+        onUnavailable = {
+            GamepadLayoutStore.updateOptions { it.copy(sensor = SensorMode.OFF) }
+            sensorMissing = true
+        },
+    )
 
     // Send on every change, and repeat while something is held so the PC knows the phone is still there.
     val latest by rememberUpdatedState(shown)
@@ -197,7 +186,7 @@ internal fun PcGamepadScreen(onClose: () -> Unit) {
         onDismissRequest = {
             when (mode) {
                 PadMode.PLAY -> onClose()
-                PadMode.LAYOUTS -> mode = PadMode.PLAY
+                PadMode.LAYOUTS, PadMode.OPTIONS -> mode = PadMode.PLAY
                 PadMode.EDIT -> finishEditing()
             }
         },
@@ -239,6 +228,7 @@ internal fun PcGamepadScreen(onClose: () -> Unit) {
                     if (mode == PadMode.EDIT) {
                         EditableControl(
                             item = item,
+                            style = options.style,
                             selected = selected == item.id,
                             modifier = itemModifier,
                             onSelect = { selected = item.id },
@@ -248,7 +238,7 @@ internal fun PcGamepadScreen(onClose: () -> Unit) {
                             },
                         )
                     } else {
-                        ControlView(item.control, pad, update, interactive = mode == PadMode.PLAY, modifier = itemModifier)
+                        ControlView(item.control, options.style, pad, update, interactive = mode == PadMode.PLAY, modifier = itemModifier)
                     }
                 } }
 
@@ -296,20 +286,16 @@ internal fun PcGamepadScreen(onClose: () -> Unit) {
                                 PadMode.PLAY -> {
                                     BarButton("Exit", onClick = onClose)
                                     BarButton("Layouts · ${layout.name.take(14)}") { idle(); mode = PadMode.LAYOUTS }
-                                    BarButton(if (steering) "Steering: ON" else "Steering", color = if (steering) ACCENT else Color.White) {
-                                        steering = !steering
-                                        sensorMissing = false
-                                        wheel = 0
-                                    }
-                                    if (steering) BarButton(if (invert) "Flipped" else "Flip") { invert = !invert }
+                                    BarButton("Options") { idle(); mode = PadMode.OPTIONS }
+                                    if (options.sensor != SensorMode.OFF) BarButton("Recenter") { recenter++ }
                                 }
-                                PadMode.LAYOUTS -> BarButton("Back") { mode = PadMode.PLAY }
+                                PadMode.LAYOUTS, PadMode.OPTIONS -> BarButton("Back") { mode = PadMode.PLAY }
                                 PadMode.EDIT -> {
                                     BarButton("Done", color = ACCENT) { finishEditing() }
                                     BarButton("+ Add") { picking = true }
                                     val id = selected
                                     if (id != null) {
-                                        BarButton("Delete", color = Color(0xFFFFB4AB)) {
+                                        BarButton("Delete", color = DANGER) {
                                             draft = (draft ?: layout).remove(id)
                                             selected = null
                                         }
@@ -323,7 +309,7 @@ internal fun PcGamepadScreen(onClose: () -> Unit) {
                 if (sensorMissing && mode == PadMode.PLAY) {
                     Text(
                         "This phone has no rotation sensor.",
-                        color = Color(0xFFFFB4AB),
+                        color = DANGER,
                         fontSize = 12.sp,
                         modifier = Modifier.align(Alignment.TopCenter).padding(top = 56.dp),
                     )
@@ -332,6 +318,18 @@ internal fun PcGamepadScreen(onClose: () -> Unit) {
                     Text(
                         "Tap + Add to put a control here. Drag it to move it, drag the blue ↔ corner to resize it.",
                         color = Color.White.copy(alpha = 0.7f),
+                        modifier = Modifier.align(Alignment.Center),
+                    )
+                }
+
+                if (mode == PadMode.OPTIONS) {
+                    OptionsPanel(
+                        options = options,
+                        sensorMissing = sensorMissing,
+                        maxHeight = maxHeight - 24.dp,
+                        onChange = { change -> sensorMissing = false; GamepadLayoutStore.updateOptions(change) },
+                        onRecenter = { recenter++ },
+                        onDone = { mode = PadMode.PLAY },
                         modifier = Modifier.align(Alignment.Center),
                     )
                 }
@@ -360,28 +358,18 @@ internal fun PcGamepadScreen(onClose: () -> Unit) {
         }
 
         if (picking) {
-            AlertDialog(
-                onDismissRequest = { picking = false },
-                title = { Text("Add a control") },
-                text = {
-                    LazyColumn(Modifier.heightIn(max = 260.dp)) {
-                        items(GamepadControl.entries.toList()) { control ->
-                            Text(
-                                control.title,
-                                modifier = Modifier.fillMaxWidth().clickable {
-                                    val next = (draft ?: layout)
-                                    if (next.items.size < GamepadLayout.MAX_ITEMS) {
-                                        val added = next.add(control)
-                                        draft = added
-                                        selected = added.items.last().id
-                                    }
-                                    picking = false
-                                }.padding(vertical = 12.dp, horizontal = 4.dp),
-                            )
-                        }
+            AddControlDialog(
+                style = options.style,
+                onCancel = { picking = false },
+                onPick = { control ->
+                    val next = (draft ?: layout)
+                    if (next.items.size < GamepadLayout.MAX_ITEMS) {
+                        val added = next.add(control)
+                        draft = added
+                        selected = added.items.last().id
                     }
+                    picking = false
                 },
-                confirmButton = { TextButton(onClick = { picking = false }) { Text("Cancel") } },
             )
         }
     }
@@ -389,251 +377,6 @@ internal fun PcGamepadScreen(onClose: () -> Unit) {
 
 private const val HEARTBEAT_MS = 80L
 private const val PROFILE_EVERY_MS = 3000L
-private val HANDLE_SIZE = 40.dp
-private const val WIDE_W = 1.45f
-private const val WIDE_H = 0.77f
-private val ACCENT = Color(0xFF7AD0FF)
-private val BUTTON_UP = Color.White.copy(alpha = 0.10f)
-private val BUTTON_DOWN = Color(0xFF3B82F6)
-
-@Composable
-private fun BarButton(label: String, color: Color = Color.White, onClick: () -> Unit) {
-    TextButton(onClick = onClick) { Text(label, color = color, fontSize = 13.sp) }
-}
-
-/** One control of the layout, as it is played: a button or a stick. */
-@Composable
-private fun ControlView(
-    control: GamepadControl,
-    current: GamepadState,
-    update: ((GamepadState) -> GamepadState) -> Unit,
-    interactive: Boolean,
-    modifier: Modifier,
-) {
-    if (control.stick) {
-        PadStick(control.title, interactive, modifier) { x, y ->
-            update { if (control.right) it.copy(rx = x, ry = y) else it.copy(lx = x, ly = y) }
-        }
-    } else {
-        PadButton(control, current.buttons and control.bit != 0, interactive, modifier) { down -> update { it.withButton(control.bit, down) } }
-    }
-}
-
-/** A control in the editor: it looks the same, does nothing when touched, and follows a finger that drags it. */
-@Composable
-private fun EditableControl(
-    item: LayoutItem,
-    selected: Boolean,
-    modifier: Modifier,
-    onSelect: () -> Unit,
-    onDrag: (Float, Float) -> Unit,
-) {
-    Box(
-        modifier = modifier
-            .border(if (selected) 2.dp else 1.dp, if (selected) ACCENT else Color.White.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
-            .pointerInput(item.id) { detectTapGestures { onSelect() } }
-            .pointerInput(item.id) {
-                detectDragGestures(onDragStart = { onSelect() }) { change, drag ->
-                    change.consume()
-                    onDrag(drag.x, drag.y)
-                }
-            },
-    ) {
-        ControlView(item.control, GamepadState(), { }, interactive = false, modifier = Modifier.fillMaxSize())
-    }
-}
-
-/** The list of layouts: pick one, edit, copy, delete, or make a new one for a game. */
-@Composable
-private fun LayoutsPanel(
-    active: String,
-    layouts: List<GamepadLayout>,
-    builtIn: String,
-    onUse: (String) -> Unit,
-    onEdit: (GamepadLayout) -> Unit,
-    onCopy: (GamepadLayout) -> Unit,
-    onDelete: (String) -> Unit,
-    onCreate: (String) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    var newName by remember { mutableStateOf("") }
-    var confirm by remember { mutableStateOf<String?>(null) }
-    Surface(
-        shape = RoundedCornerShape(18.dp),
-        color = Color(0xFF1B2029),
-        modifier = modifier.widthIn(max = 460.dp).fillMaxWidth(0.8f),
-    ) {
-        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("Game layouts", color = Color.White, fontWeight = FontWeight.SemiBold)
-            LazyColumn(Modifier.heightIn(max = 150.dp)) {
-                items(layouts, key = { it.name }) { l ->
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        TextButton(onClick = { onUse(l.name) }, modifier = Modifier.weight(1f)) {
-                            Text(
-                                (if (l.name == active) "★ " else "☆ ") + l.name,
-                                color = if (l.name == active) ACCENT else Color.White,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                        }
-                        TextButton(onClick = { onEdit(l) }) { Text(if (l.name == builtIn) "Customize" else "Edit", fontSize = 12.sp) }
-                        TextButton(onClick = { onCopy(l) }) { Text("Copy", fontSize = 12.sp) }
-                        if (l.name != builtIn) {
-                            TextButton(onClick = {
-                                if (confirm == l.name) {
-                                    confirm = null
-                                    onDelete(l.name)
-                                } else {
-                                    confirm = l.name
-                                }
-                            }) { Text(if (confirm == l.name) "Sure?" else "Delete", color = Color(0xFFFFB4AB), fontSize = 12.sp) }
-                        }
-                    }
-                }
-            }
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(
-                    value = newName,
-                    onValueChange = { newName = it.take(GamepadLayout.MAX_NAME) },
-                    singleLine = true,
-                    label = { Text("New layout (the game's name)") },
-                    modifier = Modifier.weight(1f),
-                )
-                TextButton(
-                    enabled = GamepadLayout.cleanName(newName) != null,
-                    onClick = {
-                        onCreate(newName)
-                        newName = ""
-                    },
-                ) { Text("Create") }
-            }
-        }
-    }
-}
-
-/** One button: down while a finger is on it. Compose gives every finger to the control it landed on, so any number work at once. */
-@Composable
-private fun PadButton(control: GamepadControl, down: Boolean, interactive: Boolean, modifier: Modifier, onDown: (Boolean) -> Unit) {
-    val shape = if (control.wide) RoundedCornerShape(14.dp) else CircleShape
-    val touch = if (interactive) {
-        Modifier.pointerInput(control) {
-            awaitEachGesture {
-                awaitFirstDown(requireUnconsumed = false)
-                onDown(true)
-                try {
-                    do {
-                        val event = awaitPointerEvent()
-                    } while (event.changes.any { it.pressed })
-                } finally {
-                    onDown(false)
-                }
-            }
-        }
-    } else {
-        Modifier
-    }
-    Box(
-        contentAlignment = Alignment.Center,
-        modifier = modifier
-            .clip(shape)
-            .background(if (down) BUTTON_DOWN else BUTTON_UP)
-            .semantics { contentDescription = control.title }
-            .then(touch),
-    ) {
-        Text(control.label, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = if (control.wide) 13.sp else 18.sp)
-    }
-}
-
-/** An analog stick: drag the knob, let go and it springs back to the middle. */
-@Composable
-private fun PadStick(description: String, interactive: Boolean, modifier: Modifier = Modifier, onChange: (Int, Int) -> Unit) {
-    var knob by remember { mutableStateOf(Offset.Zero) }
-    val touch = if (interactive) {
-        Modifier.pointerInput(Unit) {
-            awaitEachGesture {
-                val down = awaitFirstDown(requireUnconsumed = false)
-                val centre = Offset(size.width / 2f, size.height / 2f)
-                val radius = size.width / 2f * 0.62f
-                fun follow(at: Offset) {
-                    val d = at - centre
-                    val (x, y) = GamepadMath.stick(d.x, d.y, radius)
-                    knob = if (x == 0 && y == 0) {
-                        Offset.Zero
-                    } else {
-                        val len = hypot(d.x, d.y)
-                        val k = if (len > radius) radius / len else 1f
-                        Offset(d.x * k, d.y * k)
-                    }
-                    onChange(x, y)
-                }
-                follow(down.position)
-                try {
-                    do {
-                        val event = awaitPointerEvent()
-                        event.changes.firstOrNull { it.pressed }?.let { follow(it.position) }
-                    } while (event.changes.any { it.pressed })
-                } finally {
-                    knob = Offset.Zero
-                    onChange(0, 0)
-                }
-            }
-        }
-    } else {
-        Modifier
-    }
-    Box(
-        contentAlignment = Alignment.Center,
-        modifier = modifier
-            .clip(CircleShape)
-            .background(Color.White.copy(alpha = 0.06f))
-            .semantics { contentDescription = description }
-            .then(touch),
-    ) {
-        Box(
-            Modifier
-                .offset { IntOffset(knob.x.roundToInt(), knob.y.roundToInt()) }
-                .fillMaxSize(0.42f)
-                .clip(CircleShape)
-                .background(if (knob == Offset.Zero) Color.White.copy(alpha = 0.22f) else BUTTON_DOWN),
-        )
-    }
-}
-
-/**
- * Steering by turning the phone like a wheel (about the axis that comes out of the screen). The pose when it is
- * switched on is "straight"; [onWheel] gets -127..127.
- */
-@Composable
-private fun SteeringEffect(enabled: Boolean, onWheel: (Int) -> Unit, onUnavailable: () -> Unit) {
-    val context = LocalContext.current
-    DisposableEffect(enabled) {
-        if (!enabled) return@DisposableEffect onDispose { }
-        val manager = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
-        val sensor = manager?.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR)
-            ?: manager?.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
-        if (manager == null || sensor == null) {
-            onUnavailable()
-            return@DisposableEffect onDispose { }
-        }
-        var neutral: FloatArray? = null
-        val q = FloatArray(4)
-        val listener = object : SensorEventListener {
-            override fun onSensorChanged(event: SensorEvent) {
-                SensorManager.getQuaternionFromVector(q, event.values)
-                val n = neutral ?: q.copyOf().also { neutral = it }
-                val rot = TiltPointer.relativeRotationDegrees(n, q)
-                // Turning the phone anticlockwise (seen from the front) is a turn to the left.
-                onWheel(GamepadMath.tilt(-rot[2]))
-            }
-
-            override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
-        }
-        manager.registerListener(listener, sensor, SensorManager.SENSOR_DELAY_GAME)
-        onDispose {
-            manager.unregisterListener(listener)
-            onWheel(0)
-        }
-    }
-}
 
 private tailrec fun Context.findActivity(): Activity? = when (this) {
     is Activity -> this

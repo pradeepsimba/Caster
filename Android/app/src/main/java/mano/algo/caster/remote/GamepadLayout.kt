@@ -26,6 +26,8 @@ enum class GamepadControl(
     R2("R2", "R2", GamepadState.R2, wide = true),
     SELECT("Select", "Select", GamepadState.SELECT, wide = true),
     START("Start", "Start", GamepadState.START, wide = true),
+    L3("L3 (press left stick)", "L3", GamepadState.L3),
+    R3("R3 (press right stick)", "R3", GamepadState.R3),
     LEFT_STICK("Left stick", "", 0, stick = true),
     RIGHT_STICK("Right stick (mouse)", "", 0, stick = true, right = true),
     ;
@@ -97,6 +99,7 @@ data class GamepadLayout(val name: String, val items: List<LayoutItem> = emptyLi
                     item(GamepadControl.CIRCLE, 0.964f, 0.45f), item(GamepadControl.CROSS, 0.91f, 0.45f + b),
                     item(GamepadControl.LEFT_STICK, 0.24f, 0.79f), item(GamepadControl.RIGHT_STICK, 0.76f, 0.79f),
                     item(GamepadControl.SELECT, 0.44f, 0.93f), item(GamepadControl.START, 0.56f, 0.93f),
+                    item(GamepadControl.L3, 0.40f, 0.78f), item(GamepadControl.R3, 0.60f, 0.78f),
                 ),
             )
         }

@@ -56,10 +56,21 @@ public final class CasterClient {
         this.listener = listener;
         this.tools = new CasterTools(settings, () -> api);
         this.input = new InputExecutor(tools, settings.gamepadKeys, settings.gamepadProfiles, true);
+        applyGamepadSettings(); // the saved mouse speed too, not only the keys
     }
 
     public CasterSettings settings() {
         return settings;
+    }
+
+    /** Puts the keys chosen on the Gamepad page into use (call after changing {@code settings.gamepad*}). */
+    public void applyGamepadSettings() {
+        input.configureGamepad(settings.gamepadKeys, settings.gamepadProfiles, settings.gamepadMouseSpeed);
+    }
+
+    /** The game layouts the phone has had open, for the Gamepad page's list. */
+    public java.util.List<String> seenGamepadLayouts() {
+        return input.seenGamepadLayouts();
     }
 
     /** The UDP port the phone's fast mouse packets go to (0 while there is no session). */

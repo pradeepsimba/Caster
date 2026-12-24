@@ -197,7 +197,7 @@ class GamepadTest {
     @Test
     void everyDefaultIsAKnownKey() {
         Map<String, Integer> d = Gamepad.defaults();
-        assertEquals(18, d.size());
+        assertEquals(20, d.size());
         d.forEach((name, code) -> assertTrue(code > 0, name));
     }
 
@@ -254,5 +254,118 @@ class GamepadTest {
         assertNull(InputExecutor.parseGamepad("7,32,-100"));
         assertNull(InputExecutor.parseGamepad("a,b,c,d,e,f"));
         assertNull(InputExecutor.parseGamepad(""));
+    }
+
+    @Test
+    void aKeyCanBeACombinationAndTheStickPressesAreButtons() {
+        Gamepad g = newPad(Map.of("cross", "CTRL+C", "l3", "MOUSE3"));
+        g.apply(1, Gamepad.CROSS, 0, 0, 0, 0, 1000);
+        assertEquals(Set.of(KeyEvent.VK_CONTROL, KeyEvent.VK_C), g.heldCodes());
+        g.apply(2, Gamepad.CROSS | Gamepad.L3 | Gamepad.R3, 0, 0, 0, 0, 1020);
+        assertTrue(g.heldCodes().contains(Gamepad.MOUSE + 3));
+        assertTrue(g.heldCodes().contains(KeyEvent.VK_V)); // R3 default
+        g.apply(3, 0, 0, 0, 0, 0, 1040);
+        assertTrue(g.heldCodes().isEmpty());
+    }
+
+    @Test
+    void keyTextIsCheckedAndRoundTrips() {
+        assertArrayEquals(new int[]{KeyEvent.VK_CONTROL, KeyEvent.VK_SHIFT, KeyEvent.VK_M}, Gamepad.codesFor("ctrl+shift+m"));
+        assertNull(Gamepad.codesFor("A+B+C+D+E"));   // more than four keys
+        assertNull(Gamepad.codesFor("NOTAKEY"));
+        assertNull(Gamepad.codesFor("?"));
+        assertNull(Gamepad.codesFor("CTRL+"));
+        assertEquals("CTRL+C", Gamepad.text(Gamepad.codesFor("CTRL+C")));
+        assertEquals("SPACE", Gamepad.defaultText("cross"));
+        assertEquals("MOUSE1", Gamepad.text(Gamepad.codesFor("mouse1")));
+        assertEquals(20, Gamepad.controlNames().size());
+    }
+
+    @Test
+    void theKeyPageNamesKeysTheWayTheSettingsFileReadsThem() {
+        for (javafx.scene.input.KeyCode c : new javafx.scene.input.KeyCode[]{
+                javafx.scene.input.KeyCode.A, javafx.scene.input.KeyCode.DIGIT5, javafx.scene.input.KeyCode.CONTROL,
+                javafx.scene.input.KeyCode.ESCAPE, javafx.scene.input.KeyCode.F5, javafx.scene.input.KeyCode.SPACE,
+                javafx.scene.input.KeyCode.UP, javafx.scene.input.KeyCode.TAB, javafx.scene.input.KeyCode.ENTER}) {
+            String name = GamepadPage.keyName(c);
+            assertNotNull(name, c.name());
+            assertTrue(Gamepad.codeFor(name) > 0, name);
+        }
+        assertEquals("5", GamepadPage.keyName(javafx.scene.input.KeyCode.DIGIT5));
+        assertEquals("CTRL", GamepadPage.keyName(javafx.scene.input.KeyCode.CONTROL));
+        assertNull(GamepadPage.keyName(null));
+    }
+
+    @Test
+    void settingsCanBeChangedWhileRunningAndAGameKeepsItsOwnKeys() {
+        Gamepad g = newPad(null);
+        g.useProfile("Racing");
+        assertEquals(List.of("Racing"), g.seenProfiles());
+        g.apply(1, Gamepad.CROSS, 0, 0, 0, 0, 1000);
+        assertEquals(Set.of(KeyEvent.VK_SPACE), g.heldCodes());
+
+        // keys edited on the PC: whatever is held is let go, then the new key is used
+        g.configure(Map.of("cross", "X"), Map.of("racing", Map.of("cross", "Z")), 30);
+        assertTrue(g.heldCodes().isEmpty());
+        g.apply(2, Gamepad.CROSS, 0, 0, 0, 0, 1020);
+        assertEquals(Set.of(KeyEvent.VK_Z), g.heldCodes()); // the game's key beats the all-games key
+        g.apply(3, 0, 0, 0, 0, 0, 1040);
+
+        g.useProfile("Other");
+        g.apply(4, Gamepad.CROSS, 0, 0, 0, 0, 1060);
+        assertEquals(Set.of(KeyEvent.VK_X), g.heldCodes());
+        assertEquals(List.of("Racing", "Other"), g.seenProfiles());
+    }
+
+    @Test
+    void aCombinationGoesDownModifierFirstAndComesUpModifierLast() {
+        for (String combo : new String[]{"ALT+1", "WIN+D", "CTRL+SHIFT+M", "C+CTRL"}) {
+            events.clear();
+            Gamepad g = newPad(Map.of("cross", combo));
+            g.apply(1, Gamepad.CROSS, 0, 0, 0, 0, 1000);
+            g.apply(2, 0, 0, 0, 0, 0, 1020);
+            int[] codes = Gamepad.codesFor(combo);
+            int n = codes.length;
+            assertEquals(2 * n, events.size(), combo + " " + events);
+            for (int i = 0; i < n; i++) {
+                assertEquals("+" + codes[i], events.get(i), combo + " down " + events);
+                assertEquals("-" + codes[n - 1 - i], events.get(n + i), combo + " up " + events);
+            }
+            int lastModifierIndex = -1;
+            for (int i = 0; i < n; i++) {
+                if (Gamepad.text(new int[]{codes[i]}).matches("CTRL|SHIFT|ALT|WINDOWS")) {
+                    lastModifierIndex = i;
+                }
+            }
+            assertTrue(lastModifierIndex < n - 1, combo + ": a normal key comes after the modifiers");
+        }
+    }
+
+    @Test
+    void theHttpFallbackCarriesTheStickPresses() {
+        int[] s = InputExecutor.parseGamepad("5," + (Gamepad.L3 | Gamepad.R3) + ",0,0,0,0");
+        assertEquals(Gamepad.L3 | Gamepad.R3, s[1]);
+        pad.apply(s[0], s[1], s[2], s[3], s[4], s[5], 1000);
+        assertEquals(Set.of(KeyEvent.VK_CONTROL, KeyEvent.VK_V), pad.heldCodes());
+    }
+
+    @Test
+    void theSavedMouseSpeedIsInUseFromTheStart() throws Exception {
+        CasterSettings settings = new CasterSettings();
+        settings.gamepadMouseSpeed = 44;
+        CasterClient client = new CasterClient(settings, new CasterClient.Listener() {
+            public void onStatus(String text, boolean connected) { }
+            public void onCommandCount(long total) { }
+            public void onNote(String text) { }
+        });
+        java.lang.reflect.Field f = CasterClient.class.getDeclaredField("input");
+        f.setAccessible(true);
+        java.lang.reflect.Field g = InputExecutor.class.getDeclaredField("gamepad");
+        g.setAccessible(true);
+        Gamepad pad = (Gamepad) g.get(f.get(client));
+        java.lang.reflect.Field speed = Gamepad.class.getDeclaredField("mouseSpeed");
+        speed.setAccessible(true);
+        assertEquals(44.0, (double) speed.get(pad));
+        client.stop();
     }
 }

@@ -137,4 +137,43 @@ class GamepadLayoutTest {
         assertEquals("Zelda 3", GamepadLayout.uniqueName("Zelda", listOf("zelda", "Zelda 2")))
         assertEquals("Zelda", GamepadLayout.uniqueName("Zelda", listOf("Mario")))
     }
+
+    @Test
+    fun noControlOfTheBuiltInLayoutCoversAnotherOnCommonScreens() {
+        for ((w, h) in listOf(1920f to 1080f, 2520f to 1080f, 2400f to 1080f, 1280f to 720f)) {
+            val unit = minOf(w, h)
+            fun rect(i: LayoutItem): FloatArray {
+                val cw = i.size * unit * (if (i.control.wide) 1.45f else 1f)
+                val ch = i.size * unit * (if (i.control.wide) 0.77f else 1f)
+                return floatArrayOf(i.x * w - cw / 2, i.y * h - ch / 2, i.x * w + cw / 2, i.y * h + ch / 2)
+            }
+            val items = GamepadLayout.builtIn().items
+            for (a in items) for (b in items) {
+                if (a.id >= b.id) continue
+                val ra = rect(a)
+                val rb = rect(b)
+                val overlapX = minOf(ra[2], rb[2]) - maxOf(ra[0], rb[0])
+                val overlapY = minOf(ra[3], rb[3]) - maxOf(ra[1], rb[1])
+                // a stick is round: its bounding box corners are empty, so sticks only need to clear the buttons' boxes by the circle
+                val overlaps = overlapX > 2f && overlapY > 2f
+                if (a.control.stick || b.control.stick) {
+                    val s = if (a.control.stick) a else b
+                    val o = if (a.control.stick) b else a
+                    val ro = rect(o)
+                    val cx = s.x * w
+                    val cy = s.y * h
+                    val nearestX = cx.coerceIn(ro[0], ro[2])
+                    val nearestY = cy.coerceIn(ro[1], ro[3])
+                    val dist = Math.hypot((cx - nearestX).toDouble(), (cy - nearestY).toDouble())
+                    assertTrue("${a.control} and ${b.control} overlap on ${w}x$h", dist >= s.size * unit / 2 - 2)
+                } else {
+                    assertTrue("${a.control} and ${b.control} overlap on ${w}x$h", !overlaps)
+                }
+            }
+            for (i in items) {
+                assertTrue(i.x in 0f..1f && i.y in 0f..1f)
+                assertTrue("${i.control} falls off the bottom on ${w}x$h", rect(i)[3] <= h + 1f)
+            }
+        }
+    }
 }

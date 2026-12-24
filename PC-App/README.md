@@ -30,19 +30,29 @@ power, volume, brightness and the process and application lists. It runs on Wind
 - **Game controller** (phone: PC tools, Game controller): the phone's on-screen controller becomes keyboard keys and
   mouse movement, so no driver is needed. Defaults: D-pad = arrow keys, left stick = W A S D, right stick = mouse,
   cross = Space, circle = E, square = R, triangle = F, L1 = Shift, L2 = right mouse button, R1 = Q, R2 = left mouse
-  button, Select = Tab, Start = Esc. To change them add `gamepadKeys` to `~/.pcoid/caster.json`, for example
-  `"gamepadKeys": { "cross": "ENTER", "r2": "MOUSE1", "lstickup": "UP" }` (names: up, down, left, right, triangle,
-  cross, square, circle, l1, l2, r1, r2, select, start, lstickup, lstickdown, lstickleft, lstickright; keys: A-Z,
-  0-9, F1-F12, SPACE, ENTER, ESC, TAB, SHIFT, CTRL, ALT, arrows, MOUSE1/2/3). Every key is let go if the phone stops
-  sending (about half a second), when the phone leaves the screen, and when the app quits. Games that accept only a
-  real Xbox/XInput controller do not see this; that needs a virtual-controller driver (ViGEmBus), which Caster does
-  not install.
+  button, L3 = Ctrl, R3 = V, Select = Tab, Start = Esc. Every key is let go if the phone stops sending (about half a
+  second), when the phone leaves the screen, and when the app quits. Games that accept only a real Xbox/XInput
+  controller do not see this; that needs a virtual-controller driver (ViGEmBus), which Caster does not install.
+- **Choose the keys** (PC app, **Gamepad** page): click the key next to a button and press the key you want, or a
+  combination such as Ctrl+C (up to four keys); the **Mouse** menu gives the left, right or middle mouse button, and
+  **Reset** goes back to the default. Pick a game in "Keys for" (the names of the layouts the phone has opened appear
+  there, or add one by typing its name) to give that game its own keys; buttons you leave alone use the "All games"
+  key. A slider sets how fast the right stick and tilt-to-mouse move the pointer. "Buttons named like" only changes
+  the names shown here (Generic, Xbox, PlayStation 5, Nintendo). Changes apply at once. They are stored in
+  `~/.pcoid/caster.json` as `gamepadKeys` (all games), `gamepadProfiles` (per game, for example
+  `"gamepadProfiles": { "Racing": { "cross": "SPACE", "r2": "UP", "lstickleft": "LEFT" } }`, matched without regard to
+  case), `gamepadMouseSpeed` (4 to 60, default 20) and `gamepadStyle`. Control names: up, down, left, right,
+  triangle, cross, square, circle, l1, l2, r1, r2, select, start, l3, r3, lstickup, lstickdown, lstickleft,
+  lstickright; keys: A-Z, 0-9, F1-F12, SPACE, ENTER, ESC, TAB, SHIFT, CTRL, ALT, arrows, MOUSE1/2/3.
 - **A layout for each game**: on the phone the controller has a "Layouts" button. Make a layout named after the game
   (empty, or a copy of one you have), then add, drag, resize and remove controls. The built-in "Default" layout cannot
-  be changed, but "Customize" makes an editable copy. The phone tells this app which layout is open, and if
-  `caster.json` has `gamepadProfiles` with that name its keys apply while it is open, for example
-  `"gamepadProfiles": { "Racing": { "cross": "SPACE", "r2": "UP", "lstickleft": "LEFT" } }` (the name is matched
-  without regard to case; anything not listed keeps the `gamepadKeys` / default key).
+  be changed, but "Customize" makes an editable copy. The phone tells this app which layout is open, and that game's
+  keys (above) apply while it is open.
+- **Controller options** (phone: Options button in the controller): name the buttons like an Xbox, PlayStation 5 or
+  Nintendo controller (only the labels change), and use the motion sensor as a steering wheel (left stick sideways),
+  to tilt the left stick, or to look around with the mouse (right stick). Sensitivity Low/Medium/High, flip
+  left-right or up-down, and "Recenter" to set the pose that counts as straight. This is all done on the phone, so
+  the PC sees the same stick movements either way.
 - **Limits of any remote mouse**: Windows does not let a normal program control elevated (administrator) windows, the UAC
   prompt or the lock screen; Wayland (Linux) and macOS need their own input permissions.
 - **Not supported**: WebRTC screen streaming (the phone falls back to JPEG pictures automatically), HTTPS phones

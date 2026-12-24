@@ -150,6 +150,15 @@ final class InputExecutor implements UdpInputServer.Pointer {
         gamepad.shutdown();
     }
 
+    /** The user changed the game controller's keys or mouse speed on the Gamepad page. */
+    void configureGamepad(java.util.Map<String, String> keys, java.util.Map<String, java.util.Map<String, String>> perGame, int mouseSpeed) {
+        gamepad.configure(keys, perGame, mouseSpeed);
+    }
+
+    java.util.List<String> seenGamepadLayouts() {
+        return gamepad.seenProfiles();
+    }
+
     private void gamepadKey(int code, boolean down) {
         if (code >= Gamepad.MOUSE) {
             button(code - Gamepad.MOUSE, down);
