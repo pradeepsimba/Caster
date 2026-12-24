@@ -226,6 +226,28 @@ class GamepadTest {
     }
 
     @Test
+    void theTaskManagerIsToldToLookNowWhenThePhoneOpensIt() {
+        CasterTools tools = new CasterTools(new CasterSettings(), () -> null);
+        int[] pokes = {0};
+        tools.setToolsPoke(() -> pokes[0]++);
+        InputExecutor input = new InputExecutor(tools, null, null, false);
+        input.execute("tools:now");
+        input.execute("tools:now");
+        assertEquals(2, pokes[0]);
+        input.shutdown();
+
+        // a poke wakes the pusher's wait at once (it must not sleep out its half second)
+        ToolsPusher pusher = new ToolsPusher(() -> null, tools);
+        Thread t = new Thread(pusher);
+        t.setDaemon(true);
+        t.start();
+        pusher.poke();
+        pusher.stop();
+        assertDoesNotThrow(() -> t.join(2000));
+        assertFalse(t.isAlive(), "the pusher ends promptly after stop()");
+    }
+
+    @Test
     void theHttpCommandCarriesTheSameState() {
         assertArrayEquals(new int[]{7, 32, -100, 50, 0, 127}, InputExecutor.parseGamepad("7,32,-100,50,0,127"));
         assertArrayEquals(new int[]{1, 2, 3, 4, 5, 6}, InputExecutor.parseGamepad(" 1, 2 ,3,4,5,6 "));

@@ -131,6 +131,11 @@ object PcRemoteController {
         }
     }
 
+    /** Tells the PC app to send the process or application list now (older PC apps ignore it and answer within a second). */
+    fun sendToolsNow() {
+        if (_mode.value == Mode.WIFI_FILE) PcWifiFileBridge.sendToolsNow()
+    }
+
     fun sendSystemAction(action: String) {
         if (_mode.value == Mode.WIFI_FILE) {
             if (trySendWebRtc(org.json.JSONObject().put("type", "system").put("action", action))) return

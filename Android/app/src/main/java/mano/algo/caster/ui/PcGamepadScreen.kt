@@ -252,6 +252,38 @@ internal fun PcGamepadScreen(onClose: () -> Unit) {
                     }
                 } }
 
+                // The resize handle on the corner of the selected control: drag it to make the control bigger or smaller
+                if (mode == PadMode.EDIT) {
+                    layout.items.firstOrNull { it.id == selected }?.let { sel ->
+                        val wf = if (sel.control.wide) WIDE_W else 1f
+                        val hf = if (sel.control.wide) WIDE_H else 1f
+                        val handle = with(density) { HANDLE_SIZE.toPx() }
+                        val cornerX = sel.x * widthPx + sel.size * unit * wf / 2
+                        val cornerY = sel.y * heightPx + sel.size * unit * hf / 2
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .offset {
+                                    IntOffset(
+                                        (cornerX - handle / 2).coerceIn(0f, widthPx - handle).roundToInt(),
+                                        (cornerY - handle / 2).coerceIn(0f, heightPx - handle).roundToInt(),
+                                    )
+                                }
+                                .size(HANDLE_SIZE)
+                                .clip(CircleShape)
+                                .background(ACCENT)
+                                .semantics { contentDescription = "Resize" }
+                                .pointerInput(sel.id) {
+                                    detectDragGestures { change, drag ->
+                                        change.consume()
+                                        // The control grows around its centre, so its corner moves twice as fast as its size.
+                                        draft = (draft ?: layout).resize(sel.id, 2f * drag.x / (unit * wf))
+                                    }
+                                },
+                        ) { Text("↔", color = Color.Black, fontWeight = FontWeight.Bold) }
+                    }
+                }
+
                 // Top bar
                 Surface(
                     shape = RoundedCornerShape(50),
@@ -277,8 +309,6 @@ internal fun PcGamepadScreen(onClose: () -> Unit) {
                                     BarButton("+ Add") { picking = true }
                                     val id = selected
                                     if (id != null) {
-                                        BarButton("Smaller") { draft = (draft ?: layout).resize(id, -SIZE_STEP) }
-                                        BarButton("Bigger") { draft = (draft ?: layout).resize(id, SIZE_STEP) }
                                         BarButton("Delete", color = Color(0xFFFFB4AB)) {
                                             draft = (draft ?: layout).remove(id)
                                             selected = null
@@ -300,7 +330,7 @@ internal fun PcGamepadScreen(onClose: () -> Unit) {
                 }
                 if (mode == PadMode.EDIT && layout.items.isEmpty()) {
                     Text(
-                        "Tap + Add to put a control here. Drag it to move it.",
+                        "Tap + Add to put a control here. Drag it to move it, drag the blue ↔ corner to resize it.",
                         color = Color.White.copy(alpha = 0.7f),
                         modifier = Modifier.align(Alignment.Center),
                     )
@@ -359,7 +389,7 @@ internal fun PcGamepadScreen(onClose: () -> Unit) {
 
 private const val HEARTBEAT_MS = 80L
 private const val PROFILE_EVERY_MS = 3000L
-private const val SIZE_STEP = 0.02f
+private val HANDLE_SIZE = 40.dp
 private const val WIDE_W = 1.45f
 private const val WIDE_H = 0.77f
 private val ACCENT = Color(0xFF7AD0FF)

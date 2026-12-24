@@ -397,6 +397,11 @@ object PcWifiFileBridge {
         enqueue("sys:$action")
     }
 
+    /** `tools:now`: the task manager or app list was just opened, so the PC app should send its data at once. */
+    fun sendToolsNow() {
+        enqueue("tools:now")
+    }
+
     /** `url:<link>`: the PC app opens it in its browser (it only accepts http/https). */
     fun sendOpenUrl(url: String) {
         enqueue("url:${oneLine(url)}")

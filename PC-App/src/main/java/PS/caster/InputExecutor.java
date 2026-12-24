@@ -100,6 +100,7 @@ final class InputExecutor implements UdpInputServer.Pointer {
                     }
                 }
                 case "gpl" -> gamepad.useProfile(arg.strip());
+                case "tools" -> tools.pokeTools();
                 case "mk" -> mediaKey(Integer.parseInt(arg.trim()));
                 case "t" -> type(arg);
                 case "sys" -> systemAction(arg.trim());

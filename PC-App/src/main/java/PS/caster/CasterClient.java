@@ -331,6 +331,7 @@ public final class CasterClient {
             this.stats = new StatsPusher(() -> this.api);
             this.frames = new FramePusher(() -> this.api, settings, listener::onNote);
             this.toolsPusher = new ToolsPusher(() -> this.api, tools);
+            tools.setToolsPoke(toolsPusher::poke);
             this.mic = new MicPlayer(() -> this.api, listener::onNote);
         }
 
