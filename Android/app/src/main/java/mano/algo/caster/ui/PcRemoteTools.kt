@@ -66,6 +66,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import mano.algo.caster.remote.PcRemoteController
 import mano.algo.caster.remote.PcReverseStream
 import mano.algo.caster.remote.PcTools
+import mano.algo.caster.remote.PcWifiFileBridge
 import mano.algo.caster.remote.TiltPointer
 
 /**
@@ -81,6 +82,8 @@ fun PcToolsCard(
     val haptic = LocalHapticFeedback.current
     var showTasks by remember { mutableStateOf(false) }
     var showApps by remember { mutableStateOf(false) }
+    var showGamepad by remember { mutableStateOf(false) }
+    val gamepadCapable by PcWifiFileBridge.gamepadCapable.collectAsStateWithLifecycle()
     var tiltOn by remember { mutableStateOf(false) }
     var tiltLevel by remember { mutableIntStateOf(1) }
     var recenterTick by remember { mutableIntStateOf(0) }
@@ -215,12 +218,28 @@ fun PcToolsCard(
                     modifier = Modifier.weight(1f),
                     onClick = { showApps = true },
                 )
+                ToolTile(
+                    icon = DeckIcons.gamepad,
+                    title = "Gamepad",
+                    detail = "Game controller",
+                    enabled = isConnected && gamepadCapable,
+                    modifier = Modifier.weight(1f),
+                    onClick = { showGamepad = true },
+                )
+            }
+            if (isConnected && !gamepadCapable) {
+                Text(
+                    "The game controller needs the latest Caster PC app.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = scheme.onSurfaceVariant,
+                )
             }
         }
     }
 
     if (showTasks) TaskManagerDialog(onDismiss = { showTasks = false })
     if (showApps) AppsDialog(onDismiss = { showApps = false })
+    if (showGamepad) PcGamepadScreen(onClose = { showGamepad = false })
 }
 
 @Composable

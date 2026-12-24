@@ -55,7 +55,7 @@ public final class CasterClient {
         this.settings = settings;
         this.listener = listener;
         this.tools = new CasterTools(settings, () -> api);
-        this.input = new InputExecutor(tools);
+        this.input = new InputExecutor(tools, settings.gamepadKeys, true);
     }
 
     public CasterSettings settings() {
@@ -185,6 +185,7 @@ public final class CasterClient {
             }
         }
         stopSession(true);
+        input.shutdown();
         tools.shutdown();
     }
 
@@ -404,6 +405,7 @@ public final class CasterClient {
             if (udp != null) {
                 udp.stop();
             }
+            input.releaseGamepad(); // no key may stay down once the phone is gone
             if (bye) {
                 try {
                     api.get(eventsPath() + "&bye=1", 1000);
@@ -422,7 +424,8 @@ public final class CasterClient {
         private String eventsPath() {
             return "/api/pc-remote/events?id=" + CasterApi.enc(settings.clientId)
                     + "&name=" + CasterApi.enc(hostName) + "&os=" + CasterApi.enc(osName())
-                    + "&udp=" + (udpWorks() ? "1" : "0");
+                    + "&udp=" + (udpWorks() ? "1" : "0")
+                    + "&gp=1"; // this PC app understands the phone's game controller
         }
 
         private void commandLoop() {

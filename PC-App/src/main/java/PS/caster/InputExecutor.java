@@ -29,8 +29,26 @@ final class InputExecutor implements UdpInputServer.Pointer {
     private final CasterTools tools;
     private final boolean mac = OperatingSystem.current() == OperatingSystem.MAC;
 
+    private final Gamepad gamepad;
+
     InputExecutor(CasterTools tools) {
+        this(tools, null, true);
+    }
+
+    /** {@code gamepadKeys}: the user's key choices for the phone's game controller (may be null). */
+    InputExecutor(CasterTools tools, java.util.Map<String, String> gamepadKeys, boolean timed) {
         this.tools = tools;
+        this.gamepad = new Gamepad(new Gamepad.Output() {
+            @Override
+            public void key(int code, boolean down) {
+                gamepadKey(code, down);
+            }
+
+            @Override
+            public void moveMouse(int dx, int dy) {
+                move(dx, dy);
+            }
+        }, gamepadKeys, timed);
         Robot r = null;
         if (!GraphicsEnvironment.isHeadless()) {
             try {
@@ -73,6 +91,13 @@ final class InputExecutor implements UdpInputServer.Pointer {
                     int comma = arg.indexOf(',');
                     key(Integer.parseInt(arg.substring(0, comma).trim()), Integer.parseInt(arg.substring(comma + 1).trim()));
                 }
+                case "gp" -> {
+                    // gp:seq,buttons,lx,ly,rx,ry (the same state the UDP packet carries)
+                    int[] s = parseGamepad(arg);
+                    if (s != null) {
+                        gamepad(s[0], s[1], s[2], s[3], s[4], s[5]);
+                    }
+                }
                 case "mk" -> mediaKey(Integer.parseInt(arg.trim()));
                 case "t" -> type(arg);
                 case "sys" -> systemAction(arg.trim());
@@ -84,6 +109,59 @@ final class InputExecutor implements UdpInputServer.Pointer {
             }
         } catch (RuntimeException e) {
             System.out.println("Caster: ignored a bad command (" + e.getClass().getSimpleName() + ")");
+        }
+    }
+
+    // ---- game controller ----
+
+    @Override
+    public void gamepad(int seq, int buttons, int lx, int ly, int rx, int ry) {
+        if (robot != null) {
+            gamepad.apply(seq, buttons, lx, ly, rx, ry, System.currentTimeMillis());
+        }
+    }
+
+    /** {@code seq,buttons,lx,ly,rx,ry} to six numbers, or null if it is not that. */
+    static int[] parseGamepad(String arg) {
+        String[] f = arg.split(",");
+        if (f.length != 6) {
+            return null;
+        }
+        try {
+            int[] out = new int[6];
+            for (int i = 0; i < 6; i++) {
+                out[i] = Integer.parseInt(f[i].trim());
+            }
+            return out;
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
+    /** Lets go of every key and mouse button the phone's game controller holds (session end, quit, lost link). */
+    void releaseGamepad() {
+        gamepad.releaseAll();
+    }
+
+    void shutdown() {
+        gamepad.shutdown();
+    }
+
+    private void gamepadKey(int code, boolean down) {
+        if (code >= Gamepad.MOUSE) {
+            button(code - Gamepad.MOUSE, down);
+            return;
+        }
+        synchronized (lock) {
+            try {
+                if (down) {
+                    robot.keyPress(code);
+                } else {
+                    robot.keyRelease(code);
+                }
+            } catch (IllegalArgumentException unsupported) {
+                // a key this keyboard layout does not have: nothing to press
+            }
         }
     }
 

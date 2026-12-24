@@ -27,6 +27,16 @@ power, volume, brightness and the process and application lists. It runs on Wind
     firewall) and probes UDP once in a while; it goes back to UDP as soon as packets get through.
   - **Several networks**: the QR code carries every private address of this PC (real adapters first, virtual ones such as
     Hyper-V/WSL/VMware last); the phone tries each one.
+- **Game controller** (phone: PC tools, Game controller): the phone's on-screen controller becomes keyboard keys and
+  mouse movement, so no driver is needed. Defaults: D-pad = arrow keys, left stick = W A S D, right stick = mouse,
+  cross = Space, circle = E, square = R, triangle = F, L1 = Shift, L2 = right mouse button, R1 = Q, R2 = left mouse
+  button, Select = Tab, Start = Esc. To change them add `gamepadKeys` to `~/.pcoid/caster.json`, for example
+  `"gamepadKeys": { "cross": "ENTER", "r2": "MOUSE1", "lstickup": "UP" }` (names: up, down, left, right, triangle,
+  cross, square, circle, l1, l2, r1, r2, select, start, lstickup, lstickdown, lstickleft, lstickright; keys: A-Z,
+  0-9, F1-F12, SPACE, ENTER, ESC, TAB, SHIFT, CTRL, ALT, arrows, MOUSE1/2/3). Every key is let go if the phone stops
+  sending (about half a second), when the phone leaves the screen, and when the app quits. Games that accept only a
+  real Xbox/XInput controller do not see this; that needs a virtual-controller driver (ViGEmBus), which Caster does
+  not install.
 - **Limits of any remote mouse**: Windows does not let a normal program control elevated (administrator) windows, the UAC
   prompt or the lock screen; Wayland (Linux) and macOS need their own input permissions.
 - **Not supported**: WebRTC screen streaming (the phone falls back to JPEG pictures automatically), HTTPS phones
