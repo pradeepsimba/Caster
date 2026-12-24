@@ -1,6 +1,11 @@
 package mano.algo.caster.ui
 
 import android.content.Context
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.KeyboardActions
 import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
@@ -56,10 +61,8 @@ fun PcToolsCard(
     modifier: Modifier = Modifier,
 ) {
     val scheme = MaterialTheme.colorScheme
-    var showLink by remember { mutableStateOf(false) }
     var showTasks by remember { mutableStateOf(false) }
     var showApps by remember { mutableStateOf(false) }
-    var showRun by remember { mutableStateOf(false) }
     var tiltOn by remember { mutableStateOf(false) }
     var tiltLevel by remember { mutableIntStateOf(1) }
     var recenterTick by remember { mutableIntStateOf(0) }
@@ -140,18 +143,14 @@ fun PcToolsCard(
             }
 
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                OutlinedButton(enabled = isConnected, shape = RoundedCornerShape(12.dp), onClick = { showLink = true }) { Text("Open link on PC") }
                 OutlinedButton(enabled = isConnected, shape = RoundedCornerShape(12.dp), onClick = { showTasks = true }) { Text("Task manager") }
                 OutlinedButton(enabled = isConnected, shape = RoundedCornerShape(12.dp), onClick = { showApps = true }) { Text("Apps") }
-                OutlinedButton(enabled = isConnected, shape = RoundedCornerShape(12.dp), onClick = { showRun = true }) { Text("Run command") }
             }
         }
     }
 
-    if (showLink) OpenLinkDialog(onDismiss = { showLink = false })
     if (showTasks) TaskManagerDialog(onDismiss = { showTasks = false })
     if (showApps) AppsDialog(onDismiss = { showApps = false })
-    if (showRun) RunCommandDialog(onDismiss = { showRun = false })
 }
 
 private val TILT_LEVELS = listOf("Low" to 0.6f, "Medium" to 1.0f, "High" to 1.8f)
@@ -186,35 +185,6 @@ private fun TiltMouseEffect(enabled: Boolean, sensitivity: Float, recenterTick: 
         manager.registerListener(listener, sensor, SensorManager.SENSOR_DELAY_GAME)
         onDispose { manager.unregisterListener(listener) }
     }
-}
-
-@Composable
-private fun OpenLinkDialog(onDismiss: () -> Unit) {
-    var text by remember { mutableStateOf("") }
-    val valid = PcTools.validWebLink(text) != null
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Open a link on the PC") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                OutlinedTextField(
-                    value = text,
-                    onValueChange = { text = it },
-                    singleLine = true,
-                    label = { Text("https://…") },
-                    isError = text.isNotBlank() && !valid,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                if (text.isNotBlank() && !valid) {
-                    Text("Only http:// and https:// links can be opened.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(enabled = valid, onClick = { if (PcTools.openLinkOnPc(text)) onDismiss() }) { Text("Open on PC") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
-    )
 }
 
 @Composable
@@ -328,58 +298,117 @@ private fun AppsDialog(onDismiss: () -> Unit) {
     )
 }
 
+private enum class InputMode { TYPE, COMMAND, LINK }
+
+/**
+ * The text field under the shortcut deck. It types live on the PC ([liveField]) unless one of the buttons below turns it
+ * into a command line or a link box, whose text stays on the phone until it is sent.
+ */
 @Composable
-private fun RunCommandDialog(onDismiss: () -> Unit) {
-    var text by remember { mutableStateOf("") }
+fun PcInputBar(pcApp: Boolean, isConnected: Boolean, liveField: @Composable () -> Unit) {
+    var mode by rememberSaveable { mutableStateOf(InputMode.TYPE) }
+    var command by rememberSaveable { mutableStateOf("") }
+    var link by rememberSaveable { mutableStateOf("") }
     val log by PcTools.runLog.collectAsStateWithLifecycle()
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Run a command on the PC") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(
-                    "Runs once and shows what it prints (30 s limit). The PC app must have \"Allow the phone to run commands\" switched on.",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+    // Commands and links need the PC app.
+    val shown = if (pcApp) mode else InputMode.TYPE
+    val validLink = PcTools.validWebLink(link) != null
+
+    fun send() {
+        if (!isConnected) return
+        if (shown == InputMode.COMMAND && command.isNotBlank()) {
+            if (PcTools.runOnPc(command) != null) command = ""
+        } else if (shown == InputMode.LINK && validLink) {
+            if (PcTools.openLinkOnPc(link)) link = ""
+        }
+    }
+
+    Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (shown == InputMode.TYPE) {
+            liveField()
+        } else {
+            val isCommand = shown == InputMode.COMMAND
+            val badLink = !isCommand && link.isNotBlank() && !validLink
+            OutlinedTextField(
+                value = if (isCommand) command else link,
+                onValueChange = { if (isCommand) command = it else link = it },
+                singleLine = true,
+                enabled = isConnected,
+                isError = badLink,
+                placeholder = { Text(if (isCommand) "Command to run on the PC" else "https://… to open on the PC") },
+                supportingText = if (badLink) {
+                    { Text("Only http:// and https:// links can be opened.") }
+                } else {
+                    null
+                },
+                keyboardOptions = KeyboardOptions(
+                    imeAction = if (isCommand) ImeAction.Send else ImeAction.Go,
+                    keyboardType = if (isCommand) KeyboardType.Ascii else KeyboardType.Uri,
+                    autoCorrectEnabled = false,
+                ),
+                keyboardActions = KeyboardActions(onSend = { send() }, onGo = { send() }),
+                trailingIcon = {
+                    TextButton(
+                        enabled = isConnected && if (isCommand) command.isNotBlank() else validLink,
+                        onClick = { send() },
+                    ) { Text(if (isCommand) "Run" else "Open") }
+                },
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+
+        if (pcApp) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(
+                    selected = shown == InputMode.COMMAND,
+                    onClick = { mode = if (shown == InputMode.COMMAND) InputMode.TYPE else InputMode.COMMAND },
+                    label = { Text("Run command") },
                 )
-                OutlinedTextField(
-                    value = text,
-                    onValueChange = { text = it },
-                    singleLine = true,
-                    label = { Text("Command") },
-                    modifier = Modifier.fillMaxWidth(),
+                FilterChip(
+                    selected = shown == InputMode.LINK,
+                    onClick = { mode = if (shown == InputMode.LINK) InputMode.TYPE else InputMode.LINK },
+                    label = { Text("Open link") },
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(
-                        enabled = text.isNotBlank(),
-                        onClick = { if (PcTools.runOnPc(text) != null) text = "" },
-                    ) { Text("Run") }
-                    TextButton(enabled = log.isNotEmpty(), onClick = { PcTools.clearRunLog() }) { Text("Clear") }
-                }
-                LazyColumn(modifier = Modifier.heightIn(max = 300.dp)) {
-                    items(log, key = { it.id }) { e ->
-                        Column(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
-                            Text("> ${e.command}", style = MaterialTheme.typography.labelMedium, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.SemiBold)
-                            Text(
-                                when {
-                                    !e.done -> "Running…"
-                                    e.output.isBlank() -> if (e.error) "(no output)" else "(no output) exit ${e.exit}"
-                                    else -> e.output
-                                } + when {
-                                    e.timedOut -> "\n[stopped after 30 s]"
-                                    e.truncated -> "\n[output cut]"
-                                    e.done && !e.error && e.exit != 0 && e.output.isNotBlank() -> "\n[exit ${e.exit}]"
-                                    else -> ""
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                fontFamily = FontFamily.Monospace,
-                                color = if (e.error) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
-                            )
-                        }
-                    }
-                }
             }
-        },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } },
-    )
+        }
+
+        if (shown == InputMode.COMMAND) {
+            Text(
+                "Runs once and shows what it prints (30 s limit). The PC app must have \"Allow the phone to run commands\" switched on.",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (log.isNotEmpty()) {
+                TextButton(onClick = { PcTools.clearRunLog() }) { Text("Clear output") }
+                RunLog(log)
+            }
+        }
+    }
+}
+
+@Composable
+private fun RunLog(log: List<PcTools.RunEntry>) {
+    LazyColumn(modifier = Modifier.heightIn(max = 300.dp)) {
+        items(log, key = { it.id }) { e ->
+            Column(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                Text("> ${e.command}", style = MaterialTheme.typography.labelMedium, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.SemiBold)
+                Text(
+                    when {
+                        !e.done -> "Running…"
+                        e.output.isBlank() -> if (e.error) "(no output)" else "(no output) exit ${e.exit}"
+                        else -> e.output
+                    } + when {
+                        e.timedOut -> "\n[stopped after 30 s]"
+                        e.truncated -> "\n[output cut]"
+                        e.done && !e.error && e.exit != 0 && e.output.isNotBlank() -> "\n[exit ${e.exit}]"
+                        else -> ""
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    fontFamily = FontFamily.Monospace,
+                    color = if (e.error) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+                )
+            }
+        }
+    }
 }

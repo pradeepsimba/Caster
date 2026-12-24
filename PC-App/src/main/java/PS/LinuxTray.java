@@ -28,8 +28,9 @@ final class LinuxTray {
         try {
             Path dir = Files.createTempDirectory("caster-tray");
             dir.toFile().deleteOnExit();
-            Path script = extract(dir, "caster-tray.py");
-            extract(dir, "caster-tray.svg");
+            Path script = extract(dir, "/PS/tray/caster-tray.py", "caster-tray.py");
+            // the app's own icon, under the name the helper asks for
+            extract(dir, "/Caster.png", "caster-tray.png");
             process = new ProcessBuilder("python3", "-I", script.toString(), dir.toString())
                     .redirectError(ProcessBuilder.Redirect.DISCARD)
                     .start();
@@ -69,11 +70,11 @@ final class LinuxTray {
         helper.destroy();
     }
 
-    private static Path extract(Path dir, String name) throws IOException {
+    private static Path extract(Path dir, String resource, String name) throws IOException {
         Path file = dir.resolve(name);
-        try (InputStream in = LinuxTray.class.getResourceAsStream("/PS/tray/" + name)) {
+        try (InputStream in = LinuxTray.class.getResourceAsStream(resource)) {
             if (in == null) {
-                throw new IOException("missing resource " + name);
+                throw new IOException("missing resource " + resource);
             }
             Files.copy(in, file);
         }

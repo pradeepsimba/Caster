@@ -31,6 +31,9 @@ final class StatsPusher implements Runnable {
         }
         try {
             var os = (com.sun.management.OperatingSystemMXBean) ManagementFactory.getOperatingSystemMXBean();
+            if (!java.awt.GraphicsEnvironment.isHeadless()) {
+                o.addProperty("monitors", java.awt.GraphicsEnvironment.getLocalGraphicsEnvironment().getScreenDevices().length);
+            }
             double cpu = os.getCpuLoad();
             if (cpu >= 0) {
                 o.addProperty("cpu_pct", Math.round(cpu * 1000.0) / 10.0);

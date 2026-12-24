@@ -57,6 +57,10 @@ object PcTools {
         if (!want) _apps.value = emptyList()
     }
 
+    /** Whether a text field has the keyboard focus on the PC, as far as the PC app can tell. */
+    private val _textFocused = MutableStateFlow(false)
+    val textFocused: StateFlow<Boolean> = _textFocused.asStateFlow()
+
     fun featuresJson(): String = """{"tasks":$wantTasks,"apps":$wantApps}"""
 
     /** Handles one `POST /api/pc-remote/data` body. Unknown or malformed data is ignored. */
@@ -66,6 +70,7 @@ object PcTools {
             "processes" -> if (wantTasks) _processes.value = parseProcesses(o.optJSONArray("items"))
             "apps" -> if (wantApps) _apps.value = parseApps(o.optJSONArray("items"))
             "run_output" -> onRunOutput(o)
+            "text_focus" -> _textFocused.value = o.optBoolean("focused")
         }
     }
 

@@ -24,6 +24,7 @@ public class CasterMain extends Application {
     public void start(Stage stage) {
         // Some Linux desktops (e.g. stock GNOME) have no system tray: run without the icon there.
         if (System.getProperty("os.name").startsWith("Linux")) {
+            LinuxDockIcon.register();
             linuxTray = LinuxTray.start(() -> Platform.runLater(() -> {
                 stage.setIconified(false);
                 stage.show();

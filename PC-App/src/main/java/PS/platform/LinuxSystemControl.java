@@ -105,6 +105,12 @@ final class LinuxSystemControl extends UnixSystemControl {
             if (tryNative(nativecodes::blankscreen)) {
                 return; // libpsfe did it
             }
+            // xset has no effect on Wayland; GNOME's screen saver blanks there and any input brings the picture back
+            if (System.getenv("WAYLAND_DISPLAY") != null && Cmd.firstOk("blank screen",
+                    Cmd.of("gdbus", "call", "--session", "--dest", "org.gnome.ScreenSaver", "--object-path",
+                            "/org/gnome/ScreenSaver", "--method", "org.gnome.ScreenSaver.SetActive", "true"))) {
+                return;
+            }
             Cmd.firstOk("blank screen",
                     Cmd.of("xset", "dpms", "force", "off"),
                     Cmd.of("qdbus", "org.kde.kglobalaccel", "/component/org_kde_powerdevil",
@@ -196,10 +202,12 @@ final class LinuxSystemControl extends UnixSystemControl {
             if (tryNative(() -> nativecodes.keys("BrightnessUp"))) {
                 return; // libpsfe did it
             }
-            Cmd.firstOk("brightness up",
+            if (!Cmd.firstOk("brightness up",
                     Cmd.of("brightnessctl", "set", BRIGHTNESS_STEP_PERCENT + "%+"),
                     Cmd.of("light", "-A", String.valueOf(BRIGHTNESS_STEP_PERCENT)),
-                    Cmd.of("xbacklight", "-inc", String.valueOf(BRIGHTNESS_STEP_PERCENT)));
+                    Cmd.of("xbacklight", "-inc", String.valueOf(BRIGHTNESS_STEP_PERCENT)))) {
+                logindBrightness(BRIGHTNESS_STEP_PERCENT);
+            }
         });
     }
 
@@ -209,11 +217,32 @@ final class LinuxSystemControl extends UnixSystemControl {
             if (tryNative(() -> nativecodes.keys("BrightnessDown"))) {
                 return; // libpsfe did it
             }
-            Cmd.firstOk("brightness down",
+            if (!Cmd.firstOk("brightness down",
                     Cmd.of("brightnessctl", "set", BRIGHTNESS_STEP_PERCENT + "%-"),
                     Cmd.of("light", "-U", String.valueOf(BRIGHTNESS_STEP_PERCENT)),
-                    Cmd.of("xbacklight", "-dec", String.valueOf(BRIGHTNESS_STEP_PERCENT)));
+                    Cmd.of("xbacklight", "-dec", String.valueOf(BRIGHTNESS_STEP_PERCENT)))) {
+                logindBrightness(-BRIGHTNESS_STEP_PERCENT);
+            }
         });
+    }
+
+    /** Without a brightness tool: logind lets the signed-in user set the backlight directly. */
+    private static void logindBrightness(int percent) {
+        try (Stream<Path> devices = Files.list(Paths.get("/sys/class/backlight"))) {
+            Path device = devices.findFirst().orElse(null);
+            if (device == null) {
+                return;
+            }
+            int max = Integer.parseInt(Files.readString(device.resolve("max_brightness")).trim());
+            int now = Integer.parseInt(Files.readString(device.resolve("brightness")).trim());
+            // never all the way to black
+            int next = Math.max(Math.max(1, max / 100), Math.min(max, now + max * percent / 100));
+            Cmd.firstOk("brightness", Cmd.of("busctl", "call", "org.freedesktop.login1",
+                    "/org/freedesktop/login1/session/auto", "org.freedesktop.login1.Session", "SetBrightness", "ssu",
+                    "backlight", device.getFileName().toString(), String.valueOf(next)));
+        } catch (IOException | NumberFormatException e) {
+            System.out.println("Caster: cannot change the brightness: " + e.getMessage());
+        }
     }
 
     // ---- application list: the freedesktop .desktop launchers ----------------------------------

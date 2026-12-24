@@ -47,6 +47,8 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.AlertDialog
+import androidx.compose.ui.graphics.vector.addPathNodes
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -70,6 +72,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -134,6 +137,7 @@ fun PcTouchpadScreen(
     val serverState by MediaServerService.state.collectAsStateWithLifecycle()
     var textToType by remember { mutableStateOf("") }
     var touchpadOpen by rememberSaveable { mutableStateOf(true) }
+    var padMaximized by rememberSaveable { mutableStateOf(false) }
     var showBtEnableDialog by remember { mutableStateOf(false) }
     var showDongleIpDialog by remember { mutableStateOf(false) }
     var showPairCodeDialog by remember { mutableStateOf(false) }
@@ -1102,76 +1106,14 @@ fun PcTouchpadScreen(
 
         // 3. PC Control Mode: Precision Trackpad + Shortcuts + Live Keyboard
         if (pcControlMode) {
-        Surface(
-            shape = RoundedCornerShape(22.dp),
-            color = scheme.surfaceContainerHigh,
-            border = BorderStroke(1.dp, scheme.outlineVariant.copy(alpha = 0.45f)),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(22.dp))
-                        .clickable { touchpadOpen = !touchpadOpen }
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(
-                            "Touchpad",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        Text(
-                            if (touchpadOpen) "1-finger move · 2-finger scroll · 3-finger nav" else "Tap to open trackpad & mouse buttons",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = scheme.onSurfaceVariant,
-                        )
-                    }
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        if (connectedOs.isEmpty()) {
-                            Surface(
-                                onClick = { manualWindowsOs = !manualWindowsOs },
-                                shape = RoundedCornerShape(50),
-                                color = scheme.surfaceContainerHighest,
-                                border = BorderStroke(1.dp, scheme.outlineVariant.copy(alpha = 0.45f)),
-                            ) {
-                                Text(
-                                    if (isWindowsTarget) "Win" else "Linux",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = scheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                                )
-                            }
-                        }
-                        Icon(
-                            imageVector = if (touchpadOpen) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
-                            contentDescription = if (touchpadOpen) "Hide Touchpad" else "Show Touchpad",
-                            tint = scheme.onSurfaceVariant,
-                        )
-                    }
-                }
-
-                AnimatedVisibility(
-                    visible = touchpadOpen,
-                    enter = expandVertically() + fadeIn(),
-                    exit = shrinkVertically() + fadeOut(),
-                ) {
-                    Column(
-                        modifier = Modifier.padding(start = 10.dp, end = 10.dp, bottom = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
+        // The pad and its mouse buttons, inline below or filling the screen.
+        val touchPad: @Composable (Modifier, Boolean) -> Unit = { padModifier, docked ->
                         Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(200.dp)
-                                .clip(RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomStart = 8.dp, bottomEnd = 8.dp))
+                            modifier = padModifier
+                                .clip(
+                                    if (docked) RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomStart = 8.dp, bottomEnd = 8.dp)
+                                    else RectangleShape,
+                                )
                                 .background(
                                     Brush.verticalGradient(
                                         listOf(scheme.surfaceContainer, scheme.surfaceContainerHighest),
@@ -1329,265 +1271,205 @@ fun PcTouchpadScreen(
                             }
                         }
 
-                        // Docked Mouse Click & Arrow Keys Bar
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            PadActionButton(
-                                label = "Left",
-                                shape = RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp, bottomStart = 16.dp, bottomEnd = 8.dp),
-                                onClick = {
+                        if (docked) {
+                            // Docked Mouse Click & Arrow Keys Bar
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                PadActionButton(
+                                    label = "Left",
+                                    shape = RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp, bottomStart = 16.dp, bottomEnd = 8.dp),
+                                    onClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        PcRemoteController.sendMouseClick(1)
+                                    },
+                                    modifier = Modifier.weight(1.1f),
+                                )
+                                PadIconButton(ArrowLeftIcon, "Left Arrow") {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    PcRemoteController.sendMouseClick(1)
-                                },
-                                modifier = Modifier.weight(1.1f),
-                            )
-                            PadIconButton(ArrowLeftIcon, "Left Arrow") {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                PcRemoteController.sendKey(0, HidReports.KEY_LEFT)
-                            }
-                            PadIconButton(Icons.Filled.KeyboardArrowUp, "Up Arrow") {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                PcRemoteController.sendKey(0, HidReports.KEY_UP)
-                            }
-                            PadIconButton(Icons.Filled.KeyboardArrowDown, "Down Arrow") {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                PcRemoteController.sendKey(0, HidReports.KEY_DOWN)
-                            }
-                            PadIconButton(ArrowRightIcon, "Right Arrow") {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                PcRemoteController.sendKey(0, HidReports.KEY_RIGHT)
-                            }
-                            PadActionButton(
-                                label = "Right",
-                                shape = RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp, bottomStart = 8.dp, bottomEnd = 16.dp),
-                                onClick = {
+                                    PcRemoteController.sendKey(0, HidReports.KEY_LEFT)
+                                }
+                                PadIconButton(Icons.Filled.KeyboardArrowUp, "Up Arrow") {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    PcRemoteController.sendMouseClick(2)
-                                },
-                                modifier = Modifier.weight(1.1f),
+                                    PcRemoteController.sendKey(0, HidReports.KEY_UP)
+                                }
+                                PadIconButton(Icons.Filled.KeyboardArrowDown, "Down Arrow") {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    PcRemoteController.sendKey(0, HidReports.KEY_DOWN)
+                                }
+                                PadIconButton(ArrowRightIcon, "Right Arrow") {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    PcRemoteController.sendKey(0, HidReports.KEY_RIGHT)
+                                }
+                                PadActionButton(
+                                    label = "Right",
+                                    shape = RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp, bottomStart = 8.dp, bottomEnd = 16.dp),
+                                    onClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        PcRemoteController.sendMouseClick(2)
+                                    },
+                                    modifier = Modifier.weight(1.1f),
+                                )
+                            }
+                        }
+        }
+        if (padMaximized) {
+            PcFullScreenPad(
+                pcApp = remoteMode == PcRemoteController.Mode.WIFI_FILE,
+                screenShown = reverseScreenOn,
+                onClose = { padMaximized = false },
+            ) { touchPad(Modifier.fillMaxSize(), false) }
+        }
+        Surface(
+            shape = RoundedCornerShape(22.dp),
+            color = scheme.surfaceContainerHigh,
+            border = BorderStroke(1.dp, scheme.outlineVariant.copy(alpha = 0.45f)),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(22.dp))
+                        .clickable { touchpadOpen = !touchpadOpen }
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            "Touchpad",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            if (touchpadOpen) "1-finger move · 2-finger scroll · 3-finger nav" else "Tap to open trackpad & mouse buttons",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = scheme.onSurfaceVariant,
+                        )
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (connectedOs.isEmpty()) {
+                            Surface(
+                                onClick = { manualWindowsOs = !manualWindowsOs },
+                                shape = RoundedCornerShape(50),
+                                color = scheme.surfaceContainerHighest,
+                                border = BorderStroke(1.dp, scheme.outlineVariant.copy(alpha = 0.45f)),
+                            ) {
+                                Text(
+                                    if (isWindowsTarget) "Win" else "Linux",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = scheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                )
+                            }
+                        }
+                        IconButton(onClick = { padMaximized = true }, modifier = Modifier.size(32.dp)) {
+                            Icon(
+                                MaximizeIcon,
+                                contentDescription = "Enlarge touchpad",
+                                tint = scheme.onSurfaceVariant,
+                                modifier = Modifier.size(22.dp),
                             )
                         }
-                    }
-                }
-            }
-        }
-
-        // 4. Swipeable Remote-Style Shortcut Deck (General / Browser) + Nav Row
-        val profileList = listOf(
-            "General" to listOf(
-                Triple("Esc", 0, HidReports.KEY_ESC),
-                Triple("Tab", 0, HidReports.KEY_TAB),
-                Triple("Alt+Tab", HidReports.MOD_LALT, HidReports.KEY_TAB),
-                Triple("Win", HidReports.MOD_LGUI, 0),
-                Triple("Undo", HidReports.MOD_LCTRL, 0x1D),
-                Triple("F5", 0, HidReports.KEY_F5),
-            ),
-            "Browser" to listOf(
-                Triple("New Tab", HidReports.MOD_LCTRL, 0x17),
-                Triple("Close", HidReports.MOD_LCTRL, 0x1A),
-                Triple("Reopen", HidReports.MOD_LCTRL or HidReports.MOD_LSHIFT, 0x17),
-                Triple("URL Bar", HidReports.MOD_LCTRL, 0x0F),
-                Triple("Reload", HidReports.MOD_LCTRL, 0x15),
-                Triple("Next Tab", HidReports.MOD_LCTRL, HidReports.KEY_TAB),
-            ),
-        )
-        val pagerState = rememberPagerState(pageCount = { profileList.size })
-        val wsMod = if (isWindowsTarget) {
-            HidReports.MOD_LCTRL or HidReports.MOD_LGUI
-        } else {
-            HidReports.MOD_LCTRL or HidReports.MOD_LALT
-        }
-        val overviewKey = if (isWindowsTarget) HidReports.KEY_TAB else 0
-        val navShortcuts = listOf(
-            Triple("WS ◀", wsMod, HidReports.KEY_LEFT),
-            Triple("Overview", HidReports.MOD_LGUI, overviewKey),
-            Triple("Desktop", HidReports.MOD_LGUI, 0x07),
-            Triple("WS ▶", wsMod, HidReports.KEY_RIGHT),
-        )
-        Column(
-            modifier = Modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text(
-                    profileList[pagerState.currentPage].first,
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.SemiBold,
-                    color = scheme.onSurfaceVariant,
-                )
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    repeat(profileList.size) { idx ->
-                        val active = pagerState.currentPage == idx
-                        Box(
-                            modifier = Modifier
-                                .height(6.dp)
-                                .width(if (active) 18.dp else 6.dp)
-                                .clip(CircleShape)
-                                .background(
-                                    if (active) scheme.primary else scheme.outlineVariant.copy(alpha = 0.55f),
-                                ),
+                        Icon(
+                            imageVector = if (touchpadOpen) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
+                            contentDescription = if (touchpadOpen) "Hide Touchpad" else "Show Touchpad",
+                            tint = scheme.onSurfaceVariant,
                         )
                     }
                 }
-            }
 
-            HorizontalPager(
-                state = pagerState,
-                modifier = Modifier.fillMaxWidth(),
-                pageSpacing = 12.dp,
-            ) { page ->
-                val shortcuts = profileList[page].second
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                AnimatedVisibility(
+                    visible = touchpadOpen,
+                    enter = expandVertically() + fadeIn(),
+                    exit = shrinkVertically() + fadeOut(),
                 ) {
-                    shortcuts.chunked(3).forEach { rowItems ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            rowItems.forEach { (label, mod, key) ->
-                                Surface(
-                                    onClick = {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        PcRemoteController.sendKey(mod, key)
-                                    },
-                                    shape = RoundedCornerShape(22.dp),
-                                    color = scheme.surfaceContainerHigh,
-                                    border = BorderStroke(1.dp, scheme.outlineVariant.copy(alpha = 0.45f)),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(50.dp),
-                                ) {
-                                    Box(
-                                        contentAlignment = Alignment.Center,
-                                        modifier = Modifier.padding(horizontal = 8.dp),
-                                    ) {
-                                        Text(
-                                            label,
-                                            style = MaterialTheme.typography.labelLarge,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = scheme.onSurface,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                navShortcuts.forEach { (label, mod, key) ->
-                    Surface(
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            PcRemoteController.sendKey(mod, key)
-                        },
-                        shape = RoundedCornerShape(22.dp),
-                        color = scheme.surfaceContainer,
-                        border = BorderStroke(1.dp, scheme.outlineVariant.copy(alpha = 0.4f)),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(44.dp),
+                    Column(
+                        modifier = Modifier.padding(start = 10.dp, end = 10.dp, bottom = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier.padding(horizontal = 6.dp),
-                        ) {
-                            Text(
-                                label,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Medium,
-                                color = scheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
+                        touchPad(Modifier.fillMaxWidth().height(200.dp), true)
                     }
                 }
             }
         }
+
+        // 4. Swipeable shortcut deck + nav row
+        PcShortcutDeck(
+            viewModel = pcRemoteVm,
+            isWindowsTarget = isWindowsTarget,
+            pcApp = remoteMode == PcRemoteController.Mode.WIFI_FILE,
+        )
 
         // 5. Live Keyboard Input (sends characters & backspace directly to PC in real time)
-        OutlinedTextField(
-            value = textToType,
-            onValueChange = { next ->
-                if (!isConnected) {
-                    textToType = next
-                    return@OutlinedTextField
-                }
-                val common = textToType.commonPrefixWith(next).length
-                val deleted = textToType.length - common
-                val added = next.substring(common)
-                repeat(deleted) {
-                    PcRemoteController.sendKey(0, HidReports.KEY_BACKSPACE)
-                }
-                if (added.isNotEmpty()) {
-                    if (added.contains('\n')) {
-                        val parts = added.split('\n')
-                        parts.forEachIndexed { idx, part ->
-                            if (part.isNotEmpty()) PcRemoteController.typeText(part)
-                            if (idx < parts.lastIndex) PcRemoteController.sendKey(0, HidReports.KEY_ENTER)
-                        }
-                    } else {
-                        PcRemoteController.typeText(added)
+        PcInputBar(pcApp = remoteMode == PcRemoteController.Mode.WIFI_FILE, isConnected = isConnected) {
+            OutlinedTextField(
+                value = textToType,
+                onValueChange = { next ->
+                    if (!isConnected) {
+                        textToType = next
+                        return@OutlinedTextField
                     }
-                }
-                textToType = if (next.length > 80) next.takeLast(40) else next
-            },
-            enabled = isConnected,
-            placeholder = { Text(if (isConnected) "Type live to PC…" else "Connect to type…") },
-            singleLine = true,
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-            keyboardActions = KeyboardActions(
-                onDone = {
-                    if (isConnected) {
-                        PcRemoteController.sendKey(0, HidReports.KEY_ENTER)
+                    val common = textToType.commonPrefixWith(next).length
+                    val deleted = textToType.length - common
+                    val added = next.substring(common)
+                    repeat(deleted) {
+                        PcRemoteController.sendKey(0, HidReports.KEY_BACKSPACE)
                     }
-                },
-            ),
-            shape = RoundedCornerShape(16.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .onPreviewKeyEvent { ev ->
-                    if (isConnected && ev.type == KeyEventType.KeyDown) {
-                        when (ev.key) {
-                            Key.Backspace if textToType.isEmpty() -> {
-                                PcRemoteController.sendKey(0, HidReports.KEY_BACKSPACE)
-                                true
+                    if (added.isNotEmpty()) {
+                        if (added.contains('\n')) {
+                            val parts = added.split('\n')
+                            parts.forEachIndexed { idx, part ->
+                                if (part.isNotEmpty()) PcRemoteController.typeText(part)
+                                if (idx < parts.lastIndex) PcRemoteController.sendKey(0, HidReports.KEY_ENTER)
                             }
-                            Key.Enter -> {
-                                PcRemoteController.sendKey(0, HidReports.KEY_ENTER)
-                                true
-                            }
-                            else -> false
+                        } else {
+                            PcRemoteController.typeText(added)
                         }
-                    } else {
-                        false
                     }
+                    textToType = if (next.length > 80) next.takeLast(40) else next
                 },
-        )
+                enabled = isConnected,
+                placeholder = { Text(if (isConnected) "Type live to PC…" else "Connect to type…") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(
+                    onDone = {
+                        if (isConnected) {
+                            PcRemoteController.sendKey(0, HidReports.KEY_ENTER)
+                        }
+                    },
+                ),
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .onPreviewKeyEvent { ev ->
+                        if (isConnected && ev.type == KeyEventType.KeyDown) {
+                            when (ev.key) {
+                                Key.Backspace if textToType.isEmpty() -> {
+                                    PcRemoteController.sendKey(0, HidReports.KEY_BACKSPACE)
+                                    true
+                                }
+                                Key.Enter -> {
+                                    PcRemoteController.sendKey(0, HidReports.KEY_ENTER)
+                                    true
+                                }
+                                else -> false
+                            }
+                        } else {
+                            false
+                        }
+                    },
+            )
+        }
         }
         if (remoteMode == PcRemoteController.Mode.WIFI_FILE) {
-            Spacer(Modifier.height(10.dp))
-            PcPresentationAndSystemCard(viewModel = pcRemoteVm, isConnected = isConnected)
             Spacer(Modifier.height(10.dp))
             PcToolsCard(isConnected = isConnected)
         }
@@ -1902,6 +1784,15 @@ private fun PadIconButton(icon: ImageVector, desc: String, onClick: () -> Unit) 
             Icon(icon, contentDescription = desc, modifier = Modifier.size(22.dp))
         }
     }
+}
+
+private val MaximizeIcon: ImageVector by lazy {
+    ImageVector.Builder("Maximize", 24.dp, 24.dp, 24f, 24f)
+        .addPath(
+            pathData = addPathNodes("M7,14H5v5h5v-2H7zM5,10h2V7h3V5H5zM17,17h-3v2h5v-5h-2zM14,5v2h3v3h2V5z"),
+            fill = SolidColor(Color.Black),
+        )
+        .build()
 }
 
 private val BluetoothModeIcon: ImageVector by lazy {

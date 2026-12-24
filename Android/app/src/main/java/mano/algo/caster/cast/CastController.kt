@@ -259,22 +259,12 @@ object CastController {
         val status = c.mediaStatus
         val failed = status?.playerState == MediaStatus.PLAYER_STATE_IDLE &&
             status.idleReason == MediaStatus.IDLE_REASON_ERROR
-        val currentItem = _playlist.value.getOrNull(_currentIndex.value)
-        val ctx = appContext
-        if (failed && currentItem != null && currentItem.kind == "v" && ctx != null && lastBaseUrl.isNotBlank()) {
-            val nextStage = if (transcodeFallbackId == currentItem.id) transcodeFallbackStage + 1 else 1
-            if (nextStage <= 2) {
-                transcodeFallbackId = currentItem.id
-                transcodeFallbackStage = nextStage
-                load(ctx, currentItem.id, currentItem.name, lastBaseUrl, currentItem.kind, startPositionSec = null)
-                return
-            }
-        }
+        if (failed) convertAfterFailure(c.mediaInfo?.contentId.orEmpty())
         val title = c.mediaInfo?.metadata?.getString(MediaMetadata.KEY_TITLE)
         val isMuted = runCatching { castContext?.sessionManager?.currentCastSession?.isMute }.getOrNull() ?: _state.value.muted
         val offset = offsetOf(c.mediaInfo?.contentId)
         val posSec = (c.approximateStreamPosition / 1000L).toInt().coerceAtLeast(0) + offset
-        val durSec = ((c.mediaInfo?.streamDuration ?: 0L) / 1000L).toInt().coerceAtLeast(0).let { if (it > 0) it + offset else 0 }
+        val durSec = fullDurationSec(c.mediaInfo?.contentId, ((c.mediaInfo?.streamDuration ?: 0L) / 1000L).toInt())
         _state.value = _state.value.copy(
             title = title ?: _state.value.title,
             kind = _currentKind.value,
@@ -371,7 +361,7 @@ object CastController {
         val rawMime = runCatching { context.contentResolver.getType(uri) }.getOrNull() ?: fallbackMime
         val stage = if (kind == "v" && transcodeFallbackId == id) transcodeFallbackStage else 0
         val audioIdx = if (kind == "v") selectedAudioTrackIndex else -1
-        val needsTranscode = kind == "v" && (stage > 0 || audioIdx >= 0 || needsTranscodeForCast(context, uri, rawMime))
+        val needsTranscode = kind == "v" && (stage > 0 || audioIdx >= 0 || hasOnlyUnplayableAudio(context, uri))
         val mime = if (needsTranscode) "video/mp4" else rawMime
         val audioParam = if (audioIdx >= 0) "&audio=$audioIdx" else ""
         val startParam = if (needsTranscode && startSec > 0) "&start=$startSec" else ""
@@ -381,6 +371,7 @@ object CastController {
             else -> query
         }
         val convertedDurationMs = if (needsTranscode) videoDurationMs(context, uri) else 0L
+        if (convertedDurationMs > 0) convertedLengthSec[id] = (convertedDurationMs / 1000L).toInt()
         val hasSub = kind == "v" && (
             runCatching { SubtitleFinder.find(context, uri) }.getOrNull() != null ||
                 SubtitleFinder.hasEmbeddedSubtitle(context, uri)
@@ -409,33 +400,55 @@ object CastController {
         }
     }
 
-    /** Returns true if the container or its codecs aren't universally supported for direct Chromecast playback. */
-    private fun needsTranscodeForCast(context: Context, uri: Uri, rawMime: String): Boolean {
-        if (rawMime !in setOf("video/mp4", "video/webm")) return true
+    /**
+     * True only when the video has sound and all of it is DTS or TrueHD: a TV plays such a file silently without reporting an
+     * error, so it has to be converted up front. Everything else is sent as the original file (full quality, seekable); if the
+     * TV then says it can't play it, [convertAfterFailure] converts.
+     */
+    private fun hasOnlyUnplayableAudio(context: Context, uri: Uri): Boolean {
         val extractor = android.media.MediaExtractor()
         return try {
             extractor.setDataSource(context, uri, null)
-            val okVideo = if (rawMime == "video/webm") {
-                setOf("video/x-vnd.on2.vp8", "video/x-vnd.on2.vp9")
-            } else {
-                setOf("video/avc")
-            }
-            val okAudio = if (rawMime == "video/webm") {
-                setOf("audio/vorbis", "audio/opus")
-            } else {
-                setOf("audio/mp4a-latm", "audio/mpeg")
-            }
-            for (i in 0 until extractor.trackCount) {
-                val trackMime = extractor.getTrackFormat(i).getString(android.media.MediaFormat.KEY_MIME) ?: continue
-                if (trackMime.startsWith("video/") && trackMime !in okVideo) return true
-                if (trackMime.startsWith("audio/") && trackMime !in okAudio) return true
-            }
-            false
+            val audio = (0 until extractor.trackCount)
+                .mapNotNull { extractor.getTrackFormat(it).getString(android.media.MediaFormat.KEY_MIME) }
+                .filter { it.startsWith("audio/") }
+            audio.isNotEmpty() && audio.all { it in UNPLAYABLE_AUDIO }
         } catch (_: Exception) {
             false
         } finally {
             runCatching { extractor.release() }
         }
+    }
+
+    private val UNPLAYABLE_AUDIO = setOf("audio/vnd.dts", "audio/vnd.dts.hd", "audio/true-hd")
+
+    /** The TV reported it can't play [failedContentId]: try again converted, then converted at 1080p. */
+    private fun convertAfterFailure(failedContentId: String) {
+        // the same failure is reported by several status updates
+        if (failedContentId == lastFailedContentId) return
+        lastFailedContentId = failedContentId
+        val item = _playlist.value.getOrNull(_currentIndex.value) ?: return
+        val ctx = appContext ?: return
+        if (item.kind != "v" || lastBaseUrl.isBlank()) return
+        val nextStage = if (transcodeFallbackId == item.id) transcodeFallbackStage + 1 else 1
+        if (nextStage > 2) return
+        transcodeFallbackId = item.id
+        transcodeFallbackStage = nextStage
+        load(ctx, item.id, item.name, lastBaseUrl, item.kind)
+    }
+
+    @Volatile private var lastFailedContentId: String? = null
+
+    /** Full length of videos sent converted: the TV only knows how much of such a stream it has received so far. */
+    private val convertedLengthSec = java.util.concurrent.ConcurrentHashMap<Long, Int>()
+
+    /** The whole video's length, given what the TV reports for the stream it is playing. */
+    private fun fullDurationSec(contentId: String?, reportedSec: Int): Int {
+        if (isConverted(contentId)) {
+            val id = contentId?.let { VIDEO_ID.find(it)?.groupValues?.get(1)?.toLongOrNull() }
+            id?.let { convertedLengthSec[it] }?.let { return it }
+        }
+        return if (reportedSec > 0) reportedSec + offsetOf(contentId) else 0
     }
 
     /** Everything the Chromecast needs to fetch one item: the address (with the pass), a picture, and subtitles when there are any. */
@@ -520,6 +533,7 @@ object CastController {
                 val tracks = if (kind == "v" && media.has("tracks")) longArrayOf(SUBTITLE_TRACK) else null
                 // A converted stream already begins at resumeSec: the Chromecast starts it from its own 0.
                 val begin = if (offsetOf(media.optString("contentId")) > 0) null else resumeSec?.toDouble()
+                directContentId = media.optString("contentId")
                 direct.load(media, autoplay = true, currentTimeSec = begin, activeTrackIds = tracks)
             } else {
                 val info = mediaInfo(context, id, name, baseUrl, token, kind, resumeSec ?: 0)
@@ -565,6 +579,7 @@ object CastController {
         val current = clamped[start]
         _currentKind.value = current.kind
         lastBaseUrl = baseUrl
+        lastFailedContentId = null
         val token = PairingManager.issueLocal(TOKEN_LABEL)
         _state.value = _state.value.copy(
             title = current.name,
@@ -594,6 +609,7 @@ object CastController {
                     }
                     qItem
                 }.forEach(arr::put)
+                directContentId = arr.optJSONObject(start)?.optJSONObject("media")?.optString("contentId")
                 direct.queueLoad(arr, start)
             } else {
                 val queueItems = clamped.parallelByFour { idx, item ->
@@ -687,7 +703,7 @@ object CastController {
         if (durationMs <= 0 || (state != MediaStatus.PLAYER_STATE_PLAYING && state != MediaStatus.PLAYER_STATE_PAUSED)) return@ProgressListener
         val offset = offsetOf(c.mediaInfo?.contentId)
         val posSec = (progressMs / 1000L).toInt().coerceAtLeast(0) + offset
-        val durSec = (durationMs / 1000L).toInt().coerceAtLeast(0) + offset
+        val durSec = fullDurationSec(c.mediaInfo?.contentId, (durationMs / 1000L).toInt())
         _state.value = _state.value.copy(positionSec = posSec, durationSec = durSec)
         val id = c.mediaInfo?.contentId?.let { VIDEO_ID.find(it)?.groupValues?.get(1)?.toLongOrNull() } ?: return@ProgressListener
         ResumeStore.record(id, posSec, durSec)
@@ -862,13 +878,15 @@ object CastController {
                     muted = status.muted,
                     playing = status.playing,
                     positionSec = status.positionSec + offset,
-                    durationSec = if (status.durationSec > 0) status.durationSec + offset else _state.value.durationSec,
+                    durationSec = fullDurationSec(status.contentId ?: directContentId, status.durationSec)
+                        .takeIf { it > 0 } ?: _state.value.durationSec,
                     error = status.error,
                 )
                 if (status.recordResume) {
                     val id = status.contentId?.let { VIDEO_ID.find(it)?.groupValues?.get(1)?.toLongOrNull() }
-                    if (id != null) ResumeStore.record(id, status.positionSec + offset, status.durationSec + offset)
+                    if (id != null) ResumeStore.record(id, status.positionSec + offset, fullDurationSec(status.contentId, status.durationSec))
                 }
+                if (status.error != null) convertAfterFailure(directContentId.orEmpty())
             },
             onClosed = { err ->
                 if (directSession === session) {

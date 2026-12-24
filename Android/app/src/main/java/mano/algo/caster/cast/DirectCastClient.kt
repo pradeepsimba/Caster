@@ -517,7 +517,20 @@ internal class DirectCastSession(
                     clearReceiverSession()
                 }
             }
-            NS_MEDIA -> if (type == "MEDIA_STATUS") {
+            NS_MEDIA -> if (type == "LOAD_FAILED") {
+                isPlayingNow = false
+                onStatus(
+                    DirectCastStatus(
+                        title = currentTitle,
+                        playing = false,
+                        error = "The Chromecast couldn't play this media. Its format may not be supported.",
+                        muted = currentMuted,
+                        volume = currentVolume,
+                        positionSec = lastPositionSec.toInt(),
+                        durationSec = currentDurationSec,
+                    ),
+                )
+            } else if (type == "MEDIA_STATUS") {
                 val arr = json.optJSONArray("status") ?: return
                 if (arr.length() == 0) return
                 val st = arr.optJSONObject(0) ?: return

@@ -1,5 +1,7 @@
 package mano.algo.caster.server
 
+import mano.algo.caster.remote.PcOutbox
+
 import io.ktor.http.HttpStatusCode
 
 import android.content.ContentUris
@@ -164,6 +166,7 @@ class LocalMediaServer(
             path == "/api/remote" -> remote(session)
             path == "/api/remote/stream" -> remoteStream(session)
             path == "/api/pc-remote/events" -> pcRemoteEvents(session)
+            path.startsWith("/api/pc-remote/outbox") -> pcOutbox(session, path, isPcRemote)
             path == "/api/pc-remote/audio" -> {
                 val pcm = mano.algo.caster.remote.PcMicStreamer.drainPcm()
                 newFixedLengthResponse(HttpStatusCode.OK, "application/octet-stream", java.io.ByteArrayInputStream(pcm), pcm.size.toLong())
@@ -921,6 +924,23 @@ startWebRtc();
         return jsonText(WatchPartyManager.state.value.toJson().toString())
     }
 
+    /** Files waiting for the PC. Only the paired PC app may read them, never a screen that paired to watch videos. */
+    private fun pcOutbox(session: MediaRequest, path: String, isPcRemote: Boolean): Response {
+        if (!isPcRemote) return error(HttpStatusCode.Unauthorized, "unauthorized")
+        val id = session.parameters["id"]?.firstOrNull().orEmpty()
+        return when (path) {
+            "/api/pc-remote/outbox" -> jsonText(PcOutbox.json())
+            "/api/pc-remote/outbox/done" -> jsonText(JSONObject().put("ok", PcOutbox.remove(id)).toString())
+            "/api/pc-remote/outbox/file" -> {
+                val uri = PcOutbox.uriOf(id) ?: return error(HttpStatusCode.NotFound, "not_found")
+                val afd = runCatching { appContext.contentResolver.openAssetFileDescriptor(uri, "r") }.getOrNull()
+                    ?: return error(HttpStatusCode.NotFound, "not_found")
+                serveOpened(afd, "application/octet-stream", null, head = false, bandwidthKbps = 0) { true }
+            }
+            else -> error(HttpStatusCode.NotFound, "not_found")
+        }
+    }
+
     private fun handleUpload(session: MediaRequest, token: String?): Response {
         if (session.method != Method.Post) return error(HttpStatusCode.MethodNotAllowed, "post_required")
         val name = session.parameters["name"]?.firstOrNull()?.takeIf { it.isNotBlank() }
@@ -1520,6 +1540,9 @@ startWebRtc();
             "/api/pc-remote/stats",
             "/api/pc-remote/features",
             "/api/pc-remote/data",
+            "/api/pc-remote/outbox",
+            "/api/pc-remote/outbox/file",
+            "/api/pc-remote/outbox/done",
             "/api/clipboard",
             "/api/upload",
         )
@@ -1528,6 +1551,7 @@ startWebRtc();
             "/api/pc-remote/pc-audio",
             "/api/pc-remote/stats",
             "/api/pc-remote/data",
+            "/api/pc-remote/outbox/done",
             "/api/inbox/delete",
             "/api/clipboard",
             "/api/upload",

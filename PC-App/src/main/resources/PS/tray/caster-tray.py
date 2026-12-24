@@ -1,6 +1,6 @@
 """Caster's Linux top-bar icon: a native app indicator with a menu, like other desktop apps have.
 
-Argument: the folder holding caster-tray.svg. Prints "ready", then "open" or "quit" when a menu entry is chosen.
+Argument: the folder holding caster-tray.png. Prints "ready", then "open" or "quit" when a menu entry is chosen.
 Exits when its standard input closes, so it never outlives Caster.
 """
 import ctypes as c

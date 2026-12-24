@@ -156,7 +156,8 @@
 .btn-hero .label { -fx-text-fill: white; }
 .btn-link { -fx-background-color: transparent; -fx-text-fill: -primary; -fx-padding: 4 6 4 6; }
 .btn-link:hover { -fx-underline: true; }
-.button:focused { -fx-effect: dropshadow(gaussian, -primary, 6, 0.4, 0, 0); }
+/* keyboard focus only, as a ring: a glow effect would blur the text of see-through buttons after every click */
+.button:focus-visible { -fx-border-color: -primary; -fx-border-radius: 12; -fx-border-width: 2; -fx-border-insets: -2; }
 
 /* ---- inputs ---- */
 .text-field, .combo-box-base {
@@ -184,7 +185,7 @@
 .switch-track { -fx-background-color: -card-highest; -fx-background-radius: 99; -fx-cursor: hand; }
 .switch-track.on { -fx-background-color: -primary; }
 .switch-thumb { -fx-fill: white; -fx-effect: dropshadow(gaussian, rgba(0,0,0,0.35), 4, 0, 0, 1); }
-.switch-track:focused { -fx-effect: dropshadow(gaussian, -primary, 6, 0.4, 0, 0); }
+.switch-track:focus-visible { -fx-border-color: -primary; -fx-border-radius: 99; -fx-border-width: 2; -fx-border-insets: -3; }
 
 /* ---- device rows ---- */
 .device-row { -fx-background-color: -card-high; -fx-background-radius: 14; -fx-padding: 12 14 12 14; }

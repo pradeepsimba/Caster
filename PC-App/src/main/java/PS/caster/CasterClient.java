@@ -25,6 +25,10 @@ public final class CasterClient {
 
         /** Something the user may want to know (camera missing, ...). */
         void onNote(String text);
+
+        /** A file sent from the phone was saved. */
+        default void onFileReceived(java.nio.file.Path file) {
+        }
     }
 
     public record Phone(String host, int port, String name) {}
@@ -280,6 +284,8 @@ public final class CasterClient {
         private final ToolsPusher toolsPusher;
         private final MicPlayer mic;
         private volatile UdpInputServer udp;
+        private volatile Thread fileThread;
+        private volatile TextFocusWatcher focusWatcher;
         private long commandCount;
 
         Session(CasterApi api) {
@@ -290,7 +296,48 @@ public final class CasterClient {
             this.mic = new MicPlayer(() -> this.api, listener::onNote);
         }
 
+        /** Looks for files the phone wants to send; on its own thread so a big one never holds up the controls. */
+        private void fileLoop() {
+            boolean reported = false;
+            while (running) {
+                try {
+                    PhoneFiles.receive(api, PhoneFiles.folder(), listener::onFileReceived);
+                    reported = false;
+                } catch (InterruptedException e) {
+                    return;
+                } catch (java.io.IOException e) {
+                    // a phone out of reach is already reported by the command loop
+                    if (!reported && e instanceof java.nio.file.FileSystemException) {
+                        reported = true;
+                        listener.onNote("Could not save a file from the phone: " + e.getMessage());
+                    }
+                } catch (RuntimeException e) {
+                    // an answer that makes no sense: try again later
+                }
+                try {
+                    Thread.sleep(2000);
+                } catch (InterruptedException e) {
+                    return;
+                }
+            }
+        }
+
         void begin() {
+            fileThread = new Thread(this::fileLoop, "Caster files");
+            fileThread.setDaemon(true);
+            fileThread.start();
+            focusWatcher = TextFocusWatcher.start(focused -> {
+                JsonObject o = new JsonObject();
+                o.addProperty("type", "text_focus");
+                o.addProperty("focused", focused);
+                try {
+                    this.api.postJson("/api/pc-remote/data", o.toString(), 3000);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                } catch (java.io.IOException e) {
+                    // phone out of reach: the next focus change is sent again
+                }
+            });
             try {
                 udp = new UdpInputServer(input, settings.key, InetAddress.getByName(api.host));
                 udpPort = udp.start();
@@ -307,6 +354,12 @@ public final class CasterClient {
 
         void end(boolean bye) {
             running = false;
+            if (fileThread != null) {
+                fileThread.interrupt();
+            }
+            if (focusWatcher != null) {
+                focusWatcher.stop();
+            }
             stats.stop();
             frames.stop();
             toolsPusher.stop();

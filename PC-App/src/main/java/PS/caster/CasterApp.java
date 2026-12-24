@@ -158,6 +158,7 @@ public final class CasterApp {
         final Label firewallText = UiKit.wrapped("");
         final Button firewallButton = UiKit.button("Allow Caster", "btn-primary", "check");
         final HBox firewallBox = new HBox(12);
+        final VBox received = new VBox(8);
 
         Ui(Stage stage, CasterSettings settings) {
             this.stage = stage;
@@ -176,6 +177,11 @@ public final class CasterApp {
                 @Override
                 public void onNote(String text) {
                     Platform.runLater(() -> toast(text));
+                }
+
+                @Override
+                public void onFileReceived(java.nio.file.Path file) {
+                    Platform.runLater(() -> addReceived(file));
                 }
             });
             synchronized (CasterApp.class) {
@@ -659,6 +665,43 @@ public final class CasterApp {
 
         // ---- share page ----
 
+        /** Newest first; the list is for this run only, the files stay in the folder. */
+        void addReceived(java.nio.file.Path file) {
+            if (received.getUserData() == null) {
+                received.getChildren().clear(); // the "nothing yet" line
+                received.setUserData(Boolean.TRUE);
+            }
+            Label name = UiKit.label(file.getFileName().toString());
+            name.setMinWidth(0);
+            Region gap = new Region();
+            HBox.setHgrow(gap, Priority.ALWAYS);
+            Button openFile = UiKit.button("Open", "btn-tonal", "link");
+            openFile.setMinWidth(Region.USE_PREF_SIZE);
+            openFile.setOnAction(e -> openPath(file));
+            HBox row = new HBox(10, name, gap, openFile);
+            row.setAlignment(Pos.CENTER_LEFT);
+            received.getChildren().add(0, row);
+            while (received.getChildren().size() > 20) {
+                received.getChildren().remove(received.getChildren().size() - 1);
+            }
+            toast("Received " + file.getFileName() + " from the phone");
+        }
+
+        /** Opens a file or folder with the desktop's own program (java.awt.Desktop hangs next to JavaFX on Linux). */
+        void openPath(java.nio.file.Path path) {
+            String os = System.getProperty("os.name").toLowerCase(java.util.Locale.ROOT);
+            String opener = os.startsWith("windows") ? "explorer" : os.startsWith("mac") ? "open" : "xdg-open";
+            try {
+                java.nio.file.Files.createDirectories(PhoneFiles.folder());
+                new ProcessBuilder(opener, path.toString())
+                        .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                        .redirectError(ProcessBuilder.Redirect.DISCARD)
+                        .start();
+            } catch (java.io.IOException e) {
+                toast("Could not open " + path.getFileName());
+            }
+        }
+
         Node sharePage() {
             VBox page = new VBox(18);
             page.setPadding(new Insets(24, 28, 28, 28));
@@ -727,7 +770,14 @@ public final class CasterApp {
             list.setPlaceholder(UiKit.label("Nothing yet", "caption"));
             VBox activityCard = UiKit.card("Recent activity", null, "info", list);
 
-            page.getChildren().addAll(clipboard, drop, activityCard);
+            Button openFolder = UiKit.button("Open folder", "btn-tonal", "link");
+            openFolder.setOnAction(e -> openPath(PhoneFiles.folder()));
+            received.getChildren().add(UiKit.wrapped("Nothing yet. In Caster on the phone, open the PC remote, swipe to System "
+                    + "and tap the send-file button. Files are saved in " + PhoneFiles.folder() + "."));
+            VBox fromPhone = UiKit.card("From your phone", "Files the phone sends arrive here.", "phone", received, openFolder);
+
+            // sending, receiving, then the clipboard
+            page.getChildren().addAll(drop, fromPhone, clipboard, activityCard);
             return page;
         }
 

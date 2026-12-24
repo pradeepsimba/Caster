@@ -95,6 +95,13 @@ final class CasterApi {
         return new Result(r.statusCode(), r.body());
     }
 
+    /** Saves the answer's body to {@code dest}; returns the status code. */
+    int download(String pathAndQuery, java.nio.file.Path dest) throws IOException, InterruptedException {
+        HttpResponse<java.nio.file.Path> r = HTTP.send(request(pathAndQuery, 30_000).GET().build(),
+                HttpResponse.BodyHandlers.ofFile(dest));
+        return r.statusCode();
+    }
+
     Result postJson(String pathAndQuery, String json, int timeoutMs) throws IOException, InterruptedException {
         return post(pathAndQuery, "application/json", json.getBytes(StandardCharsets.UTF_8), timeoutMs);
     }
