@@ -32,11 +32,12 @@ final class InputExecutor implements UdpInputServer.Pointer {
     private final Gamepad gamepad;
 
     InputExecutor(CasterTools tools) {
-        this(tools, null, true);
+        this(tools, null, null, true);
     }
 
     /** {@code gamepadKeys}: the user's key choices for the phone's game controller (may be null). */
-    InputExecutor(CasterTools tools, java.util.Map<String, String> gamepadKeys, boolean timed) {
+    InputExecutor(CasterTools tools, java.util.Map<String, String> gamepadKeys,
+                  java.util.Map<String, java.util.Map<String, String>> gamepadProfiles, boolean timed) {
         this.tools = tools;
         this.gamepad = new Gamepad(new Gamepad.Output() {
             @Override
@@ -48,7 +49,7 @@ final class InputExecutor implements UdpInputServer.Pointer {
             public void moveMouse(int dx, int dy) {
                 move(dx, dy);
             }
-        }, gamepadKeys, timed);
+        }, gamepadKeys, gamepadProfiles, timed);
         Robot r = null;
         if (!GraphicsEnvironment.isHeadless()) {
             try {
@@ -98,6 +99,7 @@ final class InputExecutor implements UdpInputServer.Pointer {
                         gamepad(s[0], s[1], s[2], s[3], s[4], s[5]);
                     }
                 }
+                case "gpl" -> gamepad.useProfile(arg.strip());
                 case "mk" -> mediaKey(Integer.parseInt(arg.trim()));
                 case "t" -> type(arg);
                 case "sys" -> systemAction(arg.trim());

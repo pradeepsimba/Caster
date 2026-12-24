@@ -38,6 +38,8 @@ public final class CasterSettings {
      * see {@link Gamepad} for the names and the defaults.
      */
     public java.util.Map<String, String> gamepadKeys;
+    /** Keys for one game, used while the phone's layout of that name is open: {@code {"Racing": {"cross": "SPACE"}}}. */
+    public java.util.Map<String, java.util.Map<String, String>> gamepadProfiles;
     /** The window's colour theme (dark by default, like the phone app). */
     public volatile boolean darkTheme = true;
 

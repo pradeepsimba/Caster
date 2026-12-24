@@ -37,6 +37,12 @@ power, volume, brightness and the process and application lists. It runs on Wind
   sending (about half a second), when the phone leaves the screen, and when the app quits. Games that accept only a
   real Xbox/XInput controller do not see this; that needs a virtual-controller driver (ViGEmBus), which Caster does
   not install.
+- **A layout for each game**: on the phone the controller has a "Layouts" button. Make a layout named after the game
+  (empty, or a copy of one you have), then add, drag, resize and remove controls. The built-in "Default" layout cannot
+  be changed, but "Customize" makes an editable copy. The phone tells this app which layout is open, and if
+  `caster.json` has `gamepadProfiles` with that name its keys apply while it is open, for example
+  `"gamepadProfiles": { "Racing": { "cross": "SPACE", "r2": "UP", "lstickleft": "LEFT" } }` (the name is matched
+  without regard to case; anything not listed keeps the `gamepadKeys` / default key).
 - **Limits of any remote mouse**: Windows does not let a normal program control elevated (administrator) windows, the UAC
   prompt or the lock screen; Wayland (Linux) and macOS need their own input permissions.
 - **Not supported**: WebRTC screen streaming (the phone falls back to JPEG pictures automatically), HTTPS phones

@@ -21,6 +21,10 @@ import java.util.concurrent.TimeUnit;
  * the keys it holds and presses or releases the difference. If the packets stop (phone gone, Wi-Fi lost, app
  * closed) every key is released after {@link #TIMEOUT_MS}.
  *
+ * <p>Each game layout on the phone has a name, and the phone tells this class which one is open. A game can have its
+ * own keys: {@code gamepadProfiles} in {@code caster.json}, e.g. {@code {"Racing": {"cross": "SPACE", "r2": "UP"}}},
+ * is applied on top of {@code gamepadKeys} while the layout of that name (case does not matter) is open.
+ *
  * <p>Defaults (change them in {@code caster.json}, key {@code gamepadKeys}, e.g. {@code {"cross": "ENTER"}}):
  * D-pad = arrow keys, left stick = W A S D, right stick = mouse, cross = Space, circle = E, square = R,
  * triangle = F, L1 = Shift, L2 = right mouse button, R1 = Q, R2 = left mouse button, select = Tab, start = Esc.
@@ -67,6 +71,8 @@ final class Gamepad {
 
     private final Output out;
     private final int[] codes = DEFAULTS.clone();
+    private final Map<String, String> base;
+    private final Map<String, Map<String, String>> profiles;
     private final Set<Integer> held = new HashSet<>();
     private final ScheduledExecutorService timer;
     private ScheduledFuture<?> ticking;
@@ -79,10 +85,14 @@ final class Gamepad {
 
     /** {@code timed = false} (tests): nothing runs by itself, call {@link #tick} instead. */
     Gamepad(Output out, Map<String, String> overrides, boolean timed) {
+        this(out, overrides, null, timed);
+    }
+
+    Gamepad(Output out, Map<String, String> overrides, Map<String, Map<String, String>> profiles, boolean timed) {
         this.out = out;
-        if (overrides != null) {
-            overrides.forEach(this::override);
-        }
+        this.base = overrides == null ? Map.of() : overrides;
+        this.profiles = profiles == null ? Map.of() : profiles;
+        base.forEach((name, key) -> override(codes, name, key));
         timer = timed ? Executors.newSingleThreadScheduledExecutor(r -> {
             Thread t = new Thread(r, "Caster gamepad");
             t.setDaemon(true);
@@ -90,7 +100,7 @@ final class Gamepad {
         }) : null;
     }
 
-    private void override(String name, String key) {
+    private static void override(int[] codes, String name, String key) {
         if (name == null || key == null) {
             return;
         }
@@ -103,6 +113,28 @@ final class Gamepad {
                 }
                 return;
             }
+        }
+    }
+
+    /**
+     * The phone says which game layout is open. If that game has its own keys they replace the usual ones; if the
+     * keys change, everything that is held is let go first (a key pressed under the old meaning must come up).
+     */
+    synchronized void useProfile(String name) {
+        int[] next = DEFAULTS.clone();
+        base.forEach((n, k) -> override(next, n, k));
+        if (name != null) {
+            String wanted = name.trim();
+            for (Map.Entry<String, Map<String, String>> e : profiles.entrySet()) {
+                if (e.getKey() != null && e.getKey().trim().equalsIgnoreCase(wanted) && e.getValue() != null) {
+                    e.getValue().forEach((n, k) -> override(next, n, k));
+                    break;
+                }
+            }
+        }
+        if (!java.util.Arrays.equals(next, codes)) {
+            releaseAll();
+            System.arraycopy(next, 0, codes, 0, codes.length);
         }
     }
 

@@ -55,7 +55,7 @@ public final class CasterClient {
         this.settings = settings;
         this.listener = listener;
         this.tools = new CasterTools(settings, () -> api);
-        this.input = new InputExecutor(tools, settings.gamepadKeys, true);
+        this.input = new InputExecutor(tools, settings.gamepadKeys, settings.gamepadProfiles, true);
     }
 
     public CasterSettings settings() {

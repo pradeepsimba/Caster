@@ -159,6 +159,42 @@ class GamepadTest {
     }
 
     @Test
+    void aGameLayoutCanHaveItsOwnKeys() {
+        Gamepad g = new Gamepad(new Gamepad.Output() {
+            public void key(int code, boolean down) {
+                events.add((down ? "+" : "-") + code);
+            }
+
+            public void moveMouse(int dx, int dy) { }
+        }, Map.of("cross", "ENTER"), Map.of("Racing", Map.of("cross", "SPACE", "r2", "UP"), "broken", Map.of("cross", "nonsense")), false);
+
+        g.apply(1, Gamepad.CROSS, 0, 0, 0, 0, 1000);
+        assertEquals(Set.of(KeyEvent.VK_ENTER), g.heldCodes()); // the global choice
+
+        events.clear();
+        g.useProfile(" racing "); // the layout was opened on the phone; case and spaces do not matter
+        assertEquals(List.of("-" + KeyEvent.VK_ENTER), events, "a key held under the old meaning is let go");
+        assertFalse(g.isHolding());
+
+        g.apply(2, Gamepad.CROSS | Gamepad.R2, 0, 0, 0, 0, 1010);
+        assertEquals(Set.of(KeyEvent.VK_SPACE, KeyEvent.VK_UP), g.heldCodes());
+
+        events.clear();
+        g.useProfile("Racing"); // same keys again: nothing is released
+        assertTrue(events.isEmpty());
+        assertTrue(g.isHolding());
+
+        g.useProfile("a game without a profile"); // back to the global keys
+        g.apply(3, Gamepad.CROSS, 0, 0, 0, 0, 1020);
+        assertEquals(Set.of(KeyEvent.VK_ENTER), g.heldCodes());
+
+        g.useProfile("broken"); // a bad key name in a profile is ignored, the other keys stay
+        g.apply(4, Gamepad.CROSS, 0, 0, 0, 0, 1030);
+        assertEquals(Set.of(KeyEvent.VK_ENTER), g.heldCodes());
+        g.useProfile(null);
+    }
+
+    @Test
     void everyDefaultIsAKnownKey() {
         Map<String, Integer> d = Gamepad.defaults();
         assertEquals(18, d.size());
