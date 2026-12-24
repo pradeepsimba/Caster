@@ -1,0 +1,25 @@
+<?xml version="1.0" ?>
+<!--
+  Caster's installer wizard (replaces jpackage's default ui.wxf): the standard "install directory" wizard with the
+  Caster pictures, and a "Launch Caster" tick box on the last page. @INSTALLER_IMAGES@ is replaced by the Gradle
+  task installerResources with the folder holding dialog.bmp and banner.bmp.
+-->
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi" xmlns:util="http://schemas.microsoft.com/wix/UtilExtension">
+  <Fragment>
+    <Property Id="WIXUI_INSTALLDIR" Value="INSTALLDIR"></Property>
+    <WixVariable Id="WixUILicenseRtf" Value="$(var.JpLicenseRtf)"></WixVariable>
+    <WixVariable Id="WixUIDialogBmp" Value="@INSTALLER_IMAGES@\dialog.bmp"></WixVariable>
+    <WixVariable Id="WixUIBannerBmp" Value="@INSTALLER_IMAGES@\banner.bmp"></WixVariable>
+
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT" Value="Start Caster now"></Property>
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOX" Value="1"></Property>
+    <CustomAction Id="JpLaunchCaster" Directory="INSTALLDIR" ExeCommand="&quot;[INSTALLDIR]Caster.exe&quot;"
+                  Return="asyncNoWait" Impersonate="yes"></CustomAction>
+
+    <UI Id="JpUI">
+      <UIRef Id="WixUI_InstallDir"></UIRef>
+      <DialogRef Id="InstallDirNotEmptyDlg"></DialogRef>
+      <Publish Dialog="ExitDialog" Control="Finish" Event="DoAction" Value="JpLaunchCaster" Order="999">WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 AND NOT Installed</Publish>
+    </UI>
+  </Fragment>
+</Wix>

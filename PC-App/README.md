@@ -68,6 +68,12 @@ headless, so they never move the real mouse.
 on Windows (run it in Git Bash; needs WiX Toolset plus the Windows build requirements below), a `.dmg` on macOS.
 `./build_installer.sh rpm` or `msi` builds the other format.
 
+The Windows installer wizard is Caster's own: `src/installer/ui.wxf` (the standard WiX "install folder" wizard plus a
+"Start Caster now" tick box on the last page) with the two pictures `dialog.bmp` and `banner.bmp`, which
+`src/installer/make_images.py` draws from `Caster.png` (run it only when the logo or colours change). Gradle's
+`installerResources` task puts them next to the icon for `jpackage`. The look is limited to what Windows Installer
+dialogs can do (fixed size, system fonts); a fully modern wizard would need a different installer tool.
+
 ## Platform support
 
 The PC server runs on Windows, Linux and macOS. The OS-specific work (power, lock, blank screen, volume, media keys,

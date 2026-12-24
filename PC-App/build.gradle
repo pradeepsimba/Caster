@@ -79,7 +79,10 @@ runtime {
         def imgType = currentOs.windows ? 'ico' : currentOs.macOsX ? 'icns' : 'png'
         installerOptions += ['--license-file', 'LICENSE.txt']
         imageOptions += ['--icon', "src/main/resources/Caster.$imgType"]
-        installerOptions += ['--resource-dir', "$project.rootDir/src/main/resources"]
+        // also on the installer itself: without this the Setup .exe in Explorer has the generic application icon
+        installerOptions += ['--icon', "src/main/resources/Caster.$imgType"]
+        // the icon, plus (Windows) Caster's own installer pictures and wizard, put together by 'installerResources'
+        installerOptions += ['--resource-dir', "$project.rootDir/build/installer-resources"]
         installerOptions += ['--vendor', 'Caster']
         imageOptions += ['--vendor', 'Caster', '--description', 'Caster PC Remote: use your phone as a mouse, keyboard and remote screen']
         appVersion = '5.0'
@@ -90,6 +93,10 @@ runtime {
         }
 
         if (currentOs.windows) {
+            // one Setup .exe with the Caster icon (an .msi always shows the Windows Installer icon): -PinstallerType=msi for that
+            if (!project.hasProperty('installerType')) {
+                installerType = 'exe'
+            }
             installerOptions += ['--win-per-user-install', '--win-dir-chooser', '--win-menu', '--win-shortcut']
         }
         else if (currentOs.linux) {
@@ -123,7 +130,20 @@ tasks.named('jpackageImage') {
     dependsOn 'runtime'
 }
 
+// What jpackage reads for the installer: the icon and, for the Windows installer, the wizard (src/installer/ui.wxf)
+// with its two pictures. The wizard file needs the absolute folder of the pictures, so it is filled in here.
+def installerResources = tasks.register('installerResources', Sync) {
+    into layout.buildDirectory.dir('installer-resources')
+    from('src/main/resources') { include 'Caster.ico', 'Caster.png', 'Caster.icns', 'Caster.desktop' }
+    from('src/installer') { include '*.bmp' }
+    from('src/installer') {
+        include 'ui.wxf'
+        filter { line -> line.replace('@INSTALLER_IMAGES@', file('src/installer').absolutePath) }
+    }
+}
+
 tasks.named('jpackage') {
+    dependsOn installerResources
     dependsOn ':psfe:buildNative'
     doFirst {
         // jpackage fails with AccessDeniedException if the installer from a previous run is still there
