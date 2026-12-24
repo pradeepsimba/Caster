@@ -60,6 +60,10 @@ object PcUdpInputClient {
             .array(),
     )
 
+    /** One whole game controller state ([GamepadPacket]); the PC releases every key if they stop coming. */
+    suspend fun sendGamepad(seq: Int, state: GamepadState): Boolean =
+        sendPacket(GamepadPacket.udpBody(activeVersion(), seq, state))
+
     suspend fun sendClick(button: Int): Boolean = sendByteMsg(MSG_CLICK, button)
     suspend fun sendDown(button: Int): Boolean = sendByteMsg(MSG_DOWN, button)
     suspend fun sendUp(button: Int): Boolean = sendByteMsg(MSG_UP, button)

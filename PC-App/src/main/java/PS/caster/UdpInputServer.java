@@ -35,6 +35,9 @@ final class UdpInputServer {
         void button(int button, boolean down);
 
         void scroll(int wheel);
+
+        /** The whole state of the phone's game controller (see {@link Gamepad}); sticks are -127..127. */
+        default void gamepad(int seq, int buttons, int lx, int ly, int rx, int ry) { }
     }
 
     private final Pointer input;
@@ -144,6 +147,11 @@ final class UdpInputServer {
             case 5 -> {
                 if (body.length < 4) return false;
                 input.button(body[3] & 0xFF, false);
+            }
+            case 6 -> {
+                // seq u16, buttons u16, then the four sticks as signed bytes: lx ly rx ry
+                if (body.length < 11) return false;
+                input.gamepad(b.getShort(3) & 0xFFFF, b.getShort(5) & 0xFFFF, body[7], body[8], body[9], body[10]);
             }
             default -> {
                 return false;

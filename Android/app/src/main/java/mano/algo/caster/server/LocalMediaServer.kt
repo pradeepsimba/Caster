@@ -1156,6 +1156,7 @@ startWebRtc();
         // notice when UDP starts to work (e.g. after its firewall was fixed).
         val udpParam = session.parameters["udp"]?.firstOrNull()
         mano.algo.caster.remote.PcWifiFileBridge.noteUdpReport(pcId, udpParam)
+        mano.algo.caster.remote.PcWifiFileBridge.noteGamepadSupport(pcId, session.parameters["gp"]?.firstOrNull())
         if (mano.algo.caster.remote.PcWifiFileBridge.shouldProbeUdp()) {
             kotlinx.coroutines.runBlocking { mano.algo.caster.remote.PcUdpInputClient.sendMove(0, 0) }
         }

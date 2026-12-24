@@ -29,6 +29,24 @@ object PcRemoteController {
     /** UDP only while it is configured and the PC does not report that the packets are lost on the way. */
     private fun useUdp(): Boolean = PcUdpInputClient.isConfigured() && PcWifiFileBridge.udpUsable()
 
+    private val gamepadSeq = java.util.concurrent.atomic.AtomicInteger((System.nanoTime() / 1_000_000L).toInt() and 0xFFFF)
+
+    /**
+     * Sends the whole state of the game controller to the PC app (Wi-Fi PC App only). The PC compares it with what it
+     * holds, so repeating it is harmless and a lost one is replaced by the next; see [GamepadState].
+     */
+    fun sendGamepad(state: GamepadState) {
+        if (_mode.value != Mode.WIFI_FILE) return
+        val seq = gamepadSeq.incrementAndGet() and 0xFFFF
+        if (useUdp()) {
+            udpScope.launch {
+                if (!PcUdpInputClient.sendGamepad(seq, state)) PcWifiFileBridge.sendGamepad(GamepadPacket.httpCommand(seq, state))
+            }
+        } else {
+            PcWifiFileBridge.sendGamepad(GamepadPacket.httpCommand(seq, state))
+        }
+    }
+
     fun setMode(newMode: Mode) {
         _mode.value = newMode
     }

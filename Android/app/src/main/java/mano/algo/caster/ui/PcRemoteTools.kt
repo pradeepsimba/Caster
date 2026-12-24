@@ -48,6 +48,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import mano.algo.caster.remote.PcRemoteController
 import mano.algo.caster.remote.PcReverseStream
 import mano.algo.caster.remote.PcTools
+import mano.algo.caster.remote.PcWifiFileBridge
 import mano.algo.caster.remote.TiltPointer
 
 /**
@@ -63,6 +64,8 @@ fun PcToolsCard(
     val scheme = MaterialTheme.colorScheme
     var showTasks by remember { mutableStateOf(false) }
     var showApps by remember { mutableStateOf(false) }
+    var showGamepad by remember { mutableStateOf(false) }
+    val gamepadCapable by PcWifiFileBridge.gamepadCapable.collectAsStateWithLifecycle()
     var tiltOn by remember { mutableStateOf(false) }
     var tiltLevel by remember { mutableIntStateOf(1) }
     var recenterTick by remember { mutableIntStateOf(0) }
@@ -145,12 +148,25 @@ fun PcToolsCard(
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 OutlinedButton(enabled = isConnected, shape = RoundedCornerShape(12.dp), onClick = { showTasks = true }) { Text("Task manager") }
                 OutlinedButton(enabled = isConnected, shape = RoundedCornerShape(12.dp), onClick = { showApps = true }) { Text("Apps") }
+                OutlinedButton(
+                    enabled = isConnected && gamepadCapable,
+                    shape = RoundedCornerShape(12.dp),
+                    onClick = { showGamepad = true },
+                ) { Text("Game controller") }
+            }
+            if (isConnected && !gamepadCapable) {
+                Text(
+                    "The game controller needs the latest Caster PC app.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = scheme.onSurfaceVariant,
+                )
             }
         }
     }
 
     if (showTasks) TaskManagerDialog(onDismiss = { showTasks = false })
     if (showApps) AppsDialog(onDismiss = { showApps = false })
+    if (showGamepad) PcGamepadScreen(onClose = { showGamepad = false })
 }
 
 private val TILT_LEVELS = listOf("Low" to 0.6f, "Medium" to 1.0f, "High" to 1.8f)

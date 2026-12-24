@@ -101,6 +101,23 @@ object PcWifiFileBridge {
     /** True when the caller should send one harmless signed UDP packet now (the PC says UDP is not arriving). */
     fun shouldProbeUdp(): Boolean = PcUdpInputClient.isConfigured() && udpPath.shouldProbe()
 
+    private val _gamepadCapable = MutableStateFlow(false)
+
+    /** True while the active PC app says it understands the game controller (`gp=1` in its poll). */
+    val gamepadCapable: StateFlow<Boolean> = _gamepadCapable.asStateFlow()
+
+    /** Records the PC's `gp=` poll parameter (ignored unless it comes from the active PC). */
+    fun noteGamepadSupport(pcId: String, param: String?) {
+        if (pcId != selectedId) return
+        _gamepadCapable.value = param == "1"
+    }
+
+    /** Sends one game controller state; a queued older state is dropped, as only the latest one matters. */
+    fun sendGamepad(command: String) {
+        queue.removeIf { it.startsWith("gp:") }
+        enqueue(command)
+    }
+
     @Volatile
     private var paused = false
 
@@ -148,7 +165,10 @@ object PcWifiFileBridge {
             val curId = selectedId
             val curDev = curId?.let { activeDevices[it] }
             if (curDev == null || now - curDev.lastSeenMs > STALE_MS) {
-                if (selectedId != pcId) udpPath.reset()
+                if (selectedId != pcId) {
+                    udpPath.reset()
+                    _gamepadCapable.value = false
+                }
                 selectedId = pcId
             }
         }
@@ -161,12 +181,14 @@ object PcWifiFileBridge {
             selectedId = null
             queue.clear()
             udpPath.reset()
+            _gamepadCapable.value = false
         } else {
             activeDevices.remove(pcId)
             if (selectedId == pcId) {
                 selectedId = null
                 queue.clear()
                 udpPath.reset()
+                _gamepadCapable.value = false
             }
         }
         synchronized(waiter) { (waiter as Object).notifyAll() }

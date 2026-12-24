@@ -33,6 +33,11 @@ public final class CasterSettings {
     public volatile boolean allowCommands;
     /** Which webcam the phone sees when it asks for the camera (0 = first). */
     public int cameraIndex;
+    /**
+     * Optional key choices for the phone's game controller, e.g. {@code {"cross": "ENTER", "r2": "MOUSE1"}};
+     * see {@link Gamepad} for the names and the defaults.
+     */
+    public java.util.Map<String, String> gamepadKeys;
     /** The window's colour theme (dark by default, like the phone app). */
     public volatile boolean darkTheme = true;
 
