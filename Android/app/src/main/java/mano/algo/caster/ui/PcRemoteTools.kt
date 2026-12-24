@@ -57,6 +57,9 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
+import androidx.compose.material3.Button
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
@@ -539,28 +542,36 @@ fun PcInputBar(pcApp: Boolean, isConnected: Boolean, liveField: @Composable () -
                     autoCorrectEnabled = false,
                 ),
                 keyboardActions = KeyboardActions(onSend = { send() }, onGo = { send() }),
-                trailingIcon = {
-                    TextButton(
-                        enabled = isConnected && if (isCommand) command.isNotBlank() else validLink,
-                        onClick = { send() },
-                    ) { Text(if (isCommand) "Run" else "Open") }
-                },
                 shape = RoundedCornerShape(16.dp),
                 modifier = Modifier.fillMaxWidth(),
             )
+            Button(
+                enabled = isConnected && if (isCommand) command.isNotBlank() else validLink,
+                onClick = { send() },
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth().height(48.dp),
+            ) {
+                Icon(if (isCommand) DeckIcons.terminal else DeckIcons.link, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(if (isCommand) "Run on PC" else "Open on PC")
+            }
         }
 
         if (pcApp) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(
+                ModeButton(
+                    icon = DeckIcons.terminal,
+                    title = "Run command",
                     selected = shown == InputMode.COMMAND,
+                    modifier = Modifier.weight(1f),
                     onClick = { mode = if (shown == InputMode.COMMAND) InputMode.TYPE else InputMode.COMMAND },
-                    label = { Text("Run command") },
                 )
-                FilterChip(
+                ModeButton(
+                    icon = DeckIcons.link,
+                    title = "Open link",
                     selected = shown == InputMode.LINK,
+                    modifier = Modifier.weight(1f),
                     onClick = { mode = if (shown == InputMode.LINK) InputMode.TYPE else InputMode.LINK },
-                    label = { Text("Open link") },
                 )
             }
         }
@@ -575,6 +586,30 @@ fun PcInputBar(pcApp: Boolean, isConnected: Boolean, liveField: @Composable () -
                 TextButton(onClick = { PcTools.clearRunLog() }) { Text("Clear output") }
                 RunLog(log)
             }
+        }
+    }
+}
+
+/** Switches the text field to [title]; tapping the selected one goes back to live typing. */
+@Composable
+private fun ModeButton(icon: ImageVector, title: String, selected: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    val content = if (selected) scheme.onPrimaryContainer else scheme.onSurface
+    Surface(
+        selected = selected,
+        onClick = onClick,
+        shape = RoundedCornerShape(16.dp),
+        color = if (selected) scheme.primaryContainer else scheme.surfaceContainerHigh,
+        border = BorderStroke(1.dp, if (selected) scheme.primary else scheme.outlineVariant.copy(alpha = 0.5f)),
+        modifier = modifier.height(56.dp),
+    ) {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(horizontal = 8.dp),
+        ) {
+            Icon(icon, contentDescription = null, modifier = Modifier.size(22.dp), tint = if (selected) content else scheme.primary)
+            Text(title, style = MaterialTheme.typography.labelLarge, color = content, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }
