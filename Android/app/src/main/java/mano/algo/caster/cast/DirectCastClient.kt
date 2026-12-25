@@ -1,6 +1,7 @@
 package mano.algo.caster.cast
 
 import android.content.Context
+import android.util.Log
 import com.google.android.gms.cast.CastMediaControlIntent
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -212,7 +213,7 @@ internal object DirectCastDiscovery {
         DirectCastDevice(id = udn, name = name, host = host)
     }.getOrNull()
 
-    private fun fetchEurekaInfo(host: String): DirectCastDevice? {
+    internal fun fetchEurekaInfo(host: String): DirectCastDevice? {
         val http = fetchUrl("http://$host:$EUREKA_HTTP_PORT/setup/eureka_info?options=detail", https = false)
         if (http != null) return parseEurekaInfo(host, http)
         val https = fetchUrl("https://$host:$EUREKA_HTTPS_PORT/setup/eureka_info?options=detail", https = true)
@@ -249,6 +250,7 @@ internal class DirectCastSession(
     private val onClosed: (String?) -> Unit,
 ) {
     companion object {
+        private const val TAG = "DirectCast"
         private const val SENDER_ID = "sender-0"
         private const val RECEIVER_ID = "receiver-0"
         private const val NS_CONNECTION = "urn:x-cast:com.google.cast.tp.connection"
@@ -283,14 +285,35 @@ internal class DirectCastSession(
 
     private val launchLock = Object()
 
+    private fun openTlsSocket(pinKey: String): SSLSocket {
+        val plain = Socket()
+        LanNetwork.bind(plain)
+        plain.connect(InetSocketAddress(device.host, CAST_PORT), 4_000)
+        val ssl = mano.algo.caster.security.LocalTlsPin.sslContextFor(pinKey)
+            .socketFactory.createSocket(plain, device.host, CAST_PORT, true) as SSLSocket
+        ssl.soTimeout = 30_000
+        ssl.startHandshake()
+        return ssl
+    }
+
     fun connect(): Boolean {
+        val pinKey = "cast:${device.host}"
         return try {
-            val plain = Socket()
-            LanNetwork.bind(plain)
-            plain.connect(InetSocketAddress(device.host, CAST_PORT), 4_000)
-            val ssl = mano.algo.caster.security.LocalTlsPin.sslContextFor("cast:${device.host}").socketFactory.createSocket(plain, device.host, CAST_PORT, true) as SSLSocket
-            ssl.soTimeout = 15_000
-            ssl.startHandshake()
+            val ssl = try {
+                openTlsSocket(pinKey)
+            } catch (e: javax.net.ssl.SSLHandshakeException) {
+                // Chromecasts rotate their self-signed 24h TLS cert on reboot/daily.
+                // If /setup/eureka_info confirms the same device id (ssdp_udn), refresh the pin and retry once.
+                val certChanged = generateSequence<Throwable>(e) { it.cause }
+                    .any { it is java.security.cert.CertificateException }
+                if (!certChanged) throw e
+                val info = DirectCastDiscovery.fetchEurekaInfo(device.host)
+                val sameDevice = info != null && info.id == device.id
+                if (!sameDevice) throw e
+                Log.i(TAG, "Refreshing rotated Chromecast TLS pin for ${device.name} (${device.host})")
+                mano.algo.caster.security.LocalTlsPin.clear(pinKey)
+                openTlsSocket(pinKey)
+            }
             socket = ssl
             output = ssl.outputStream
 
@@ -305,6 +328,7 @@ internal class DirectCastSession(
             }
             true
         } catch (e: Exception) {
+            Log.w(TAG, "Connect failed for ${device.name} (${device.host})", e)
             close("Couldn't connect to ${device.name}.")
             false
         }
@@ -335,6 +359,12 @@ internal class DirectCastSession(
 
     fun load(media: JSONObject, autoplay: Boolean = true, currentTimeSec: Double? = null, activeTrackIds: LongArray? = null) {
         val tid = launchReceiver() ?: return
+        // Reset previous media snapshot so the UI doesn't display the old video's duration/position while loading.
+        mediaSessionId = null
+        currentTitle = media.optJSONObject("metadata")?.optString("title")?.takeIf { it.isNotEmpty() }
+        currentDurationSec = media.optDouble("duration", 0.0).toInt().coerceAtLeast(0)
+        lastPositionSec = currentTimeSec?.coerceAtLeast(0.0) ?: 0.0
+        lastPositionAtMs = 0L
         val req = JSONObject()
             .put("type", "LOAD")
             .put("requestId", requestIds.getAndIncrement())
@@ -349,6 +379,13 @@ internal class DirectCastSession(
 
     fun queueLoad(items: JSONArray, startIndex: Int) {
         val tid = launchReceiver() ?: return
+        val startItem = items.optJSONObject(startIndex)
+        val startMedia = startItem?.optJSONObject("media")
+        mediaSessionId = null
+        currentTitle = startMedia?.optJSONObject("metadata")?.optString("title")?.takeIf { it.isNotEmpty() }
+        currentDurationSec = startMedia?.optDouble("duration", 0.0)?.toInt()?.coerceAtLeast(0) ?: 0
+        lastPositionSec = startItem?.optDouble("startTime", 0.0)?.takeIf { !it.isNaN() }?.coerceAtLeast(0.0) ?: 0.0
+        lastPositionAtMs = 0L
         val req = JSONObject()
             .put("type", "QUEUE_LOAD")
             .put("requestId", requestIds.getAndIncrement())
@@ -406,8 +443,22 @@ internal class DirectCastSession(
         return next
     }
 
+    /**
+     * Stops active media playback and exits the receiver app, then closes the socket.
+     * Sends both `MEDIA STOP` and `RECEIVER STOP` and pauses briefly so the TV receives them
+     * before the TCP connection closes (otherwise the TV may keep playing buffered video).
+     */
     fun stopAndClose() {
         runCatching {
+            val tid = transportId
+            val msid = mediaSessionId
+            if (tid != null && msid != null) {
+                val mediaStop = JSONObject()
+                    .put("type", "STOP")
+                    .put("requestId", requestIds.getAndIncrement())
+                    .put("mediaSessionId", msid)
+                send(tid, NS_MEDIA, mediaStop.toString())
+            }
             sessionId?.let { sid ->
                 val req = JSONObject()
                     .put("type", "STOP")
@@ -415,7 +466,15 @@ internal class DirectCastSession(
                     .put("sessionId", sid)
                 send(RECEIVER_ID, NS_RECEIVER, req.toString())
             }
+            if (tid != null || sessionId != null) {
+                Thread.sleep(180L)
+            }
         }
+        close(null)
+    }
+
+    /** Closes only the local socket without stopping the receiver app (safe during reconnect). */
+    fun closeQuietly() {
         close(null)
     }
 

@@ -222,18 +222,16 @@ fun CastCard(onChooseVideo: () -> Unit, modifier: Modifier = Modifier) {
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    if (cast.title == null) {
-                        Button(
-                            onClick = {
-                                showDeviceActions = false
-                                onChooseVideo()
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(14.dp),
-                        ) { Text("Choose video") }
-                    }
+                    Button(
+                        onClick = {
+                            showDeviceActions = false
+                            onChooseVideo()
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp),
+                    ) { Text(if (cast.title == null) "Choose video" else "Choose another video") }
                     if (cast.title != null) {
-                        Button(
+                        FilledTonalButton(
                             onClick = {
                                 showDeviceActions = false
                                 CastController.reconnect(context)

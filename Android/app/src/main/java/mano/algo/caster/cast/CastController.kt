@@ -215,7 +215,7 @@ object CastController {
     private fun attach(session: CastSession) {
         directSession?.let { old ->
             directSession = null
-            background.launch { runCatching { old.stopAndClose() } }
+            background.launch { runCatching { old.closeQuietly() } }
         }
         client?.unregisterCallback(mediaCallback)
         client?.removeProgressListener(progress)
@@ -283,14 +283,21 @@ object CastController {
 
     private fun hasActiveConnection(): Boolean = client != null || (directSession != null && !_state.value.connecting)
 
+    private fun notConnectedMessage(): String =
+        if (directSession != null && _state.value.connecting) {
+            "Still connecting to the Chromecast. Try again in a moment."
+        } else {
+            "Not connected to a Chromecast. Choose one first."
+        }
+
     /**
      * Starts [name] on the connected Chromecast. [baseUrl] is the media server's address (an IP, because a
      * Chromecast can't resolve `.local` names). Returns false when no Chromecast is connected.
      */
     fun cast(context: Context, id: Long, name: String, baseUrl: String, kind: String = "v"): Boolean {
         if (!hasActiveConnection()) {
-            // The Chromecast went away (or never connected): say so instead of doing nothing.
-            _state.value = _state.value.copy(error = "Not connected to a Chromecast. Choose one first.")
+            // The Chromecast went away (or is still connecting): say so instead of doing nothing.
+            _state.value = _state.value.copy(error = notConnectedMessage())
             return false
         }
         _playlist.value = listOf(CastItem(id, name, kind))
@@ -521,6 +528,8 @@ object CastController {
             title = name,
             kind = kind,
             error = null,
+            positionSec = startPositionSec?.coerceAtLeast(0) ?: 0,
+            durationSec = 0,
             currentIndex = _currentIndex.value,
             totalCount = _playlist.value.size.coerceAtLeast(1),
         )
@@ -568,7 +577,7 @@ object CastController {
     ): Boolean {
         val direct = directSession
         if (client == null && (direct == null || _state.value.connecting)) {
-            _state.value = _state.value.copy(error = "Not connected to a Chromecast. Choose one first.")
+            _state.value = _state.value.copy(error = notConnectedMessage())
             return false
         }
         val clamped = items.take(QUEUE_MAX)
@@ -580,11 +589,15 @@ object CastController {
         _currentKind.value = current.kind
         lastBaseUrl = baseUrl
         lastFailedContentId = null
+        transcodeFallbackId = null
+        transcodeFallbackStage = 0
         val token = PairingManager.issueLocal(TOKEN_LABEL)
         _state.value = _state.value.copy(
             title = current.name,
             kind = current.kind,
             error = null,
+            positionSec = startPositionSec?.coerceAtLeast(0) ?: 0,
+            durationSec = 0,
             currentIndex = start,
             totalCount = clamped.size,
         )
@@ -854,7 +867,7 @@ object CastController {
         }
         directSession?.let { old ->
             directSession = null
-            background.launch { runCatching { old.stopAndClose() } }
+            background.launch { runCatching { old.closeQuietly() } }
         }
         userStopping = false
         saveDirectHost(device.id, device.host)
@@ -883,8 +896,11 @@ object CastController {
                     error = status.error,
                 )
                 if (status.recordResume) {
-                    val id = status.contentId?.let { VIDEO_ID.find(it)?.groupValues?.get(1)?.toLongOrNull() }
-                    if (id != null) ResumeStore.record(id, status.positionSec + offset, fullDurationSec(status.contentId, status.durationSec))
+                    val effectiveContentId = status.contentId ?: directContentId
+                    val id = effectiveContentId?.let { VIDEO_ID.find(it)?.groupValues?.get(1)?.toLongOrNull() }
+                    if (id != null) {
+                        ResumeStore.record(id, status.positionSec + offset, fullDurationSec(effectiveContentId, status.durationSec))
+                    }
                 }
                 if (status.error != null) convertAfterFailure(directContentId.orEmpty())
             },
@@ -1164,6 +1180,10 @@ object CastController {
         _playlist.value = emptyList()
         _currentIndex.value = 0
         lastBaseUrl = ""
+        directContentId = null
+        lastFailedContentId = null
+        transcodeFallbackId = null
+        transcodeFallbackStage = 0
         directSession?.let { s ->
             directSession = null
             background.launch { runCatching { s.stopAndClose() } }

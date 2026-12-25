@@ -498,9 +498,11 @@ fun CasterApp(
                 activeTab = AppTab.REMOTE
                 remoteMode = 0
             }
+        } else {
+            lastCastItem = null
         }
     }
-    LaunchedEffect(incoming, state, castNow.device) {
+    LaunchedEffect(incoming, state, castNow.device, castNow.connecting) {
         val item = incoming ?: return@LaunchedEffect
         CastController.init(context)
         if (!CastController.state.value.available) { // no Google Play services: a Chromecast can never be connected
